@@ -1,0 +1,6 @@
+- insert:
+    - id: xiaohongshu-workspace
+      name: dsh-xiaohongshu-workspace
+      config:
+        accounts: []
+        posts: []

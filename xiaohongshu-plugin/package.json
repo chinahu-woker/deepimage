@@ -1,0 +1,50 @@
+{
+  "name": "dsh-xiaohongshu-workspace",
+  "version": "0.1.0",
+  "description": "Xiaohongshu draft and account workspace for DeepSeek Harness",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "src",
+    "client.js",
+    "locale",
+    "native",
+    "third_party",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.2.1-rc.5 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.0",
+    "playwright-core": "^1.56.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-tools": "^0.2.1-alpha.2"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "pack:plugin": "npm pack"
+  }
+}
