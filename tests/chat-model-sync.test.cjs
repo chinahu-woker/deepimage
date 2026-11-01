@@ -44,7 +44,61 @@ const items = [
   assert.equal(responses.api, 'openai-responses')
   assert.deepEqual(Array.from(responses.models, item => item.id), ['responses-only'])
   assert.equal(providerConfig.userexisting.apiKeyEnv, 'USER_KEY')
-  chat.timeoutMs = 450000
+  chat.models[0] = { id: 'chat-a', contextWindow: 16384, maxTokens: 2048, input: ['text'], name: '自定义名称' }
+  const enriched = [
+    { model_name: 'chat-a', supported_endpoint_types: ['openai'], context_window: 131072, input_modalities: ['text', 'image'], _deepImageModel: { max_output_tokens: 8192 } },
+    { model_name: 'chat-b', supported_endpoint_types: ['openai'], _deepImageModel: { context_length: 64000, limit: { output: 4096 }, architecture: { input_modalities: ['text'] } } },
+    { model_name: 'responses-only', supported_endpoint_types: ['openai-response'] },
+  ]
+  await scope.writeChatRoutes(form, 42, enriched)
+  const updated = providerConfig['deepimage-newapi-42-chat'].models
+  assert.equal(updated[0].contextWindow, 131072)
+  assert.equal(updated[0].maxTokens, 8192)
+  assert.deepEqual(Array.from(updated[0].input), ['text', 'image'])
+  assert.equal(updated[0].name, '自定义名称')
+  assert.equal(updated[1].contextWindow, 64000)
+  assert.equal(updated[1].maxTokens, 4096)
+  assert.deepEqual(Array.from(updated[1].input), ['text'])
+  await scope.writeChatRoutes(form, 42, [
+    { model_name: 'chat-a', supported_endpoint_types: ['openai'], context_window: -1, max_tokens: '9999', input_modalities: ['text', 'unrecognized'] },
+    { model_name: 'chat-b', supported_endpoint_types: ['openai'] },
+    { model_name: 'responses-only', supported_endpoint_types: ['openai-response'] },
+  ])
+  const preserved = providerConfig['deepimage-newapi-42-chat'].models
+  assert.equal(preserved[0].contextWindow, 131072)
+  assert.equal(preserved[0].maxTokens, 8192)
+  assert.deepEqual(Array.from(preserved[0].input), ['text', 'image'])
+  assert.equal(preserved[1].contextWindow, 64000)
+  assert.deepEqual(Array.from(preserved[1].input), ['text'])
+  await scope.writeChatRoutes(form, 42, [
+    { model_name: 'chat-a', supported_endpoint_types: ['openai'], max_prompt_tokens: 65536, max_completion_tokens: 4096, input_modalities: ['text'] },
+    { model_name: 'chat-b', supported_endpoint_types: ['openai'] },
+    { model_name: 'responses-only', supported_endpoint_types: ['openai-response'] },
+  ])
+  const changed = providerConfig['deepimage-newapi-42-chat'].models[0]
+  assert.equal(changed.contextWindow, 65536)
+  assert.equal(changed.maxTokens, 4096)
+  assert.deepEqual(Array.from(changed.input), ['text'])
+  await scope.writeChatRoutes(form, 42, [
+    { model_name: 'chat-a', supported_endpoint_types: ['openai'], tags: '普通标签,deepimage.context_window=262144,deepimage.max_output_tokens=16384,deepimage.input=text+image' },
+    { model_name: 'chat-b', supported_endpoint_types: ['openai'], tags: 'deepimage.context_window=131072,deepimage.context_window=32768,deepimage.max_output_tokens=abc,deepimage.input=vision' },
+    { model_name: 'responses-only', supported_endpoint_types: ['openai-response'] },
+  ])
+  const tagged = providerConfig['deepimage-newapi-42-chat'].models
+  assert.equal(tagged[0].contextWindow, 262144)
+  assert.equal(tagged[0].maxTokens, 16384)
+  assert.deepEqual(Array.from(tagged[0].input), ['text', 'image'])
+  assert.equal(tagged[1].contextWindow, 64000)
+  assert.equal(tagged[1].maxTokens, 4096)
+  assert.deepEqual(Array.from(tagged[1].input), ['text'])
+  await scope.writeChatRoutes(form, 42, [
+    { model_name: 'chat-a', supported_endpoint_types: ['openai'], context_window: 100000, input_modalities: ['text'], tags: 'deepimage.context_window=262144,deepimage.input=text+image' },
+    { model_name: 'chat-b', supported_endpoint_types: ['openai'] },
+    { model_name: 'responses-only', supported_endpoint_types: ['openai-response'] },
+  ])
+  assert.equal(providerConfig['deepimage-newapi-42-chat'].models[0].contextWindow, 100000)
+  assert.deepEqual(Array.from(providerConfig['deepimage-newapi-42-chat'].models[0].input), ['text'])
+  providerConfig['deepimage-newapi-42-chat'].timeoutMs = 450000
   await scope.writeChatRoutes(form, 42, items)
   assert.equal(providerConfig['deepimage-newapi-42-chat'].timeoutMs, 450000)
   const migrationStart = source.indexOf('    async function ensureChatTimeouts(')

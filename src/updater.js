@@ -7,6 +7,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 const apiBase = 'https://api.github.com/repos/chinahu-woker/deepimage'
 const allowedDownloadHosts = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'])
 const maxArchiveBytes = 40 * 1024 * 1024
+const maxNotesLength = 16_000
 
 export const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'check', 'prepare'].includes(value.action) || (value.action === 'prepare' ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')
@@ -37,6 +38,31 @@ async function limitedBody(response, maxBytes) {
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
+}
+
+function releaseNotesFromHtml(html) {
+  const start = /<div\b(?=[^>]*\bdata-test-selector="body-content")(?=[^>]*\bclass="[^"]*\bmarkdown-body\b)[^>]*>/i.exec(html)
+  if (!start) return ''
+  const fragment = html.slice(start.index + start[0].length)
+  const tags = /<\/?div\b[^>]*>/gi
+  let depth = 1, match, end = fragment.length
+  while ((match = tags.exec(fragment))) {
+    depth += /^<\//.test(match[0]) ? -1 : 1
+    if (!depth) { end = match.index; break }
+  }
+  const text = fragment.slice(0, end)
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<br\s*\/?\s*>|<\/(?:p|li|h[1-6]|ul|ol|pre|blockquote)\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, code) => {
+      const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+      if (code[0] !== '#') return named[code.toLowerCase()] || entity
+      const value = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10)
+      return Number.isInteger(value) && value > 0 && value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff) ? String.fromCodePoint(value) : entity
+    })
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n').trim()
+  return text.slice(0, maxNotesLength)
 }
 
 export class DeepImageUpdater extends Service {
@@ -95,7 +121,7 @@ export class DeepImageUpdater extends Service {
         try { tag = decodeURIComponent(match[1]) } catch { continue }
         if (!tag.startsWith(prefix)) continue
         const version = tag.slice(prefix.length)
-        if (stableVersion(version)) candidates.push({ tag, version })
+        if (stableVersion(version)) candidates.push({ tag, version, notes: releaseNotesFromHtml(section) })
       }
       if (!/<a\b[^>]*\brel="next"[^>]*>/i.test(html)) break
     }
@@ -111,7 +137,7 @@ export class DeepImageUpdater extends Service {
       const href = `/chinahu-woker/deepimage/releases/download/${latest.tag}/${name}`
       const row = rows.find(item => item.includes(`href="${href}"`))
       const digest = row?.match(/sha256:([a-f0-9]{64})/)?.[1]
-      if (digest) return { version: latest.version, name, digest, size: null, tag: latest.tag }
+      if (digest) return { version: latest.version, name, digest, size: null, tag: latest.tag, notes: latest.notes }
     }
     throw new Error('最新版本的安装包缺失或无法校验，请联系维护人员。')
   }
@@ -134,24 +160,24 @@ export class DeepImageUpdater extends Service {
       const name = `deepimage-${info.edition}-${version}.tgz`
       const legacy = info.edition === 'open-source' ? `dsh-media-generation-${version}.tgz` : ''
       const asset = Array.isArray(release.assets) ? release.assets.find(item => item.name === name || item.name === legacy) : undefined
-      candidates.push({ version, asset, tag: release.tag_name })
+      candidates.push({ version, asset, tag: release.tag_name, notes: typeof release.body === 'string' ? release.body.slice(0, maxNotesLength) : '' })
     }
     candidates.sort((a, b) => compareVersions(b.version, a.version))
     const latest = candidates[0]
     if (!latest) return null
     const asset = latest.asset
     if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maxArchiveBytes || !/^sha256:[a-f0-9]{64}$/.test(asset.digest || '')) throw new Error('最新版本的安装包缺失或无法校验，请联系维护人员。')
-    return { version: latest.version, name: asset.name, size: asset.size, digest: asset.digest.slice(7), tag: latest.tag }
+    return { version: latest.version, name: asset.name, size: asset.size, digest: asset.digest.slice(7), tag: latest.tag, notes: latest.notes }
   }
   async request(input) {
     if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('更新插件仅对本机用户开放。')
     const info = await this.installed()
     if (input.action === 'status') return info
-    if (info.linked) throw new Error('当前为本地开发链接，请更新源码后重启开发预览。')
     const latest = await this.latest(info)
     if (!latest) throw new Error('没有找到可验证的版本，请检查 Release 安装包。')
     const newer = compareVersions(latest.version, info.version) > 0
-    if (input.action === 'check') return { ...info, latest: latest.version, available: newer }
+    if (input.action === 'check') return { ...info, latest: latest.version, available: newer && !info.linked, notes: latest.notes, releaseUrl: `https://github.com/chinahu-woker/deepimage/releases/tag/${encodeURIComponent(latest.tag)}` }
+    if (info.linked) throw new Error('当前为本地开发链接，请更新源码后重启开发预览。')
     if (!newer || latest.version !== input.version) throw new Error('更新版本已变化，请重新检查。')
     const url = `https://github.com/chinahu-woker/deepimage/releases/download/${encodeURIComponent(latest.tag)}/${encodeURIComponent(latest.name)}`
     const response = await this.fetchGithub(url, 'application/octet-stream')

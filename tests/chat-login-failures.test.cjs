@@ -7,10 +7,10 @@ const start = source.indexOf('    const chatRoutes = [')
 const end = source.indexOf('    function newApiAccount(', start)
 assert.ok(start >= 0 && end > start)
 const responses = {
-  '/api/pricing': { data: [{ model_name: 'chat', supported_endpoint_types: ['openai'] }, { model_name: 'image', supported_endpoint_types: ['image-generation'] }] },
+  '/api/pricing': { data: [{ model_name: 'chat', supported_endpoint_types: ['openai'], context_window: 131072 }, { model_name: 'image', supported_endpoint_types: ['image-generation'] }] },
   '/api/token/search?keyword=deepImage&page_size=100': { data: { items: [{ id: 1, name: 'deepImage', status: 1 }], total: 1 } },
   '/api/token/1/key': { data: { key: 'sk-test' } },
-  '/v1/models': { data: [{ id: 'chat' }, { id: 'image' }] },
+  '/v1/models': { data: [{ id: 'chat', max_output_tokens: 8192, input_modalities: ['text', 'image'] }, { id: 'image' }] },
   '/api/status': { data: {} },
 }
 let accountId = 43, failMedia = true
@@ -55,6 +55,17 @@ const credentials = { async set() { return { ok: true } } }
   assert.equal(originalImage.requestBody.custom, true)
   assert.equal(account.chatRoutesManaged, true)
   assert.equal(account.chatSyncVersion, 1)
+  const synced = providers['deepimage-newapi-42-chat'].models[0]
+  assert.equal(synced.contextWindow, 131072)
+  assert.equal(synced.maxTokens, 8192)
+  assert.deepEqual(Array.from(synced.input), ['text', 'image'])
+  responses['/api/pricing'].data[0] = { model_name: 'chat', supported_endpoint_types: ['openai'], tags: 'deepimage.context_window=65536,deepimage.max_output_tokens=4096,deepimage.input=text' }
+  responses['/v1/models'].data[0] = { id: 'chat' }
+  await scope.syncExistingChat({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm)
+  const tagSynced = providers['deepimage-newapi-42-chat'].models[0]
+  assert.equal(tagSynced.contextWindow, 65536)
+  assert.equal(tagSynced.maxTokens, 4096)
+  assert.deepEqual(Array.from(tagSynced.input), ['text'])
   account = null
   let savedCredential = false
   const readOnlyModels = { getSnapshot: () => ({ status: 'loading', writable: false, value: { providers } }) }

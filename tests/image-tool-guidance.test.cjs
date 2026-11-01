@@ -20,6 +20,10 @@ const assert = require('node:assert/strict')
   }
   apply(ctx, {})
   assert.ok(registered.get('generate_image'))
+  const ref = { attachmentId: 'image-1', mediaType: 'image/png', bytes: 100, width: 10, height: 10 }
+  const blocks = registered.get('generate_image').output.render({}, { message: '图片已生成', attachment: ref })
+  assert.ok(blocks.some(block => block.type === 'text' && block.text.includes(JSON.stringify(ref))), 'standard conversation tools need a usable image reference')
+  assert.equal(blocks.filter(block => block.type === 'image').length, 1)
   assert.ok(guidance)
   const text = guidance.text({ scope: 'native-or-ptc' })
   assert.match(text, /generate_image/)

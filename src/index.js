@@ -216,7 +216,10 @@ export function apply(ctx, config) {
         render: (_args, value) => {
           const blocks = [{ type: 'text', text: value.message }]
           if (value.imageUrl) blocks.push({ type: 'text', text: `Image URL: ${value.imageUrl}` })
-          if (value.attachment) blocks.push({ type: 'image', attachment: value.attachment })
+          if (value.attachment) {
+            blocks.push({ type: 'text', text: `Image attachment reference for subsequent tools: ${JSON.stringify(value.attachment)}` })
+            blocks.push({ type: 'image', attachment: value.attachment })
+          }
           return blocks
         },
       },
@@ -224,7 +227,7 @@ export function apply(ctx, config) {
         const available = imageProviders()
         const configuredDefault = config.defaultImageProvider.get()
         const requested = args.provider || (available.has(configuredDefault) ? configuredDefault : '') || (available.size === 1 ? available.keys().next().value : '')
-        if (!requested) throw new Error('No default image provider is configured. Select one in deepImage settings.')
+        if (!requested) throw new Error('No default image provider is configured. Select one in deepOperation settings.')
         const provider = requireProvider(available, requested, 'image')
         const body = makeImageBody(provider, args)
         const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, currentTimeoutMs(provider), maxResponseBytes)

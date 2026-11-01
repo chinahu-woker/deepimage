@@ -37,13 +37,13 @@ const context = {
       if (rateLimited) return new Response('', { status: 403 })
       const asset = name => ({ name, size: archive.length, digest: `sha256:${incorrectDigest ? '0'.repeat(64) : digest}` })
       const releases = [
-        { tag_name: 'newapi-v0.1.2', draft: false, prerelease: false, assets: incomplete ? [] : [asset('deepimage-newapi-0.1.2.tgz')] },
-        { tag_name: 'v9.0.0', draft: false, prerelease: false, assets: [asset('deepimage-open-source-9.0.0.tgz')] },
+        { tag_name: 'newapi-v0.1.2', body: '封装版更新说明', draft: false, prerelease: false, assets: incomplete ? [] : [asset('deepimage-newapi-0.1.2.tgz')] },
+        { tag_name: 'v9.0.0', body: '开源版更新说明', draft: false, prerelease: false, assets: [asset('deepimage-open-source-9.0.0.tgz')] },
       ]
       return new Response(JSON.stringify(releases), { status: 200 })
     }
     if (target.includes('/releases?page=')) {
-      const section = tag => `<section id="release-${tag}"><a href="/chinahu-woker/deepimage/releases/tag/${tag}">${tag}</a></section>`
+      const section = tag => `<section id="release-${tag}"><a href="/chinahu-woker/deepimage/releases/tag/${tag}">${tag}</a><div data-test-selector="body-content" class="markdown-body tmp-my-3"><p>更新 &amp; 修复</p><ul><li>模型更新</li></ul><script>bad()</script></div></section>`
       return new Response(target.endsWith('page=1') ? `${section('newapi-v0.1.2')}${section('v9.0.0')}<a rel="next" href="?page=2">Next</a>` : section('newapi-v0.1.3'), { status: 200 })
     }
     if (target.includes('/expanded_assets/')) {
@@ -61,7 +61,10 @@ vm.runInNewContext(source, context)
 ;(async () => {
   const ctx = { credentials, pluginManager, invocation: { peer: { principal: { kind: 'owner' } } } }
   const updater = new context.DeepImageUpdater(ctx)
-  assert.equal((await updater.request({ action: 'check' })).latest, '0.1.2')
+  const check = await updater.request({ action: 'check' })
+  assert.equal(check.latest, '0.1.2')
+  assert.equal(check.notes, '封装版更新说明')
+  assert.equal(check.releaseUrl, 'https://github.com/chinahu-woker/deepimage/releases/tag/newapi-v0.1.2')
   const prepared = await updater.request({ action: 'prepare', version: '0.1.2' })
   assert.deepEqual(fs.readFileSync(prepared.path), archive)
   assert.ok(requests.every(request => !('Authorization' in request.headers)))
@@ -76,13 +79,17 @@ vm.runInNewContext(source, context)
   await assert.rejects(() => updater.request({ action: 'check' }), /安装包缺失或无法校验/)
   incomplete = false
   edition = 'open-source'
-  assert.equal((await updater.request({ action: 'check' })).latest, '9.0.0')
+  assert.equal((await updater.request({ action: 'check' })).notes, '开源版更新说明')
   edition = 'newapi'
   rateLimited = true
-  assert.equal((await updater.request({ action: 'check' })).latest, '0.1.3')
+  const fallback = await updater.request({ action: 'check' })
+  assert.equal(fallback.latest, '0.1.3')
+  assert.match(fallback.notes, /更新 & 修复[\s\S]*模型更新/)
+  assert.doesNotMatch(fallback.notes, /bad\(\)/)
   assert.deepEqual(fs.readFileSync((await updater.request({ action: 'prepare', version: '0.1.3' })).path), archive)
   linked = true
-  await assert.rejects(() => updater.request({ action: 'check' }), /本地开发链接/)
+  assert.equal((await updater.request({ action: 'check' })).available, false)
+  await assert.rejects(() => updater.request({ action: 'prepare', version: '0.1.3' }), /本地开发链接/)
   ctx.invocation.peer.principal.kind = 'guest'
   await assert.rejects(() => updater.request({ action: 'status' }), /本机用户/)
   console.log('Updater checks passed: anonymous API, public-page fallback, version, integrity and access.')

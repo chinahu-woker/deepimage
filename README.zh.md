@@ -1,6 +1,6 @@
-# deepImage
+# deepOperation — 图像与视频配置
 
-一个 DeepSeek Harness bundle，提供 `list_media_providers`、`generate_image`、`generate_video` 和 `check_video_task` 工具。服务商列表由插件配置决定；每个 provider 有独立 ID、端点、模型和 API Key 引用。工具参数只接受已配置的 provider ID，不接受模型临时传入的 API URL。
+deepOperation 封装版的图像与视频插件是一个 DeepSeek Harness bundle，提供 `list_media_providers`、`generate_image`、`generate_video` 和 `check_video_task` 工具。服务商列表由插件配置决定；每个 provider 有独立 ID、端点、模型和 API Key 引用。工具参数只接受已配置的 provider ID，不接受模型临时传入的 API URL。
 
 ## API Key
 
@@ -17,7 +17,7 @@ export ARK_API_KEY='你的视频服务商密钥'
 
 ## 添加服务商
 
-在 Harness 的「设置 → deepImage」页面添加、编辑或删除服务商，也可以在 `cordis.patch.yml` 的 `imageProviders` / `videoProviders` 中配置。页面输入的 API Key 通过 Harness 凭据服务保存，留空则使用对应的已有凭据引用。服务商的 REST API 形状并不统一，因此自定义服务商通过 `requestBody` 和响应字段路径适配，不运行用户提供的代码。
+在 Harness 的「设置 → deepOperation」页面添加、编辑或删除服务商，也可以在 `cordis.patch.yml` 的 `imageProviders` / `videoProviders` 中配置。页面输入的 API Key 通过 Harness 凭据服务保存，留空则使用对应的已有凭据引用。服务商的 REST API 形状并不统一，因此自定义服务商通过 `requestBody` 和响应字段路径适配，不运行用户提供的代码。
 
 在绘图服务商列表中选择「设为默认」后，可以直接在对话中说“画一张……”；模型可自动调用绘图工具并使用默认服务商。只有一个绘图服务商时，也会自动使用它；多个服务商且没有默认值时，需要先选择默认服务商。模型对具体请求的工具选择仍可能受其能力和上下文影响。
 
@@ -67,8 +67,10 @@ DeepSeek Harness 处于 developer preview，发布前应在目标 DSH 版本上�
 
 ## 插件更新
 
-在「设置 → deepImage → 设置 → 插件更新」中检查并安装当前版本的更新。公开仓库的更新无需 GitHub Token。更新包从对应版本的 GitHub Release 下载，并验证 SHA-256；源码链接需要通过更新源码的方式维护。
+在「设置 → deepOperation → 设置 → 插件更新」中检查并安装当前版本的更新。公开仓库的更新无需 GitHub Token。更新包从对应版本的 GitHub Release 下载，并验证 SHA-256；源码链接需要通过更新源码的方式维护。
+
+设置页会同步对应版本的 Release 更新说明。点击“卸载插件”可进入 Harness 插件详情，在那里确认卸载；账户凭据和已同步的对话模型不会主动删除。
 
 ## 同步对话模型
 
-公司版登录后会按 New API 标记的接口类型和密钥可用范围同步 Chat Completions 和 Responses 模型。可在 Harness 对话输入框的模型选择器中选择 AIKNA 模型；点击账户卡片的刷新图标可更新模型列表。未提供模型容量的路由按 32768 上下文及 4096 输出 token 配置，可在 Harness 模型设置中调整。同步不会修改其他提供商，退出账号会移除该账号自动配置的对话路由。仅支持其他接口类型或未声明对话接口的模型不会自动导入。
+封装版登录后会按 New API 标记的接口类型和密钥可用范围同步 Chat Completions 和 Responses 模型。可在 Harness 对话输入框的模型选择器中选择 AIKNA 模型；点击账户卡片的刷新图标可更新模型列表。未提供模型容量的路由按 32768 上下文及 4096 输出 token 配置，可在 Harness 模型设置中调整。同步不会修改其他提供商，退出账号会移除该账号自动配置的对话路由。仅支持其他接口类型或未声明对话接口的模型不会自动导入。

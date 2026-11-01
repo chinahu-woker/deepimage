@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-media-generation',
   factory(require) {
     const React = require('react')
-    const { Menu, MenuItemButton } = require('@deepseek-ai/dsh-client-ui-primitives')
+    const { Menu, MenuItemButton, closeTopModal } = require('@deepseek-ai/dsh-client-ui-primitives')
     const h = React.createElement
     const fields = [
       ['id', '服务商 ID', true], ['endpoint', '创建任务 API 地址', true],
@@ -40,6 +40,38 @@ window.__ModuleLoader__.load({
     function managedChatRoute(profile) {
       return profile && profile.baseURL === `${newApiBase}/v1` && /^DEEPIMAGE_NEWAPI_[1-9]\d*$/.test(profile.apiKeyEnv || '')
     }
+    function chatModelMetadata(item) {
+      const sources = [item, item._deepImageModel].filter(source => source && typeof source === 'object')
+      const capacity = values => values.find(value => Number.isSafeInteger(value) && value > 0)
+      // New API releases without dedicated capability fields expose administrator-managed model tags.
+      // Only read the explicitly namespaced tags; conflicting or malformed values are unknown.
+      const tags = typeof item.tags === 'string' ? item.tags.split(',').map(tag => tag.trim()) : []
+      const tagValue = name => {
+        const values = tags.filter(tag => tag.startsWith(`${name}=`)).map(tag => tag.slice(name.length + 1))
+        return values.length === 1 ? values[0] : undefined
+      }
+      const tagCapacity = name => {
+        const value = tagValue(name)
+        return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : undefined
+      }
+      const contextWindow = capacity([...sources.flatMap(source => [source.context_window, source.contextWindow, source.context_length, source.max_input_tokens, source.max_prompt_tokens, source.limit?.context]), tagCapacity('deepimage.context_window')])
+      const maxTokens = capacity([...sources.flatMap(source => [source.max_output_tokens, source.maxOutputTokens, source.max_tokens, source.maxTokens, source.max_completion_tokens, source.limit?.output, source.top_provider?.max_completion_tokens]), tagCapacity('deepimage.max_output_tokens')])
+      let input
+      for (const source of sources) {
+        const lists = [source.input_modalities, source.inputModalities, source.architecture?.input_modalities, source.input]
+        const declared = lists.find(value => Array.isArray(value) && value.length > 0 && value.every(part => ['text', 'image', 'audio', 'video', 'file'].includes(part)) && value.some(part => part === 'text' || part === 'image'))
+        if (declared) {
+          input = ['text', 'image'].filter(part => declared.includes(part))
+          break
+        }
+      }
+      if (input === undefined) {
+        const declared = tagValue('deepimage.input')
+        if (declared === 'text') input = ['text']
+        else if (declared === 'text+image') input = ['text', 'image']
+      }
+      return { ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }), ...(input === undefined ? {} : { input }) }
+    }
     async function writeChatRoutes(modelForm, userId, eligible, remove = false) {
       const snapshot = modelForm.getSnapshot()
       if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
@@ -55,7 +87,7 @@ window.__ModuleLoader__.load({
         const list = remove ? [] : eligible.filter(item => item.supported_endpoint_types.includes(route.endpoint) && (route.endpoint !== 'openai-response' || !item.supported_endpoint_types.includes('openai')))
         if (list.length) {
           const seen = new Set()
-          const models = list.filter(item => !seen.has(item.model_name) && seen.add(item.model_name)).map(item => existing?.models?.find(model => model.id === item.model_name) || { id: item.model_name })
+          const models = list.filter(item => !seen.has(item.model_name) && seen.add(item.model_name)).map(item => ({ ...(existing?.models?.find(model => model.id === item.model_name) || { id: item.model_name }), ...chatModelMetadata(item) }))
           count += models.length
           ops.push({ op: 'set', path: ['providers', id], value: { displayName: route.displayName, defaultContextWindow: 32768, defaultMaxTokens: 4096, timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...existing, apiKeyEnv: `DEEPIMAGE_NEWAPI_${userId}`, baseURL: `${newApiBase}/v1`, api: route.api, models } })
         } else if (existing) ops.push({ op: 'unset', path: ['providers', id] })
@@ -88,8 +120,8 @@ window.__ModuleLoader__.load({
       const key = rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`
       const models = await newApiRequest('/v1/models', { token: key })
       if (!Array.isArray(models.data)) throw new Error('无法读取 API 密钥可用的模型。')
-      const allowed = new Set(models.data.map(item => item.id).filter(id => typeof id === 'string'))
-      const eligible = pricing.data.filter(item => allowed.has(item.model_name) && Array.isArray(item.supported_endpoint_types))
+      const allowed = new Map(models.data.filter(item => item && typeof item.id === 'string').map(item => [item.id, item]))
+      const eligible = pricing.data.filter(item => item && allowed.has(item.model_name) && Array.isArray(item.supported_endpoint_types)).map(item => ({ ...item, _deepImageModel: allowed.get(item.model_name) }))
       return { userId, token, key, eligible }
     }
 
@@ -423,6 +455,8 @@ window.__ModuleLoader__.load({
 
     let updateRemote
     let updateManager
+    let pluginNavigation
+    const updateRemoteListeners = new Set()
     const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse: value => value }) }
     const updateDescriptor = { id: 'deepimage/update-request', service: 'deepImageUpdate', namespace: 'deepImageUpdate', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: updateCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#update-response', create: () => ({ parse: value => value }) } }
     async function updateRequest(input) {
@@ -443,29 +477,49 @@ window.__ModuleLoader__.load({
       try { if (value) sessionStorage.setItem(updatePendingKey, JSON.stringify(value)); else sessionStorage.removeItem(updatePendingKey) } catch {}
     }
 
+    function UninstallPanel({ locked, lockedRef }) {
+      const [message, setMessage] = React.useState('')
+      const uninstall = () => {
+        if (locked || lockedRef?.current) return
+        setMessage('')
+        try {
+          if (!pluginNavigation?.openBundle || typeof closeTopModal !== 'function') throw new Error('请关闭设置，在左侧「插件」中选择 deepOperation 并卸载。')
+          pluginNavigation.openBundle('dsh-media-generation')
+          closeTopModal(document)
+        } catch (error) { setMessage(error.message || '卸载失败，请重试。') }
+      }
+      return h('section', { className: 'media-update media-uninstall', 'aria-label': '卸载插件' },
+        h('div', { className: 'media-update-head' }, h('div', null, h('strong', null, '卸载 deepOperation'), h('p', null, '在插件管理器中确认卸载。账户凭据和已同步的对话模型不会主动删除。')),
+          h('button', { type: 'button', className: 'media-form-button', disabled: locked, onClick: uninstall }, '卸载插件')),
+        message && h('p', { role: 'alert', className: 'media-uninstall-message' }, message))
+    }
+
     function UpdatePanel() {
       const [status, setStatus] = React.useState(null)
       const [message, setMessage] = React.useState('')
+      const [pendingMessage, setPendingMessage] = React.useState('')
       const [busy, setBusy] = React.useState(false)
+      const [installing, setInstalling] = React.useState(false)
       const busyRef = React.useRef(false)
+      const installingRef = React.useRef(false)
       React.useEffect(() => {
         const pending = readPendingUpdate()
         if (!pending) return
         let active = true, timer, attempts = 0
-        setMessage('正在确认更新结果…')
+        setPendingMessage('正在确认更新结果…')
         const recover = async () => {
           try {
             const current = await updateRequest({ action: 'status' })
             if (!active) return
             if (current.version === pending.version) {
               writePendingUpdate(null)
-              setMessage(`已更新到 ${pending.version}。`)
+              setPendingMessage(`已更新到 ${pending.version}。`)
               return
             }
           } catch {}
           if (!active) return
           if (++attempts < 12) timer = setTimeout(recover, 250)
-          else { writePendingUpdate(null); setMessage('未能确认更新结果，请重新检查版本。') }
+          else { writePendingUpdate(null); setPendingMessage('未能确认更新结果，请重新检查版本。') }
         }
         void recover()
         return () => { active = false; clearTimeout(timer) }
@@ -476,13 +530,19 @@ window.__ModuleLoader__.load({
         try {
           const value = await updateRequest({ action: 'check' })
           setStatus(value)
-          setMessage(value.available ? `发现新版本 ${value.latest}。` : `当前已是最新版本 ${value.version}。`)
-        } catch (error) { setStatus(null); setMessage(error.message || '检查更新失败，请重试。') }
+          setMessage(value.linked ? '当前是本地开发链接；请更新源码后重启开发预览。' : value.available ? `发现新版本 ${value.latest}。` : `当前已是最新版本 ${value.version}。`)
+        } catch (error) { setMessage(error.message || '检查更新失败，请重试。') }
         finally { busyRef.current = false; setBusy(false) }
       }
+      React.useEffect(() => {
+        const ready = () => { if (updateRemote?.deepImageUpdate) void check() }
+        updateRemoteListeners.add(ready)
+        ready()
+        return () => { updateRemoteListeners.delete(ready) }
+      }, [])
       const install = async () => {
         if (busyRef.current || !status?.available) return
-        busyRef.current = true; setBusy(true); setMessage('正在下载并校验更新…')
+        busyRef.current = true; installingRef.current = true; setBusy(true); setInstalling(true); setPendingMessage(''); setMessage('正在下载并校验更新…')
         try {
           const prepared = await updateRequest({ action: 'prepare', version: status.latest })
           if (!updateManager) throw new Error('当前 Harness 未提供插件管理服务。')
@@ -496,12 +556,16 @@ window.__ModuleLoader__.load({
           if (value.application !== 'applied') writePendingUpdate(null)
           setMessage(value.application === 'applied' ? `已更新到 ${prepared.version}。` : value.application === 'overridden' ? '更新已保存，但被其他配置覆盖，请在插件管理器中检查。' : `已安装 ${prepared.version}，请重启 DeepSeek Harness 以完成更新。`)
         } catch (error) { writePendingUpdate(null); setMessage(error.message || '更新失败，请重试。') }
-        finally { busyRef.current = false; setBusy(false) }
+        finally { busyRef.current = false; installingRef.current = false; setBusy(false); setInstalling(false) }
       }
-      return h('section', { className: 'media-update', 'aria-label': '插件更新' },
-        h('div', { className: 'media-update-head' }, h('div', null, h('strong', null, '插件更新'), h('p', null, status ? `当前 ${status.version} · ${status.edition === 'newapi' ? 'New API 公司版' : '开源版'}` : '检查当前版本的更新。')),
+      return h(React.Fragment, null, h('section', { className: 'media-update', 'aria-label': '插件更新' },
+        h('div', { className: 'media-update-head' }, h('div', null, h('strong', null, '插件更新'), h('p', null, status ? `当前 ${status.version} · ${status.edition === 'newapi' ? '封装版' : '开源版'}` : '检查当前版本的更新。')),
           status?.available ? h('button', { type: 'button', className: 'media-form-button media-form-primary', disabled: busy, onClick: install }, busy ? '处理中…' : `更新到 ${status.latest}`) : h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: check }, busy ? '检查中…' : '检查更新')),
-        message && h('p', { className: 'media-update-message', role: 'status' }, message))
+        pendingMessage && h('p', { className: 'media-update-message', role: 'status' }, pendingMessage),
+        message && h('p', { className: 'media-update-message', role: 'status' }, message),
+        status && h('div', { className: 'media-release-notes' }, h('strong', null, `版本 ${status.latest} 更新说明`), status.notes ? h('pre', null, status.notes) : h('p', null, '此版本暂无更新说明。'),
+          h('a', { href: status.releaseUrl, target: '_blank', rel: 'noopener noreferrer' }, '查看 GitHub Release'))),
+        h(UninstallPanel, { locked: installing, lockedRef: installingRef }))
     }
 
     function GeneratedImage({ attachment, loadImage }) {
@@ -711,7 +775,7 @@ window.__ModuleLoader__.load({
           .media-settings button{cursor:pointer}
           .media-settings button:disabled{opacity:.45;cursor:not-allowed}
           .media-settings button:focus-visible,.media-settings summary:focus-visible,.media-settings input:focus-visible,.media-settings textarea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px}
-          .media-update{margin-top:20px;padding:14px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-md,12px)}.media-update-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.media-update p{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px;line-height:20px}.media-update-message{margin-top:10px!important;overflow-wrap:anywhere}
+          .media-update{margin-top:20px;padding:14px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-md,12px)}.media-update-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.media-update p{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px;line-height:20px}.media-update-message{margin-top:10px!important;overflow-wrap:anywhere}.media-release-notes{margin-top:16px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l4,#e2e5eb)}.media-release-notes pre{font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#6b7280)}.media-release-notes a{font-size:13px;color:var(--dsw-alias-brand-text,#4263d9)}.media-uninstall-message{white-space:pre-wrap}
           .media-intro{margin-top:8px!important;color:var(--dsw-alias-label-secondary,#6b7280);max-width:48ch}
           .media-tabs{display:flex;gap:24px;margin-top:24px;border-bottom:1px solid var(--dsw-alias-border-l4,#e2e5eb)}
           .media-tab{position:relative;padding:8px 2px 12px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280)!important}
@@ -745,10 +809,10 @@ window.__ModuleLoader__.load({
 
           @media(max-width:600px){.media-settings{padding:16px}.media-card-meta{grid-template-columns:1fr;gap:8px}.media-heading{align-items:flex-start}.media-section-description{max-width:28ch}.media-account-main{padding-right:0}.media-account-actions{position:static;flex-basis:100%;justify-content:flex-end}}
         `),
-        h('h2', null, 'deepImage'),
+        h('h2', null, 'deepOperation'),
         h('p', { className: 'media-intro' }, '管理图片和视频服务商，选择用于自动绘图的默认服务商。'),
         snapshot.status === 'ready' && h('div', { hidden: !!editor }, h(NewApiLogin, { form, credentials, modelForm, modelReady: modelSnapshot.status === 'ready' && modelSnapshot.writable, account: value.newApiAccount, onBusyChange: setAccountBusy })),
-        !editor && value.newApiAccount && snapshot.status === 'ready' && h('div', { className: 'media-tabs', role: 'tablist', 'aria-label': 'deepImage 页面' },
+        !editor && value.newApiAccount && snapshot.status === 'ready' && h('div', { className: 'media-tabs', role: 'tablist', 'aria-label': 'deepOperation 页面' },
           ...(value.newApiAccount ? [['image', '绘图'], ['video', '视频'], ['settings', '设置']] : [['settings', '设置']]).map(([kind, label]) => h('button', {
             key: kind, id: `media-tab-${kind}`, type: 'button', className: 'media-tab', role: 'tab', 'aria-selected': shownKind === kind,
             'aria-controls': kind === 'settings' ? 'media-settings-panel' : 'media-provider-panel', tabIndex: shownKind === kind ? 0 : -1,
@@ -763,7 +827,7 @@ window.__ModuleLoader__.load({
             }, 'data-media-kind': kind,
           }, label))),
         snapshot.status !== 'ready' ? h('p', null, snapshot.status === 'loading' ? '正在加载配置…' : '配置暂不可用。') : value.newApiAccount && !editor && shownKind !== 'settings' && h('div', { id: 'media-provider-panel', role: 'tabpanel', 'aria-labelledby': `media-tab-${shownKind}` }, section(shownKind, shownKind === 'image' ? '绘图服务商' : '视频服务商')),
-        snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', role: 'tabpanel', 'aria-labelledby': 'media-tab-settings', hidden: !!editor || !value.newApiAccount || shownKind !== 'settings' }, h(UpdatePanel)),
+        snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', ...(value.newApiAccount ? { role: 'tabpanel', 'aria-labelledby': 'media-tab-settings' } : {}), hidden: !!editor || !!value.newApiAccount && shownKind !== 'settings' }, h(UpdatePanel)),
         value.newApiAccount && error && h('p', { className: 'media-error', role: 'alert' }, error),
         value.newApiAccount && editor && h('form', { className: 'media-form', onSubmit: save },
           h('h3', null, `${editor.index === null ? '添加' : '编辑'}${editor.kind === 'image' ? '绘图' : '视频'}服务商`),
@@ -785,8 +849,9 @@ window.__ModuleLoader__.load({
         const modelForm = ctx.configForms.get('llm-pi-ai')
         const credentials = ctx.remote.credentials
         ctx.inject(['remote.pluginManager'], child => { updateManager = child.remote.pluginManager; return () => { updateManager = undefined } })
+        ctx.inject(['pluginNavigation'], child => { pluginNavigation = child.pluginNavigation; return () => { pluginNavigation = undefined } })
         ctx.remote.$mount({ package: 'dsh-media-generation-updater', descriptors: [updateDescriptor] }).then(() => {
-          ctx.inject(['remote.deepImageUpdate'], child => { updateRemote = child.remote; return () => { updateRemote = undefined } })
+          ctx.inject(['remote.deepImageUpdate'], child => { updateRemote = child.remote; for (const listener of updateRemoteListeners) listener(); return () => { updateRemote = undefined } })
         }, () => { updateRemote = undefined })
         ctx.remote.$mount({ package: 'dsh-media-generation-newapi', descriptors: [newApiDescriptor] }).then(() => {
           ctx.inject(['remote.deepImageNewApi'], child => {
@@ -803,7 +868,7 @@ window.__ModuleLoader__.load({
           document.head.appendChild(style)
           const markRow = () => {
             for (const button of document.querySelectorAll('[data-shortcut-modal="settings"] nav button')) {
-              if (button.lastElementChild?.textContent === 'deepImage') button.setAttribute('data-deepimage-settings-nav', '')
+              if (button.lastElementChild?.textContent === 'deepOperation') button.setAttribute('data-deepimage-settings-nav', '')
             }
           }
           const observer = new MutationObserver(markRow)
@@ -817,7 +882,7 @@ window.__ModuleLoader__.load({
         })
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'media-generation', order: 15,
-          label: () => 'deepImage', inject: () => ({ form, credentials, modelForm }),
+          label: () => 'deepOperation', inject: () => ({ form, credentials, modelForm }),
         }, MediaSettings))
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'deepimage-newapi-session',
