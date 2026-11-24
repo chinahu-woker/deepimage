@@ -1,0 +1,175 @@
+--- a/browser/browser_download.go
++++ b/browser/browser_download.go
+@@ -3,7 +3,6 @@
+ import (
+ 	"archive/tar"
+ 	"archive/zip"
+-	"bufio"
+ 	"crypto/sha256"
+ 	_ "embed"
+ 	"encoding/hex"
+@@ -88,48 +87,69 @@
+ 		return "", err
+ 	}
+ 
+-	// 下载（重试 3 次）
+-	logrus.Infof("首次运行：下载内置浏览器 %s（%s，约 140-190MB，仅一次）...", browserVersion, asset)
+-	archivePath := filepath.Join(cacheDir, asset)
+-	var dlErr error
+-	for attempt := 1; attempt <= 3; attempt++ {
+-		if dlErr = downloadFile(browserURL(asset), archivePath); dlErr == nil {
+-			break
+-		}
+-		logrus.Warnf("下载失败（第 %d/3 次）: %v", attempt, dlErr)
+-		_ = os.Remove(archivePath)
+-		time.Sleep(2 * time.Second)
+-	}
+-	if dlErr != nil {
+-		return "", fmt.Errorf("下载内置浏览器失败: %w\n"+
+-			"  本项目只用内置浏览器，缺它不继续。请检查网络后重试；\n"+
+-			"  离线环境可手动下载 %s，解压到 %s 后重启。", dlErr, browserURL(asset), cacheDir)
+-	}
+-	defer os.Remove(archivePath)
+-
+-	// 校验 SHA256（本地已成分发点，必须校验完整性）
+-	if err := verifySHA256(archivePath, asset); err != nil {
+-		return "", fmt.Errorf("校验失败: %w", err)
+-	}
+-
+-	logrus.Infof("解压内置浏览器 ...")
+-	if err := extractArchive(archivePath, cacheDir); err != nil {
+-		return "", fmt.Errorf("解压失败: %w", err)
+-	}
+-
+-	bin := findBinary(cacheDir, binName)
+-	if bin == "" {
+-		return "", fmt.Errorf("解压后未找到二进制 %s", binName)
+-	}
+-	logrus.Infof("内置浏览器就绪: %s", bin)
+-	return bin, nil
+-}
+-
+-// verifySHA256 下载同目录的 SHA256SUMS，校验 asset 的哈希。
++	stage, err := os.MkdirTemp(filepath.Dir(cacheDir), ".install-")
++	if err != nil {
++		return "", err
++	}
++	defer os.RemoveAll(stage)
++	archive := os.Getenv("DEEPOPERATION_XHS_BROWSER_ARCHIVE")
++	if archive != "" {
++		if err := verifySHA256(archive, asset); err != nil {
++			return "", fmt.Errorf("离线浏览器包校验失败: %w", err)
++		}
++	} else {
++		archive = filepath.Join(stage, asset)
++		sources := []string{browserURL(asset)}
++		if mirror := os.Getenv("DEEPOPERATION_XHS_BROWSER_MIRROR"); mirror != "" {
++			if !strings.HasPrefix(mirror, "https://") {
++				return "", fmt.Errorf("浏览器镜像需要 HTTPS 地址")
++			}
++			sources = append([]string{strings.TrimRight(mirror, "/") + "/" + browserVersion + "/" + asset}, sources...)
++		}
++		var lastErr error
++		for _, source := range sources {
++			if lastErr = downloadFile(source, archive); lastErr == nil {
++				lastErr = verifySHA256(archive, asset)
++			}
++			if lastErr == nil {
++				break
++			}
++		}
++		if lastErr != nil {
++			return "", fmt.Errorf("浏览器下载或校验失败，请检查网络或使用离线包: %w", lastErr)
++		}
++	}
++
++	ready := filepath.Join(stage, "runtime")
++	if err := os.Mkdir(ready, 0o755); err != nil {
++		return "", err
++	}
++	if err := extractArchive(archive, ready, asset); err != nil {
++		return "", fmt.Errorf("浏览器解压失败: %w", err)
++	}
++	if findBinary(ready, binName) == "" {
++		return "", fmt.Errorf("解压后未找到浏览器")
++	}
++	// Publish only the fully extracted browser. Another process may finish first.
++	if err := os.Rename(ready, filepath.Join(cacheDir, "runtime")); err != nil {
++		if bin := findBinary(cacheDir, binName); bin != "" {
++			return bin, nil
++		}
++		return "", err
++	}
++	return findBinary(cacheDir, binName), nil
++}
++
++// Pin the upstream release checksums so offline and mirrored downloads use the same trust root.
+ func verifySHA256(archivePath, asset string) error {
+-	want, err := fetchExpectedSHA(asset)
+-	if err != nil {
+-		return err
++	digests := map[string]string{
++		"macos-arm64.dmg":  "b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679",
++		"windows-x64.zip":  "5ae94143fa323167b7085242504e05dc8eeb6d96ca5feb80c887ade36f242b40",
++		"linux-x64.tar.xz": "a0a50ba07be7db22bd74dac79c23a9fc1f3b8cbf8a647cc2e04465ae176cdb77",
++	}
++	want := digests[asset]
++	if browserVersion != "148.0.7778.215" || want == "" {
++		return fmt.Errorf("浏览器版本缺少校验信息")
+ 	}
+ 	f, err := os.Open(archivePath)
+ 	if err != nil {
+@@ -145,26 +165,6 @@
+ 		return fmt.Errorf("%s SHA256 不匹配：期望 %s，实际 %s", asset, want, got)
+ 	}
+ 	return nil
+-}
+-
+-func fetchExpectedSHA(asset string) (string, error) {
+-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(browserURL("SHA256SUMS"))
+-	if err != nil {
+-		return "", err
+-	}
+-	defer resp.Body.Close()
+-	if resp.StatusCode != http.StatusOK {
+-		return "", fmt.Errorf("获取 SHA256SUMS: HTTP %d", resp.StatusCode)
+-	}
+-	sc := bufio.NewScanner(resp.Body)
+-	for sc.Scan() {
+-		// 格式：<hash>␠␠<filename>
+-		fields := strings.Fields(sc.Text())
+-		if len(fields) == 2 && fields[1] == asset {
+-			return fields[0], nil
+-		}
+-	}
+-	return "", fmt.Errorf("SHA256SUMS 中未找到 %s", asset)
+ }
+ 
+ func findBinary(dir, binName string) string {
+@@ -188,7 +188,7 @@
+ }
+ 
+ func downloadFile(url, dst string) error {
+-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Get(url)
++	resp, err := (&http.Client{Timeout: 4 * time.Minute}).Get(url)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -205,13 +205,13 @@
+ 	return err
+ }
+ 
+-func extractArchive(archivePath, destDir string) error {
++func extractArchive(archivePath, destDir, asset string) error {
+ 	switch {
+-	case strings.HasSuffix(archivePath, ".tar.xz"):
++	case strings.HasSuffix(asset, ".tar.xz"):
+ 		return extractTarXz(archivePath, destDir)
+-	case strings.HasSuffix(archivePath, ".zip"):
++	case strings.HasSuffix(asset, ".zip"):
+ 		return extractZip(archivePath, destDir)
+-	case strings.HasSuffix(archivePath, ".dmg"):
++	case strings.HasSuffix(asset, ".dmg"):
+ 		return extractDmg(archivePath, destDir)
+ 	}
+ 	return fmt.Errorf("不支持的压缩格式: %s", archivePath)

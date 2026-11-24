@@ -1,0 +1,21 @@
+{
+  "deepOperationRemoteMode": "Remote computer mode",
+  "deepOperationRemoteModeHelp": "This version connects to your computer through a relay and does not include an on-device engine. Harness on your computer handles conversations, model calls, and tasks. Keep the computer on, online, and running Harness.",
+  "deepOperationConnectComputer": "Connect a computer",
+  "deepOperationRelayService": "Relay service (Remote)",
+  "deepOperationVerificationCode": "Verification code",
+  "deepOperationUsername": "New API username",
+  "deepOperationPairPhone": "Pair a computer",
+  "deepOperationPairHelp": "Sign in with the same New API account as your computer. Scan the code in deepOperation → Mobile access, then approve this phone on the computer.",
+  "deepOperationScan": "Scan QR code",
+  "deepOperationPairCode": "Pairing link",
+  "deepOperationPairRequest": "Request pairing",
+  "deepOperationPairWaiting": "Waiting for confirmation on the computer…",
+  "deepOperationPairFailed": "Pairing was rejected. Use the same New API account on both devices, then create a new code on the computer.",
+  "deepOperationPairServerMismatch": "This code belongs to a different relay server. Return to sign-in, enter the server address shown on the computer, and sign in again.",
+  "deepOperationPairSignIn": "Sign in to the relay again, then scan the code on the computer.",
+  "deepOperationPairNetwork": "Could not reach the relay. Check your phone's network and try again.",
+  "deepOperationVideo": "Play video",
+  "deepOperationMediaFailed": "Could not read this attachment. Reconnect to the computer and try again.",
+  "deepOperationMediaLoading": "Reading attachment from computer…"
+}

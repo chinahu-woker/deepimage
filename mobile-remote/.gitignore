@@ -1,0 +1,13 @@
+node_modules/
+upstream/
+.cache/
+dist/
+artifacts/
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+
+signing/*.properties
+deploy/backups/

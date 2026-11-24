@@ -1,0 +1,247 @@
+// 内容管理：看板和表格是同一份数据的两种看法。
+import React from 'react'
+import { dispatchOps, openItem, setDesk, toast, useDesk } from './desk.js'
+import { Dialog, Empty, Icon, IconButton, Segmented } from './ui.jsx'
+import { plural, t, useLang } from './i18n.js'
+import { KIND_LABEL, STATUSES, STATUS_LABEL, displayItem, fmtWhen, posterOf, relativeDay } from './util.js'
+import { usePublicationTasks } from './publish.jsx'
+import { mergeContent, publicationLabel } from './content-data.js'
+
+function useContentItems(items) {
+  const query = useDesk(s => s.query).trim().toLowerCase()
+  return React.useMemo(() => items.filter((item) => {
+    if (!query) return true
+    return [item.title, item.body, item.source, item.platform, item.platform && t(item.platform), ...(item.tags ?? []), ...(item.publications || []).map(publicationLabel)].some(v => String(v ?? '').toLowerCase().includes(query))
+  }), [items, query])
+}
+
+function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable }) {
+  // 有成稿时显示成稿的标题和封面
+  const item = displayItem(raw)
+  const poster = posterOf(item)
+  const removeLabel = t('删除《{title}》', { title: item.title })
+  return (
+    <div className="md-board-entry">
+      <div className="md-board-card-shell">
+        <button
+          type="button"
+          className="md-board-card"
+          draggable={!raw.platformPost && !raw.publications?.some(post => !['draft', 'failed'].includes(post.status || 'draft'))}
+          onDragStart={(event) => {
+            event.dataTransfer.setData('text/media-desk-item', item.id)
+            event.dataTransfer.effectAllowed = 'move'
+          }}
+          onClick={(event) => {
+            if (raw.platformPost) { onPost(raw.platformPost); return }
+            const rect = event.currentTarget.getBoundingClientRect()
+            openItem(item.id, { x: rect.left, y: rect.top, w: rect.width, h: rect.height })
+          }}
+        >
+          {poster ? <img src={poster} alt="" loading="lazy" draggable={false} /> : null}
+          <strong>{item.title}</strong>
+          <span className="md-board-meta">
+            {raw.sample ? <span>{t('示例数据')}</span> : null}
+            {raw.platformPost ? <span>{publicationLabel(raw.platformPost)}</span> : item.platform ? <span>{t(item.platform)}</span> : null}
+            {item.scheduledAt && item.status !== 'published' ? <span className="is-time">{relativeDay(item.scheduledAt)}</span> : null}
+            {raw.production?.status === 'done' || item.drafts?.article ? <Icon name="pen" size={12} /> : null}
+            {item.drafts?.script ? <Icon name="film" size={12} /> : null}
+            {raw.videoProject?.shots?.some(shot => shot.video?.status === 'ready') ? <span>视频片段 · {raw.videoProject.shots.filter(shot => shot.video?.status === 'ready').length}</span> : null}
+          </span>
+        </button>
+        <IconButton icon="trash" size={14} label={removeLabel} title={removeUnavailable || removeLabel}
+          className="md-board-delete" disabled={Boolean(removing || removeUnavailable)}
+          onClick={() => onRemove(raw, item.title)} />
+      </div>
+      {raw.publications?.length ? <div className="md-platform-links">{raw.publications.map(post => <button type="button" key={`${post.platform}:${post.id}`} onClick={() => onPost(post)}>{publicationLabel(post)}</button>)}</div> : null}
+    </div>
+  )
+}
+
+function Board({ items, onPost, publishing, publicationWritable }) {
+  const [over, setOver] = React.useState(null)
+  const [removing, setRemoving] = React.useState(false)
+  const removeUnavailable = item => {
+    if (!item.platformPost) return ''
+    if (!publicationWritable) return t('发布记录暂不可编辑。')
+    return publishing?.isRemovablePlatformPost(item.platformPost) ? '' : t('请先处理发布任务。')
+  }
+  const removeCard = async (item, title) => {
+    if (removing || removeUnavailable(item)) return
+    const post = item.platformPost
+    if (post) {
+      const message = post.status === 'published' ? t('删除本地发布记录「{title}」？此操作无法撤销。', { title }) : t('删除平台草稿「{title}」？此操作无法撤销。', { title })
+      if (!window.confirm(message)) return
+    } else if (item.publications?.length) {
+      const message = t('删除工作台内容「{title}」？关联的发布记录将显示为独立卡片。', { title })
+      const active = item.publications.some(post => ['scheduled', 'preparing', 'publishing', 'unknown'].includes(post.status))
+      if (!window.confirm(active ? `${message}\n${t('关联的发布任务将继续处理。')}` : message)) return
+    }
+    setRemoving(true)
+    try {
+      if (post) {
+        await publishing.removePlatformPost(publishing.form, post.platform, post.id)
+        toast(post.status === 'published' ? t('本地发布记录已删除。') : t('草稿已删除。'))
+      } else {
+        await dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title }) })
+      }
+    } catch (error) {
+      toast(error.message || t('删除失败，请重试。'), { error: true })
+    } finally {
+      setRemoving(false)
+    }
+  }
+  return (
+    <div className="md-board">
+      {STATUSES.map((status) => {
+        // 还停留在灵感状态的分支只是发散草图，不占看板的位置
+        const rows = items.filter(i => i.status === status && !(i.parentId && i.status === 'idea'))
+        return (
+          <section
+            key={status}
+            className={`md-board-col ${over === status ? 'is-over' : ''}`}
+            aria-label={t(STATUS_LABEL[status])}
+            onDragOver={(event) => {
+              event.preventDefault()
+              setOver(status)
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setOver(null)
+            }}
+            onDrop={(event) => {
+              event.preventDefault()
+              setOver(null)
+              const id = event.dataTransfer.getData('text/media-desk-item')
+              if (id) dispatchOps([{ op: 'set_status', id, status }], { label: t('修改状态') })
+            }}
+          >
+            <header>
+              <span className={`md-dot status-${status}`} />
+              <h3>{t(STATUS_LABEL[status])}</h3>
+              <span className="md-muted">{rows.length}</span>
+            </header>
+            <div className="md-board-list">
+              {rows.map(item => <BoardCard key={item.id} item={item} onPost={onPost}
+                onRemove={removeCard} removing={removing} removeUnavailable={removeUnavailable(item)} />)}
+            </div>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+// label 是中文原文，显示时再翻译
+const COLUMNS = [
+  { key: 'title', label: '内容', get: i => i.title },
+  { key: 'status', label: '状态', get: i => STATUSES.indexOf(i.status) },
+  { key: 'platform', label: '平台', get: i => i.platform ?? '' },
+  { key: 'scheduledAt', label: '排期', get: i => i.scheduledAt ?? '' },
+  { key: 'createdAt', label: '记录于', get: i => i.createdAt },
+]
+
+function Table({ items, onPost }) {
+  const [sort, setSort] = React.useState({ key: 'createdAt', dir: -1 })
+  const sorted = React.useMemo(() => {
+    const column = COLUMNS.find(c => c.key === sort.key)
+    return [...items].sort((a, b) => {
+      const x = column.get(a)
+      const y = column.get(b)
+      return (x > y ? 1 : x < y ? -1 : 0) * sort.dir
+    })
+  }, [items, sort])
+  return (
+    <div className="md-table-wrap">
+      <table className="md-table">
+        <thead>
+          <tr>
+            {COLUMNS.map(column => (
+              <th key={column.key} aria-sort={sort.key === column.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}>
+                <button type="button" onClick={() => setSort(s => ({ key: column.key, dir: s.key === column.key ? -s.dir : 1 }))}>
+                  {t(column.label)}
+                  {sort.key === column.key ? <Icon name={sort.dir > 0 ? 'send' : 'chevD'} size={11} /> : null}
+                </button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((item) => {
+            const poster = posterOf(item)
+            return (
+              <tr key={item.id} onClick={() => item.platformPost ? onPost(item.platformPost) : openItem(item.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') item.platformPost ? onPost(item.platformPost) : openItem(item.id) }}>
+                <td className="md-table-title">
+                  <span className="md-thumb">{poster ? <img src={poster} alt="" loading="lazy" /> : <span>{item.title.slice(0, 1)}</span>}</span>
+                  <span><strong>{item.title}</strong><small>{[item.sample && t('示例数据'), item.parentId && t('分支'), t(KIND_LABEL[item.kind]), item.source].filter(Boolean).join(' · ')}</small></span>
+                </td>
+                <td><span className={`md-status status-${item.status}`}>{t(STATUS_LABEL[item.status])}</span></td>
+                <td>{item.publications?.length ? item.publications.map(post => <button type="button" className="md-link-btn" key={`${post.platform}:${post.id}`} onClick={event => { event.stopPropagation(); onPost(post) }}>{publicationLabel(post)}</button>) : item.platform ? t(item.platform) : '—'}</td>
+                <td className="md-nowrap">{item.scheduledAt ? fmtWhen(item.scheduledAt) : '—'}</td>
+                <td className="md-nowrap">{relativeDay(item.createdAt)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ContentBody({ records, PlatformPost, publishing, publicationWritable = false }) {
+  const [mode, setMode] = React.useState('board')
+  const [selection, setSelection] = React.useState(null)
+  const [pending, setPending] = React.useState({ dirty: false, busy: false })
+  const [creating, setCreating] = React.useState(false)
+  const requestedPost = useDesk(s => s.contentPost)
+  const items = useContentItems(records)
+  const query = useDesk(s => s.query)
+  const counts = STATUSES.map(s => items.filter(i => i.status === s && !(i.parentId && s === 'idea')).length)
+  const drafts = items.filter(i => i.platformPost || i.production?.status === 'done' || i.drafts?.article || i.drafts?.script).length
+  const openPost = post => { setPending({ dirty: false, busy: false }); setSelection({ platform: post.platform, id: post.id, create: false }) }
+  React.useEffect(() => {
+    if (!requestedPost) return
+    if (!pending.busy && !pending.dirty) openPost(requestedPost)
+    else toast(t('当前草稿仍在编辑或处理中，请先完成。'), { error: true })
+    setDesk({ contentPost: null })
+  }, [requestedPost])
+  const closePost = () => {
+    if (pending.busy) return
+    if (pending.dirty && !window.confirm('当前草稿有未保存的修改，确定返回内容列表吗？')) return
+    setSelection(null); setPending({ dirty: false, busy: false })
+  }
+  return (
+    <div className="md-page">
+      {selection && PlatformPost ? <div className="md-content-detail">
+        <button type="button" className="md-btn" disabled={pending.busy} onClick={closePost}>{t('返回内容')}</button>
+        <PlatformPost key={`${selection.platform}:${selection.id}:${selection.create}`} initialPlatform={selection.platform} targetId={selection.id} initialCreate={selection.create} onPendingChange={setPending} />
+      </div> : <>
+      <header className="md-page-head">
+        <div><h1>{t('内容')}</h1><p className="md-page-sub">{[
+          t(plural(items.length, '共 1 条', '共 {n} 条'), { n: items.length }),
+          t(plural(counts[0], '1 个灵感待推进', '{n} 个灵感待推进'), { n: counts[0] }),
+          t('{n} 篇已成稿', { n: drafts }), t('{n} 篇已发布', { n: counts[4] }),
+        ].join(' · ')}</p></div>
+        <span style={{ flex: 1 }} />
+        <label className="md-search"><Icon name="search" size={15} /><input value={query} onChange={e => setDesk({ query: e.target.value })} placeholder={t('搜索标题、标签、平台')} aria-label={t('搜索内容')} /></label>
+        <Segmented label={t('显示方式')} value={mode} onChange={setMode} options={[{ value: 'board', label: t('看板') }, { value: 'table', label: t('表格') }]} />
+        {PlatformPost ? <button type="button" className="md-btn is-primary" onClick={() => setCreating(true)}>{t('新建发布草稿')}</button> : null}
+      </header>
+      {items.length === 0 ? <Empty title={query ? t('没有匹配的内容') : t('还没有内容')} hint={query ? t('换个关键词试试。') : t('到灵感页记下第一条。')} /> : mode === 'board' ? <Board items={items} onPost={openPost} publishing={publishing} publicationWritable={publicationWritable} /> : <Table items={items} onPost={openPost} />}
+      {creating ? <Dialog title={t('选择草稿平台')} onClose={() => setCreating(false)} width={420}>
+        <div className="md-form"><p>{t('选择要创建草稿的平台。')}</p><div className="md-form-foot"><button type="button" className="md-btn" onClick={() => { setCreating(false); setSelection({ platform: 'xiaohongshu', id: '', create: true }) }}>小红书</button><button type="button" className="md-btn" onClick={() => { setCreating(false); setSelection({ platform: 'douyin', id: '', create: true }) }}>抖音</button></div></div>
+      </Dialog> : null}
+      </>}
+    </div>
+  )
+}
+
+function ConnectedContent({ publishing, items, PlatformPost }) {
+  const { tasks, snapshot } = usePublicationTasks(publishing)
+  const records = React.useMemo(() => mergeContent(items, tasks), [items, tasks])
+  return <ContentBody records={records} PlatformPost={PlatformPost} publishing={publishing} publicationWritable={snapshot.writable} />
+}
+
+export function ContentView({ publishing, PlatformPost }) {
+  useLang()
+  const items = useDesk(s => s.state.items)
+  return publishing ? <ConnectedContent publishing={publishing} items={items} PlatformPost={PlatformPost} /> : <ContentBody records={items} PlatformPost={PlatformPost} />
+}

@@ -1,0 +1,498 @@
+import { projectAssetRequest } from '../src/project-asset-intent.js'
+import { materialTag } from '../src/material-mention.js'
+// 浏览器侧的状态：Host 状态的本地镜像，加上只属于界面的选中、视图等。
+import React from 'react'
+import { coverDataUrl } from './cover.js'
+import { chatKey, inConversation, findTurnAnswer } from '../src/project-chat.js'
+import { lang, plural, setLanguagePreference, t } from './i18n.js'
+import { DOCUMENT_TYPES, uploadLimit, uploadSizeMessage } from '../src/upload-limits.js'
+
+const BASE = 'media-desk/'
+
+let snapshot = {
+  state: null, model: null, modelOk: null, modelError: null, canUndo: false, error: null,
+  view: 'home', contentPost: null, mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
+  live: {}, projectChats: {}, videoDrafts: {}, creativeDrafts: {}, settings: null, settingsOpen: false, gatewayRequest: null, thinking: false, thinkingItemId: null, toast: null, capture: null, dialog: null,
+}
+const listeners = new Set()
+
+export function getDesk() {
+  return snapshot
+}
+
+export function setDesk(patch) {
+  snapshot = { ...snapshot, ...(typeof patch === 'function' ? patch(snapshot) : patch) }
+  listeners.forEach(fn => fn())
+}
+
+function subscribe(fn) {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+export function useDesk(selector) {
+  return React.useSyncExternalStore(subscribe, () => selector(snapshot))
+}
+
+export async function request(path, body) {
+  const res = await fetch(BASE + path, body === undefined ? { headers: { 'x-media-desk-lang': lang() } } : {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-media-desk-lang': lang() }, body: JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || t('请求失败（{status}）', { status: res.status })), { status: res.status })
+  return data
+}
+
+let toastTimer = null
+let notifyError
+export function connectErrorNotices(notify) {
+  notifyError = notify
+}
+export function toast(text, { undo = false, error = false, title } = {}) {
+  if (error && notifyError) { notifyError(title || t('工作台操作失败'), text); return }
+  clearTimeout(toastTimer)
+  setDesk({ toast: { text, undo, error, key: Date.now() } })
+  toastTimer = setTimeout(() => setDesk({ toast: null }), undo || text.length > 24 ? 6000 : 3200)
+}
+
+export function report(err) {
+  toast(err.message || String(err), { error: true })
+}
+
+export async function loadDesk() {
+  try {
+    // 先读设置拿到语言偏好，示例数据按这个语言返回
+    const settings = await request('settings')
+    setLanguagePreference(settings.language)
+    const data = await request('state')
+    setDesk({ settings, state: data.state, model: data.model, modelOk: data.modelOk, modelError: data.modelError, canUndo: data.canUndo, error: null })
+  } catch (err) {
+    setDesk({ error: err.message })
+  }
+}
+
+export async function refreshSettings() {
+  try {
+    const settings = await request('settings')
+    setDesk({ settings })
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function dispatchOps(ops, { label = t('操作'), undoable = true, silent = false, creationRequestId } = {}) {
+  try {
+    const data = await request('ops', { ops, label, undoable, creationRequestId })
+    setDesk({ state: data.state, canUndo: undoable || snapshot.canUndo })
+    if (data.errors?.length) toast(data.errors[0], { error: true })
+    else if (!silent && data.receipts?.[0]) toast(data.receipts[0].text, { undo: undoable })
+    return data
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export async function undo() {
+  try {
+    const data = await request('undo', {})
+    setDesk({ state: data.state, canUndo: data.canUndo, toast: null })
+    if (data.label) toast(t('已撤销：{label}', { label: data.label }))
+  } catch (err) {
+    report(err)
+  }
+}
+
+export function openItem(id, origin = null) {
+  setDesk(current => ({
+    focusId: id, sheetOrigin: origin,
+    ...(current.focusId !== id ? { chatQuote: null, studioDock: false } : {}),
+  }))
+}
+
+export function closeItem() {
+  setDesk({ focusId: null, sheetOrigin: null, studioDock: false, chatQuote: null })
+}
+
+/** 一键成稿。任务在 Host 里跑，这里只负责启动和看进度。 */
+export async function runProduce(id) {
+  try {
+    const data = await request('produce', { id })
+    setDesk({ state: data.state })
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function cancelProduce(id) {
+  try {
+    await request('produce/cancel', { id })
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function regenAsset(id, target) {
+  try {
+    const data = await request('produce/regen', { id, target })
+    setDesk({ state: data.state })
+  } catch (err) {
+    report(err)
+  }
+}
+
+function mergeProduction(id, production, status) {
+  setDesk(s => ({ state: { ...s.state, items: s.state.items.map(item => (item.id === id ? { ...item, production, ...(status ? { status } : {}) } : item)) } }))
+}
+
+/** 轮询进度，返回停止函数。 */
+export function watchProduction(id) {
+  let stopped = false
+  const tick = async () => {
+    while (!stopped) {
+      try {
+        const data = await request(`production?id=${encodeURIComponent(id)}`)
+        if (stopped) return
+        setDesk(s => ({ live: { ...s.live, [id]: data.live } }))
+        if (data.production) mergeProduction(id, data.production, data.status)
+      } catch {
+        // 连接抖动时下一轮再试
+      }
+      await new Promise(r => setTimeout(r, 700))
+    }
+  }
+  tick()
+  return () => { stopped = true }
+}
+
+export async function saveSettings(payload) {
+  try {
+    const settings = await request('settings', payload)
+    setLanguagePreference(settings.language)
+    setDesk(current => ({ settings, model: settings.assistantEffective ?? current.model, ...(settings.assistantEffective !== current.model ? { modelOk: null, modelError: null } : {}) }))
+    toast(t('设置已保存'))
+    return true
+  } catch (err) {
+    report(err)
+    return false
+  }
+}
+
+export async function openToonflowView(view) {
+  const { url: address } = await request('toonflow/start', {})
+  const url = new URL(address, window.location.href)
+  url.searchParams.set('parentOrigin', window.location.origin)
+  url.searchParams.set('theme', document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light')
+  url.hash = view === 'explore' ? '/explore' : '/open-project'
+  return url.href
+}
+
+export async function fetchModels() {
+  return request('models')
+}
+
+export async function testImage(payload) {
+  try {
+    const settings = await request('settings', payload)
+    setLanguagePreference(settings.language)
+    setDesk({ settings })
+    const { src } = await request('settings/test', {})
+    return src
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+function runActions(actions) {
+  for (const action of actions) {
+    if (action.type === 'produce' && action.id) {
+      openItem(action.id)
+      runProduce(action.id)
+    }
+    if (action.type === 'open' && action.id) openItem(action.id)
+    if (action.type === 'nav' && action.view) {
+      closeItem()
+      setDesk({ view: action.view === 'create' ? 'home' : action.view })
+    }
+  }
+}
+
+const undelivered = new Map()
+
+// Resume the same host-side queue when a project panel is reopened.
+export function watchProjectChat(id, threadId) {
+  const key = chatKey(id, threadId)
+  let stopped = false
+  let timer
+  async function poll() {
+    const before = snapshot
+    const latest = data => data.state?.chat.findLast(m => inConversation(m, id, threadId) && !m.id.startsWith('tmp_'))?.id || ''
+    const after = latest(before)
+    const previous = before.projectChats[key]
+    try {
+      const data = await request(`chat/activity?id=${encodeURIComponent(id)}&threadId=${encodeURIComponent(threadId || 'main')}&after=${encodeURIComponent(after)}`)
+      if (stopped) return
+      const current = snapshot
+      if (previous === current.projectChats[key] && latest(current) === after) {
+        const patch = {}
+        if (JSON.stringify(data.activity) !== JSON.stringify(previous)) {
+          patch.projectChats = { ...current.projectChats, [key]: data.activity }
+        }
+        const item = state => state?.items.find(row => row.id === id)
+        if (data.chat && current.state && item(current.state) === item(before.state)) {
+          patch.state = { ...current.state, chat: [...current.state.chat.filter(row => !inConversation(row, id, threadId)), ...data.chat],
+            items: data.item ? current.state.items.map(row => row.id === id ? data.item : row) : current.state.items }
+        }
+        if (Object.keys(patch).length) setDesk(patch)
+      }
+    } catch { /* A transient disconnect leaves the host in charge of the queue. */ }
+    if (!stopped) timer = setTimeout(poll, snapshot.projectChats[key]?.active || snapshot.thinkingItemId === id ? 600 : 2000)
+  }
+  poll()
+  return () => { stopped = true; clearTimeout(timer) }
+}
+
+export async function updateQueuedChat(focusId, command) {
+  const key = chatKey(focusId, command.threadId)
+  const previous = snapshot.projectChats[key]
+  const activity = await request('chat/queue', { focusId, ...command })
+  if (previous === snapshot.projectChats[key]) {
+    setDesk(s => ({ projectChats: { ...s.projectChats, [key]: activity } }))
+  }
+}
+
+export async function sendChat(text, { creative = false, turn, tags, workflow, references, mentionOffsets, materials, projectId, threadId, delivery, steerOf, source, resumeFrom, workbench = false } = {}) {
+  if (snapshot.thinking && !delivery) return false
+  const { view } = snapshot
+  const focusId = workbench ? undefined : projectId ?? snapshot.focusId
+  const key = chatKey(focusId, threadId)
+  const quote = source || resumeFrom || workbench || (projectId && !delivery) ? null : snapshot.chatQuote
+  // 选中的段落或某一镜，随消息一起交给模型
+  const shotReference = creative ? source?.shotReference || quote?.shot : undefined
+  const message = quote && !shotReference ? (quote.text ? t('关于{label}「{quote}」：{text}', { label: quote.label, quote: quote.text, text }) : t('关于{label}：{text}', { label: quote.label, text })) : text
+  const echoed = quote && shotReference && !(quote?.material && mentionOffsets?.[quote.material.id] !== undefined) ? `@${quote.label} ${message}` : message
+  const shift = message.endsWith(text) ? echoed.length - text.length : 0
+  const offsets = Object.fromEntries(Object.entries(mentionOffsets || {}).map(([id, offset]) => [id, offset + shift]))
+  const turnTags = [...(tags || []), ...(references || []).map(row => materialTag(row, echoed, offsets))]
+  const body = { message, focusId: focusId ?? undefined, threadId, creative, shotReference, turn, workflow, workbench }
+  if (creative && references) {
+    body.materialIds = references.map(row => row.id)
+    if (mentionOffsets) body.mentionOffsets = Object.fromEntries(Object.entries(offsets).map(([id, offset]) => [id, offset - (echoed.length - message.length)]))
+  }
+  const assetTurn = creative && !workflow && !resumeFrom && projectAssetRequest(text)
+  if (creative && !assetTurn && snapshot.activeProjectCanvas?.itemId === focusId) body.canvasId = snapshot.activeProjectCanvas.canvasId
+  if (source?.canvasId && !assetTurn) body.canvasId = source.canvasId
+  if (resumeFrom) body.resumeFrom = resumeFrom
+  if (workbench && materials?.length) body.materials = materials
+  let signature
+  const tracked = creative || workbench
+  if (tracked) {
+    signature = JSON.stringify(body)
+    const previous = undelivered.get(key)
+    const retry = previous?.signature === signature
+    body.turnId = retry ? previous.id : crypto.randomUUID()
+    const target = retry ? previous.steerOf : steerOf
+    if (target) body.steerOf = target
+  }
+  if (delivery) {
+    const previous = snapshot.projectChats[key]
+    const accepted = activity => {
+      undelivered.delete(key)
+      setDesk(s => ({ ...(previous === s.projectChats[key] && { projectChats: { ...s.projectChats, [key]: activity } }),
+        ...(quote && s.chatQuote === quote && { chatQuote: null }) }))
+      return true
+    }
+    try {
+      return accepted(await request('chat/submit', body))
+    } catch (error) {
+      if (!error.status || error.status >= 500) {
+        undelivered.set(key, { signature, id: body.turnId, steerOf: body.steerOf })
+        const recovered = await request('chat/activity?id=' + encodeURIComponent(focusId) + '&threadId=' + encodeURIComponent(threadId || 'main')).catch(() => null)
+        if (recovered && (recovered.activity.active?.id === body.turnId ||
+            recovered.activity.waiting.some(row => row.id === body.turnId) || findTurnAnswer(recovered.chat, focusId, body.turnId, threadId))) {
+          return accepted(recovered.activity)
+        }
+      }
+      report(error)
+      return false
+    }
+  }
+  setDesk(s => ({
+    thinking: true, thinkingTurnId: body.turnId,
+    thinkingItemId: focusId ?? null,
+    ...(quote ? { chatQuote: null } : {}),
+    state: { ...s.state, chat: [...s.state.chat, { id: `tmp_${Date.now()}`, role: 'user', turnId: body.turnId, text: echoed, itemId: focusId ?? undefined, turnTags }] },
+  }))
+  try {
+    const data = await request('chat', body)
+    if (tracked) undelivered.delete(key)
+    setDesk(s => ({ state: data.state, canUndo: creative ? s.canUndo : true, model: data.model ?? s.model, modelOk: data.modelOk, modelError: data.modelError }))
+    if (!workbench || (snapshot.view === view && !snapshot.focusId)) runActions(data.actions || [])
+    return data
+  } catch (err) {
+    await loadDesk()
+    if (tracked) {
+      const answer = findTurnAnswer(snapshot.state?.chat, focusId, body.turnId, threadId)
+      if (answer) {
+        undelivered.delete(key)
+        if (workbench && snapshot.view === view && !snapshot.focusId) runActions(answer.actions || [])
+        return { state: snapshot.state, answer }
+      }
+      undelivered.set(key, { signature, id: body.turnId, steerOf: body.steerOf })
+    }
+    report(err)
+    if (snapshot.focusId === focusId && !snapshot.chatQuote) setDesk({ chatQuote: quote })
+    return false
+  } finally {
+    setDesk({ thinking: false, thinkingItemId: null, thinkingTurnId: null })
+  }
+}
+
+export async function saveProduced(id) {
+  try {
+    const production = snapshot.state.items.find(row => row.id === id)?.production
+    // 视频封面在浏览器里合成，一起存进文件夹
+    const videoCover = await coverDataUrl({ src: production.cover?.src, text: production.coverText || production.title }).catch(() => undefined)
+    const data = await request('produce/save', { id, videoCover })
+    setDesk({ state: data.state })
+    toast(t('已保存到 {path}', { path: data.path }))
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function revealSaved(id) {
+  try {
+    await request('produce/reveal', { id })
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function clearChat(itemId = null, threadId) {
+  const last = snapshot.state.chat.findLast(m => inConversation(m, itemId, threadId))
+  if (!last || (snapshot.thinking && snapshot.thinkingItemId === itemId)) return
+  try {
+    const { removed } = await request('chat/clear', { itemId, threadId, through: last.id })
+    const ids = new Set(removed)
+    setDesk(s => ({ state: { ...s.state, chat: s.state.chat.filter(m => !ids.has(m.id)) } }))
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function captureUrl(url, extra = {}) {
+  try {
+    const data = await request('capture-url', { url, ...extra })
+    setDesk({ state: data.state, canUndo: true })
+    toast(t('已收藏为灵感'), { undo: true })
+    return data.id
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export function uploadFileType(file) {
+  const extension = file.name?.split('.').at(-1)?.toLowerCase()
+  const videoType = { mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm' }[extension]
+  return DOCUMENT_TYPES['.' + extension] || videoType || file.type || 'application/octet-stream'
+}
+
+export async function uploadFile(file) {
+  const type = uploadFileType(file)
+  if (file.size > uploadLimit(type)) throw new Error(t(uploadSizeMessage(type)))
+  const res = await fetch(`${BASE}upload`, { method: 'POST', headers: { 'content-type': type, 'x-media-desk-lang': lang() }, body: file })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || t('上传失败'))
+  return data
+}
+
+export async function captureFiles(files) {
+  for (const file of files) {
+    try {
+      const material = await uploadFile(file)
+      const { src, kind } = material
+      const title = file.name.replace(/\.[^.]+$/, '')
+      await dispatchOps([{ op: 'add_item', title, ...(kind === 'text' ? { materials: [{ ...material, title: file.name }] } : { kind, media: { src } }) }], { label: t('收藏 {title}', { title }), silent: true })
+      toast(t('已保存灵感'), { undo: true })
+    } catch (err) {
+      report(err)
+    }
+  }
+}
+
+export async function refreshAccount(payload) {
+  try {
+    const data = await request('account/refresh', payload)
+    setDesk({ state: data.state, canUndo: true })
+    if (data.fetchError) toast(t('读取主页失败：{error}', { error: data.fetchError }), { error: true })
+    else toast(t('已更新账号档案'))
+    return data
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export async function extractStyle(payload) {
+  try {
+    const data = await request('style/extract', payload)
+    setDesk({ state: data.state, canUndo: true })
+    const missed = data.failures?.length ?? 0
+    toast(missed ? t(plural(missed, '风格提炼好了，有 1 个链接没抓到', '风格提炼好了，有 {n} 个链接没抓到'), { n: missed }) : t('风格提炼好了，之后就按它写'), { undo: true })
+    return true
+  } catch (err) {
+    report(err)
+    return false
+  }
+}
+
+export async function monidStatus() {
+  try {
+    return await request('monid/status')
+  } catch (err) {
+    return { state: 'error', message: err.message }
+  }
+}
+
+export async function importAccount(payload) {
+  try {
+    const data = await request('monid/import', payload)
+    setDesk({ state: data.state, canUndo: true })
+    const spent = data.cost ? t('，花费 ${cost}', { cost: data.cost.toFixed(3) }) : ''
+    const what = t(plural(data.count, '读到 {name} 的 1 条内容，新增 {added} 条', '读到 {name} 的 {count} 条内容，新增 {added} 条'), { name: data.nickname, count: data.count, added: data.added })
+    toast(data.styleError ? t('{what}{spent}。风格没提炼成：{error}', { what, spent, error: data.styleError }) : t('{what}，已提炼成风格{spent}', { what, spent }), { error: Boolean(data.styleError), undo: !data.styleError })
+    return true
+  } catch (err) {
+    report(err)
+    return false
+  }
+}
+
+export async function learnSkills() {
+  try {
+    const data = await request('skills/learn', {})
+    setDesk({ state: data.state, canUndo: true })
+    toast(data.added ? t(plural(data.added, '从数据里提炼出 1 条新规则，等你确认', '从数据里提炼出 {n} 条新规则，等你确认'), { n: data.added }) : t('目前的数据还提炼不出新规则'))
+  } catch (err) {
+    report(err)
+  }
+}
+
+export async function exportSkills() {
+  try {
+    const data = await request('skills/export', {})
+    setDesk({ state: data.state })
+    toast(t(plural(data.rules, '已导出 Skill：{name}（1 条规则）', '已导出 Skill：{name}（{n} 条规则）'), { name: data.name, n: data.rules }))
+    return data.name
+  } catch (err) {
+    report(err)
+  }
+}
+
+export function fetchInsights() {
+  return request('insights')
+}
+

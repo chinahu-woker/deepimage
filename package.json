@@ -1,51 +1,10 @@
 {
-  "name": "dsh-media-generation",
-  "version": "0.1.9",
-  "description": "Configurable image and video generation tools for DeepSeek Harness",
+  "name": "deepoperation-dev-workspace",
+  "private": true,
   "type": "module",
-  "main": "./src/index.js",
-  "exports": {
-    ".": "./src/index.js",
-    "./client": "./client.js",
-    "./icon": "./assets/icon.png",
-    "./locale/*.json": "./locale/*.json"
-  },
-  "files": [
-    "src",
-    "client.js",
-    "assets",
-    "locale",
-    "cordis.patch.yml",
-    "README.md",
-    "README.zh.md",
-    "docs/poster/deepoperation-hero.png",
-    "installer/README.md"
-  ],
-  "license": "MIT",
   "scripts": {
-    "pack:plugin": "npm pack --pack-destination dist"
-  },
-  "engines": {
-    "dsh": ">=0.2.1-rc.5 <0.3.0"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-tool",
-        "@deepseek-ai/dsh-api-remotes"
-      ]
-    }
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-credentials": "^0.2.1-alpha.2",
-    "@deepseek-ai/dsh-tools": "^0.2.1-alpha.2"
+    "build:client": "npm --prefix dist/media-desk-integration run build:client",
+    "pack:plugin": "npm --prefix dist/media-desk-integration run pack:plugin"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -57,12 +16,13 @@
     "@deepseek-ai/schemastery": "^3.18.0"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.18.0"
+    "@deepseek-ai/schemastery": "^3.18.0",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
   },
   "pnpm": {
     "overrides": {
       "@deepseek-ai/dsh-otel>@opentelemetry/api": "1.9.1"
     }
-  },
-  "deepImageEdition": "newapi"
+  }
 }

@@ -1,0 +1,376 @@
+import { Service } from '@deepseek-ai/cordis'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { access, copyFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import releaseVerification from './release-verifier.cjs'
+import uninstallRuntime from './uninstall-runtime.cjs'
+
+const apiBase = 'https://api.github.com/repos/chinahu-woker/deepimage'
+const allowedDownloadHosts = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'])
+const maxArchiveBytes = 40 * 1024 * 1024
+const maxNotesLength = 16_000
+const integratedWebsiteOrigin = 'https://deepoperation.aikna.cn'
+
+export const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'prepare', 'uninstall'].includes(value.action) || (value.action === 'prepare' ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')
+  return value
+} }) }
+export const updateDescriptor = { id: 'deepimage/update-request', service: 'deepImageUpdate', namespace: 'deepImageUpdate', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: updateCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#update-response', create: () => ({ parse: value => value }) } }
+
+function stableVersion(version) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version)
+  if (!match) return null
+  const parts = match.slice(1).map(Number)
+  return parts.every(Number.isSafeInteger) ? parts : null
+}
+function compareVersions(a, b) {
+  const x = stableVersion(a), y = stableVersion(b)
+  if (!x || !y) throw new Error('当前版本格式无法检查更新。')
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1
+  return 0
+}
+async function limitedBody(response, maxBytes, onProgress) {
+  const length = Number(response.headers.get('content-length'))
+  if (Number.isFinite(length) && length > maxBytes) throw new Error('更新文件超过大小限制。')
+  if (!response.body) throw new Error('更新服务器返回空内容。')
+  const chunks = []; let total = 0
+  for await (const chunk of response.body) {
+    total += chunk.byteLength
+    if (total > maxBytes) { await response.body.cancel?.().catch(() => {}); throw new Error('更新文件超过大小限制。') }
+    chunks.push(chunk)
+    onProgress?.(total)
+  }
+  return Buffer.concat(chunks)
+}
+
+function uninstallPlan(profile) {
+  const home = resolve(profile.home)
+  const profileDir = resolve(profile.dir)
+  if (dirname(profileDir) !== join(home, 'profiles')) throw new Error('当前安装不是 Harness 管理的本地配置。')
+  let legacyInstallerBase
+  if (home === join(homedir(), '.dsh')) {
+    const support = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support') : process.platform === 'win32' ? process.env.LOCALAPPDATA : null
+    if (support) legacyInstallerBase = support
+  }
+  return { name: profile.name, home, profileDir, legacyInstallerBase }
+}
+
+async function scheduleUninstall(profile, plan) {
+  const electron = Boolean(process.versions.electron)
+  const desktop = electron && profile.name === 'desktop'
+  const cli = desktop
+    ? join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+    : join(dirname(profile.installAnchor), 'lib', 'bin.js')
+  await access(cli)
+  const directory = await mkdtemp(join(tmpdir(), 'deepoperation-uninstall-'))
+  const script = join(directory, 'cleanup.cjs')
+  const logPath = join(directory, 'uninstall.log')
+  try {
+    await copyFile(new URL('./uninstall-runtime.cjs', import.meta.url), script)
+    const log = await open(logPath, 'wx', 0o600)
+    try {
+      const pids = desktop && process.ppid > 1 ? [process.pid, process.ppid] : [process.pid]
+      const args = { ...plan, pids, cliArgs: desktop ? ['--expose-internals', cli] : [cli] }
+      const child = spawn(process.execPath, [script, JSON.stringify(args)], {
+        detached: true, stdio: ['ignore', log.fd, log.fd], windowsHide: true,
+        env: { ...process.env, ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+      })
+      await new Promise((done, reject) => { child.once('spawn', done); child.once('error', reject) })
+      child.unref()
+    } finally { await log.close() }
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  return { scheduled: true }
+}
+
+async function scheduleWindowsUpdate(profile, prepared) {
+  if (profile.name !== 'desktop' || resolve(profile.dir) !== join(resolve(profile.home), 'profiles', profile.name)) {
+    throw new Error('当前更新配置无效，请使用官网下载的安装器。')
+  }
+  const cli = join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+  await access(cli)
+  const root = join(profile.home, 'deepoperation-updates')
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const directory = await mkdtemp(join(root, 'queued-'))
+  const script = join(directory, 'update.cjs')
+  const plan = join(directory, 'plan.json')
+  const logPath = join(directory, 'update.log')
+  await copyFile(new URL('./update-runtime.cjs', import.meta.url), script)
+  await writeFile(plan, JSON.stringify({
+    home: profile.home, name: profile.name, archive: prepared.path, version: prepared.version, enabled: prepared.enabled,
+    cliArgs: ['--expose-internals', cli], pids: [process.pid, process.ppid].filter(pid => pid > 1),
+  }), { mode: 0o600 })
+  const log = await open(logPath, 'wx', 0o600)
+  try {
+    const child = spawn(process.execPath, [script, '--plan', plan], {
+      detached: true, stdio: ['ignore', log.fd, log.fd], windowsHide: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    })
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+    child.unref()
+  } finally { await log.close() }
+  return { ...prepared, scheduled: true, logPath }
+}
+
+function releaseNotesFromHtml(html) {
+  const start = /<div\b(?=[^>]*\bdata-test-selector="body-content")(?=[^>]*\bclass="[^"]*\bmarkdown-body\b)[^>]*>/i.exec(html)
+  if (!start) return ''
+  const fragment = html.slice(start.index + start[0].length)
+  const tags = /<\/?div\b[^>]*>/gi
+  let depth = 1, match, end = fragment.length
+  while ((match = tags.exec(fragment))) {
+    depth += /^<\//.test(match[0]) ? -1 : 1
+    if (!depth) { end = match.index; break }
+  }
+  const text = fragment.slice(0, end)
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<br\s*\/?\s*>|<\/(?:p|li|h[1-6]|ul|ol|pre|blockquote)\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, code) => {
+      const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+      if (code[0] !== '#') return named[code.toLowerCase()] || entity
+      const value = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10)
+      return Number.isInteger(value) && value > 0 && value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff) ? String.fromCodePoint(value) : entity
+    })
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n').trim()
+  return text.slice(0, maxNotesLength)
+}
+
+export class DeepImageUpdater extends Service {
+  constructor(ctx) {
+    super(ctx, 'deepImageUpdate')
+    this.typertRemote = Object.freeze({ service: this, serviceKey: this.name, namespace: this.name })
+  }
+  async installed() {
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    const edition = manifest.deepImageEdition
+    if (!['open-source', 'newapi', 'integrated'].includes(edition) || !stableVersion(manifest.version)) throw new Error('插件版本信息无效。')
+    const bundles = await this.ctx.pluginManager.listBundles()
+    const bundle = bundles.find(item => item.name === 'dsh-media-generation' && item.installed)
+    if (!bundle) throw new Error('当前配置不是可更新的插件安装。')
+    return { edition, version: manifest.version, releaseSequence: manifest.deepOperationRelease?.sequence || 0, linked: bundle.source?.startsWith('link:') === true, enabled: bundle.enabled }
+  }
+  async uninstall() {
+    const manager = this.ctx.pluginManager
+    const profile = this.ctx.get('profileContext')
+    if (!profile) throw new Error('找不到当前 Harness 配置。')
+    const plan = uninstallPlan(profile)
+    const bundle = (await manager.listBundles()).find(item => item.name === uninstallRuntime.bundleName)
+    if (!bundle?.installed || !bundle.removable) throw new Error('当前插件安装无法从此处卸载。')
+    plan.installedDependencies = await uninstallRuntime.captureInstalledDependencies(plan.profileDir)
+    const result = await manager.removeBundle(uninstallRuntime.bundleName)
+    if (result.error?.code === 'stop-profile') return scheduleUninstall(profile, uninstallPlan(profile))
+    if (result.application !== 'applied' && result.application !== 'restart-required') throw new Error('Harness 未能卸载插件，请稍后重试。')
+    const failures = await uninstallRuntime.cleanupUninstalled(plan)
+    return { removed: true, restartRequired: result.application === 'restart-required', failures }
+  }
+  async fetchGithub(url, accept, redirects = 0) {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || !allowedDownloadHosts.has(parsed.hostname) || parsed.username || parsed.password || parsed.port) throw new Error('更新地址不受信任。')
+    const response = await fetch(parsed, {
+      redirect: 'manual', signal: AbortSignal.timeout(30000),
+      headers: { Accept: accept, 'User-Agent': 'deepImage-updater', ...(parsed.hostname === 'api.github.com' ? { 'X-GitHub-Api-Version': '2022-11-28' } : {}) },
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location || redirects >= 4) throw new Error('更新下载重定向无效。')
+      await response.body?.cancel()
+      return this.fetchGithub(new URL(location, parsed).href, accept, redirects + 1)
+    }
+    if (!response.ok) {
+      await response.body?.cancel()
+      if (parsed.hostname === 'api.github.com' && (response.status === 403 || response.status === 429)) {
+        const error = new Error('GitHub 匿名请求暂时受限。')
+        error.code = 'GITHUB_RATE_LIMIT'
+        throw error
+      }
+      if (response.status === 404) throw new Error('无法访问公开更新仓库，请稍后重试。')
+      throw new Error(`更新服务器请求失败（HTTP ${response.status}）。`)
+    }
+    return response
+  }
+  async fetchIntegrated(url, origin, accept, redirects = 0) {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.username || parsed.password || parsed.hash) throw new Error('整合版更新地址不受信任。')
+    const response = await fetch(parsed, { redirect: 'manual', signal: AbortSignal.timeout(accept === 'application/octet-stream' ? 300000 : 30000), headers: { Accept: accept, 'User-Agent': 'deepOperation-updater' } })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      await response.body?.cancel()
+      if (!location || redirects >= 4) throw new Error('整合版更新重定向无效。')
+      return this.fetchIntegrated(new URL(location, parsed).href, origin, accept, redirects + 1)
+    }
+    if (!response.ok) { await response.body?.cancel(); throw new Error(`整合版更新服务器请求失败（HTTP ${response.status}）。`) }
+    return response
+  }
+  async latestIntegrated() {
+    const configured = process.env.DEEPOPERATION_UPDATE_MANIFEST_URL
+    if (!configured) return this.latestIntegratedFromWebsite()
+    let manifestUrl
+    try { manifestUrl = new URL(configured) } catch { throw new Error('整合版更新源地址无效。') }
+    if (manifestUrl.protocol !== 'https:' || manifestUrl.username || manifestUrl.password || manifestUrl.hash) throw new Error('整合版更新源必须使用可信的 HTTPS 地址。')
+    const response = await this.fetchIntegrated(manifestUrl.href, manifestUrl.origin, 'application/json')
+    let manifest
+    try { manifest = JSON.parse((await limitedBody(response, 1024 * 1024)).toString('utf8')) } catch { throw new Error('整合版更新信息无效。') }
+    if (!manifest || manifest.edition !== 'integrated' || !stableVersion(manifest.version) || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.size > maxArchiveBytes || !/^[a-f0-9]{64}$/.test(manifest.sha256 || '') || typeof manifest.archive !== 'string') throw new Error('整合版更新信息不完整或无法校验。')
+    let archive, release
+    try { archive = new URL(manifest.archive, manifestUrl); release = new URL(manifest.releaseUrl || manifestUrl.href, manifestUrl) } catch { throw new Error('整合版更新地址无效。') }
+    for (const url of [archive, release]) if (url.protocol !== 'https:' || url.origin !== manifestUrl.origin || url.username || url.password || url.hash) throw new Error('整合版更新地址不受信任。')
+    const expected = `deepoperation-integrated-${manifest.version}.tgz`
+    if (archive.pathname.split('/').pop() !== expected) throw new Error('整合版更新包名称与版本不匹配。')
+    return { version: manifest.version, size: manifest.size, digest: manifest.sha256, notes: typeof manifest.notes === 'string' ? manifest.notes.slice(0, maxNotesLength) : '', releaseUrl: release.href, downloadUrl: archive.href, origin: manifestUrl.origin }
+  }
+  async latestIntegratedFromWebsite() {
+    const candidates = []
+    for (let page = 1; page <= 20; page++) {
+      const api = new URL('/api/packages', integratedWebsiteOrigin)
+      api.searchParams.set('limit', '100'); api.searchParams.set('page', String(page))
+      api.searchParams.set('where[kind][equals]', 'plugin')
+      api.searchParams.set('where[edition][equals]', 'both')
+      api.searchParams.set('where[platform][equals]', 'all')
+      api.searchParams.set('where[published][equals]', 'true')
+      const response = await this.fetchIntegrated(api.href, api.origin, 'application/json')
+      let result
+      try { result = JSON.parse((await limitedBody(response, 4 * 1024 * 1024)).toString('utf8')) } catch { throw new Error('官网更新信息无效。') }
+      if (!Array.isArray(result?.docs) || typeof result.hasNextPage !== 'boolean') throw new Error('官网更新信息不完整。')
+      for (const item of result.docs) {
+        if (!item || item.published !== true || item.kind !== 'plugin' || item.edition !== 'both' || item.platform !== 'all' || item.title !== 'deepOperation 整合版插件包' || !stableVersion(item.version)) continue
+        const expected = `deepoperation-integrated-${item.version}.tgz`
+        if (item.filename !== expected && item.filename !== 'deepOperation-plugin.tgz') continue
+        if (!Number.isSafeInteger(item.filesize) || item.filesize <= 0 || item.filesize > maxArchiveBytes || !/^[a-f0-9]{64}$/.test(item.sha256 || '')) throw new Error('官网更新包缺少有效的大小或 SHA-256。')
+        let archive
+        try { archive = new URL(item.url, api.origin) } catch { throw new Error('官网更新包地址无效。') }
+        if (archive.protocol !== 'https:' || archive.origin !== api.origin || archive.username || archive.password || archive.hash || archive.search || archive.pathname !== `/api/packages/file/${item.filename}`) throw new Error('官网更新包地址不受信任。')
+        candidates.push({ version: item.version, size: item.filesize, digest: item.sha256, notes: typeof item.notes === 'string' ? item.notes.slice(0, maxNotesLength) : '', releaseUrl: `${api.origin}/downloads`, downloadUrl: archive.href, origin: api.origin })
+      }
+      if (!result.hasNextPage) break
+      if (page === 20) throw new Error('官网版本过多，请联系维护人员。')
+    }
+    candidates.sort((a, b) => compareVersions(b.version, a.version))
+    const latest = candidates[0]
+    if (latest && candidates.some(item => item !== latest && item.version === latest.version && (item.digest !== latest.digest || item.size !== latest.size))) throw new Error('官网存在相同版本但内容不同的更新包，请联系维护人员。')
+    return latest || null
+  }
+  async latestFromPages(info) {
+    const base = 'https://github.com/chinahu-woker/deepimage/releases'
+    const prefix = info.edition === 'newapi' ? 'newapi-v' : 'v'
+    const candidates = []
+    let page = 1
+    for (; page <= 10; page++) {
+      const response = await this.fetchGithub(`${base}?page=${page}`, 'text/html')
+      const html = (await limitedBody(response, 4 * 1024 * 1024)).toString('utf8')
+      const sections = html.match(/<section\b[^>]*\bid="release-[^"]+"[^>]*>[\s\S]*?<\/section>/g) || []
+      for (const section of sections) {
+        if (/>\s*(?:Pre-release|Prerelease)\s*</i.test(section)) continue
+        const match = section.match(/href="\/chinahu-woker\/deepimage\/releases\/tag\/([^"?#]+)"/)
+        if (!match) continue
+        let tag
+        try { tag = decodeURIComponent(match[1]) } catch { continue }
+        if (!tag.startsWith(prefix)) continue
+        const version = tag.slice(prefix.length)
+        if (stableVersion(version)) candidates.push({ tag, version, notes: releaseNotesFromHtml(section) })
+      }
+      if (!/<a\b[^>]*\brel="next"[^>]*>/i.test(html)) break
+    }
+    if (page > 10) throw new Error('发布版本过多，请前往 GitHub Release 查看更新。')
+    candidates.sort((a, b) => compareVersions(b.version, a.version))
+    const latest = candidates[0]
+    if (!latest) return null
+    const assets = await this.fetchGithub(`${base}/expanded_assets/${encodeURIComponent(latest.tag)}`, 'text/html')
+    const html = (await limitedBody(assets, 4 * 1024 * 1024)).toString('utf8')
+    const names = [`deepimage-${info.edition}-${latest.version}.tgz`, ...(info.edition === 'open-source' ? [`dsh-media-generation-${latest.version}.tgz`] : [])]
+    const rows = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/g) || []
+    for (const name of names) {
+      const href = `/chinahu-woker/deepimage/releases/download/${latest.tag}/${name}`
+      const row = rows.find(item => item.includes(`href="${href}"`))
+      const digest = row?.match(/sha256:([a-f0-9]{64})/)?.[1]
+      if (digest) return { version: latest.version, name, digest, size: null, tag: latest.tag, notes: latest.notes }
+    }
+    throw new Error('最新版本的安装包缺失或无法校验，请联系维护人员。')
+  }
+  async latest(info) {
+    let releases
+    try {
+      const response = await this.fetchGithub(`${apiBase}/releases?per_page=100`, 'application/vnd.github+json')
+      releases = JSON.parse((await limitedBody(response, 4 * 1024 * 1024)).toString('utf8'))
+    } catch (error) {
+      if (error.code === 'GITHUB_RATE_LIMIT') return this.latestFromPages(info)
+      throw error
+    }
+    if (!Array.isArray(releases)) throw new Error('更新版本信息无效。')
+    const prefix = info.edition === 'newapi' ? 'newapi-v' : 'v'
+    const candidates = []
+    for (const release of releases) {
+      if (release.draft || release.prerelease || typeof release.tag_name !== 'string' || !release.tag_name.startsWith(prefix)) continue
+      const version = release.tag_name.slice(prefix.length)
+      if (!stableVersion(version)) continue
+      const name = `deepimage-${info.edition}-${version}.tgz`
+      const legacy = info.edition === 'open-source' ? `dsh-media-generation-${version}.tgz` : ''
+      const asset = Array.isArray(release.assets) ? release.assets.find(item => item.name === name || item.name === legacy) : undefined
+      candidates.push({ version, asset, tag: release.tag_name, notes: typeof release.body === 'string' ? release.body.slice(0, maxNotesLength) : '' })
+    }
+    candidates.sort((a, b) => compareVersions(b.version, a.version))
+    const latest = candidates[0]
+    if (!latest) return null
+    const asset = latest.asset
+    if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maxArchiveBytes || !/^sha256:[a-f0-9]{64}$/.test(asset.digest || '')) throw new Error('最新版本的安装包缺失或无法校验，请联系维护人员。')
+    return { version: latest.version, name: asset.name, size: asset.size, digest: asset.digest.slice(7), tag: latest.tag, notes: latest.notes }
+  }
+  async request(input) {
+    if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('插件管理仅对本机用户开放。')
+    if (input.action === 'progress') return { progress: this.progress || null }
+    if (input.action === 'uninstall') {
+      if (this.scheduledUpdate) throw new Error('已安排退出后更新，请先完成更新。')
+      if (this.preparing) throw new Error('正在准备更新，请等待下载结束后再卸载。')
+      this.uninstallTask ||= this.uninstall().catch(error => { this.uninstallTask = null; throw error })
+      return this.uninstallTask
+    }
+    if (input.action === 'prepare') {
+      if (this.scheduledUpdate) return this.scheduledUpdate
+      if (this.uninstallTask) throw new Error('插件已安排卸载。')
+      if (this.preparing) throw new Error('正在准备另一个更新。')
+      this.progress = { version: input.version, stage: 'starting' }
+      this.preparing = this.update(input).finally(() => { this.preparing = null; this.progress = null })
+      return this.preparing
+    }
+    return this.update(input)
+  }
+  async update(input) {
+    const info = await this.installed()
+    if (input.action === 'status') return info
+    const latest = info.edition === 'integrated' ? await this.latestIntegrated() : await this.latest(info)
+    if (!latest) throw new Error('没有找到可验证的版本，请检查 Release 安装包。')
+    const newer = compareVersions(latest.version, info.version) > 0
+    if (input.action === 'check') return { ...info, latest: latest.version, available: newer && !info.linked, notes: latest.notes, releaseUrl: latest.releaseUrl || `https://github.com/chinahu-woker/deepimage/releases/tag/${encodeURIComponent(latest.tag)}` }
+    if (info.linked) throw new Error('当前为本地开发链接，请更新源码后重启开发预览。')
+    if (!newer || latest.version !== input.version) throw new Error('更新版本已变化，请重新检查。')
+    const url = latest.downloadUrl || `https://github.com/chinahu-woker/deepimage/releases/download/${encodeURIComponent(latest.tag)}/${encodeURIComponent(latest.name)}`
+    const response = info.edition === 'integrated' ? await this.fetchIntegrated(url, latest.origin, 'application/octet-stream') : await this.fetchGithub(url, 'application/octet-stream')
+    const headerLength = Number(response.headers.get('content-length'))
+    const encoding = response.headers.get('content-encoding')
+    const total = latest.size ?? ((!encoding || encoding === 'identity') && Number.isSafeInteger(headerLength) && headerLength > 0 ? headerLength : null)
+    const reportDownload = received => { this.progress = { version: latest.version, stage: 'downloading', received, total } }
+    reportDownload(0)
+    const bytes = await limitedBody(response, maxArchiveBytes, reportDownload)
+    this.progress = { version: latest.version, stage: 'verifying' }
+    if ((latest.size !== null && bytes.length !== latest.size) || createHash('sha256').update(bytes).digest('hex') !== latest.digest) throw new Error('更新包校验失败，请稍后重试。')
+    if (info.edition === 'integrated') await releaseVerification.verifyReleaseArchive(bytes, { expectedVersion: latest.version, currentVersion: info.version, minimumSequence: info.releaseSequence })
+    this.progress = { version: latest.version, stage: 'preparing' }
+    const directory = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const path = join(directory, `deepimage-${latest.digest}.tgz`)
+    const temporary = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
+    try { await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' }); await rename(temporary, path) }
+    catch (error) { try { const { unlink } = await import('node:fs/promises'); await unlink(temporary) } catch {} throw error }
+    const prepared = { path, version: latest.version, enabled: info.enabled }
+    if (process.platform === 'win32' && process.versions?.electron && info.edition === 'integrated') {
+      this.scheduledUpdate = await scheduleWindowsUpdate(this.ctx.get('profileContext'), prepared)
+      return this.scheduledUpdate
+    }
+    return prepared
+  }
+}

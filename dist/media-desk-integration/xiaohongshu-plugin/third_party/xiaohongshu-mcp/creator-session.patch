@@ -1,0 +1,540 @@
+diff --git a/xiaohongshu/creator_session.go b/xiaohongshu/creator_session.go
+index 7399d43..ad463b6 100644
+--- a/xiaohongshu/creator_session.go
++++ b/xiaohongshu/creator_session.go
+@@ -1,50 +1,121 @@
+ package xiaohongshu
+ 
+ import (
++	"context"
++	"net/url"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/go-rod/rod"
++	"github.com/go-rod/rod/lib/proto"
+ 	"github.com/pkg/errors"
+-	"github.com/xpzouying/xiaohongshu-mcp/humanize"
+ )
+ 
+ const (
+-	urlOfCreatorHome = `https://creator.xiaohongshu.com/?source=official`
++	creatorHost        = "creator.xiaohongshu.com"
++	creatorPublishPath = "/publish/publish"
++	urlOfPublic        = "https://" + creatorHost + creatorPublishPath + "?source=official"
+ 
+-	creatorSessionCookie  = "galaxy_creator_session_id"
+-	creatorSessionTimeout = 15 * time.Second
++	creatorReadyTimeout = 20 * time.Second
+ )
+ 
+-// ensureCreatorSession 浏览器里没有创作者中心会话时，先打开创作者中心首页，等会话建立
+-func ensureCreatorSession(page *rod.Page) error {
+-	if hasCreatorSession(page) {
+-		return nil
++var (
++	errCreatorLoginRequired        = errors.New("创作者中心需要登录，请在账号管理中扫码后再试")
++	errCreatorVerificationRequired = errors.New("小红书要求身份验证，请到官方创作服务平台按提示完成验证")
++)
++
++func newPublishAction(page *rod.Page, tabName string) (*PublishAction, error) {
++	setup := page.Timeout(creatorReadyTimeout)
++	defer setup.CancelTimeout()
++
++	if err := setup.Navigate(urlOfPublic); err != nil {
++		return nil, errors.Wrap(err, "打开创作者中心发布页失败")
++	}
++	if err := waitCreatorPublishPage(setup); err != nil {
++		return nil, err
++	}
++	if err := clickPublishTab(setup, tabName); err != nil {
++		return nil, errors.Wrapf(err, "切换到%s失败", tabName)
+ 	}
+ 
+-	if err := page.Navigate(urlOfCreatorHome); err != nil {
+-		return errors.Wrap(err, "打开创作者中心失败")
++	// 等标签切换后再确认上传控件。
++	select {
++	case <-setup.GetContext().Done():
++		return nil, setup.GetContext().Err()
++	case <-time.After(time.Second):
+ 	}
++	if err := waitCreatorPublishPage(setup); err != nil {
++		return nil, err
++	}
++	return &PublishAction{page: page}, nil
++}
++
++func waitCreatorPublishPage(page *rod.Page) error {
++	ctx := page.GetContext()
++	ticker := time.NewTicker(200 * time.Millisecond)
++	defer ticker.Stop()
++
++	var onLoginPage bool
++	for ctx.Err() == nil {
++		// 通过 CDP 读取主框架地址，使查询受页面超时约束。
++		tree, err := (proto.PageGetFrameTree{}).Call(page)
++		if err == nil && tree.FrameTree != nil && tree.FrameTree.Frame != nil {
++			canUpload, blocked := creatorPublishRoute(tree.FrameTree.Frame.URL)
++			if blocked == errCreatorVerificationRequired {
++				return blocked
++			}
++			onLoginPage = blocked == errCreatorLoginRequired
++			if canUpload && hasCreatorUploadPanel(page) {
++				return nil
++			}
++		}
+ 
+-	deadline := time.Now().Add(creatorSessionTimeout)
+-	for time.Now().Before(deadline) {
+-		time.Sleep(500 * time.Millisecond)
+-		if hasCreatorSession(page) {
+-			humanize.Delay(page.GetContext(), humanize.AfterNavigate)
+-			return nil
++		select {
++		case <-ctx.Done():
++		case <-ticker.C:
+ 		}
+ 	}
+-	return errors.New("创作者中心登录失效，请重新扫码登录")
++	// SSO 可能短暂经过登录页，只有超时后仍在登录页才提示扫码。
++	if onLoginPage && errors.Is(ctx.Err(), context.DeadlineExceeded) {
++		return errCreatorLoginRequired
++	}
++	return errors.Wrap(ctx.Err(), "创作者中心发布页未就绪，未找到可用的上传入口")
+ }
+ 
+-func hasCreatorSession(page *rod.Page) bool {
+-	cks, err := page.Browser().GetCookies()
++func creatorPublishRoute(rawURL string) (canUpload bool, blocked error) {
++	u, err := url.Parse(rawURL)
+ 	if err != nil {
+-		return false
++		return false, nil
++	}
++	host, path := u.Hostname(), u.EscapedPath()
++	if u.Scheme != "https" || (host != "xiaohongshu.com" && !strings.HasSuffix(host, ".xiaohongshu.com")) {
++		return false, nil
+ 	}
+-	for _, c := range cks {
+-		if c.Name == creatorSessionCookie {
+-			return true
++	onLoginPage := false
++	for _, segment := range strings.Split(strings.ToLower(u.Path), "/") {
++		switch segment {
++		case "captcha", "verify", "verification":
++			return false, errCreatorVerificationRequired
++		case "login", "website-login":
++			// Evaluate the entire path first so /website-login/captcha is verification.
++			onLoginPage = true
+ 		}
+ 	}
+-	return false
++	if onLoginPage {
++		return false, errCreatorLoginRequired
++	}
++	return host == creatorHost && strings.TrimSuffix(path, "/") == creatorPublishPath, nil
++}
++
++func hasCreatorUploadPanel(page *rod.Page) bool {
++	found, panel, err := page.Has("div.upload-content")
++	if err != nil || !found {
++		return false
++	}
++	visible, err := panel.Visible()
++	if err != nil || !visible {
++		return false
++	}
++	found, _, err = panel.Has("input[type=file]")
++	return err == nil && found
+ }
+diff --git a/xiaohongshu/creator_session_integration_test.go b/xiaohongshu/creator_session_integration_test.go
+new file mode 100644
+index 0000000..4bf1157
+--- /dev/null
++++ b/xiaohongshu/creator_session_integration_test.go
+@@ -0,0 +1,124 @@
++//go:build integration
++
++package xiaohongshu
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/go-rod/rod"
++	"github.com/go-rod/rod/lib/launcher"
++	"github.com/go-rod/rod/lib/proto"
++	"github.com/stretchr/testify/require"
++)
++
++func TestCreatorPublishPageLocal(t *testing.T) {
++	chrome := os.Getenv("DEEPOPERATION_TEST_BROWSER")
++	if chrome == "" {
++		t.Skip("set DEEPOPERATION_TEST_BROWSER to a local Chromium executable")
++	}
++	process := launcher.New().Bin(chrome).UserDataDir(t.TempDir()).Leakless(false).NoSandbox(false)
++	endpoint, err := process.Launch()
++	require.NoError(t, err)
++	t.Cleanup(process.Cleanup)
++	b := rod.New().ControlURL(endpoint)
++	require.NoError(t, b.Connect())
++	t.Cleanup(func() { _ = b.Close() })
++
++	cases := []struct {
++		name       string
++		open       func(*rod.Page) (*PublishAction, error)
++		body       string
++		timeout    time.Duration
++		wantAccept string
++		wantErr    error
++	}{
++		{
++			name: "图文经过短暂登录页", open: NewPublishImageAction, body: creatorUploadAfterLogin(),
++			timeout: 6 * time.Second, wantAccept: "image/*",
++		},
++		{
++			name: "视频经过短暂登录页", open: NewPublishVideoAction, body: creatorUploadAfterLogin(),
++			timeout: 6 * time.Second, wantAccept: "video/*",
++		},
++		{
++			name: "持续停在登录页", open: NewPublishImageAction,
++			body:    "<script>history.replaceState(null, '', '/login')</script>",
++			timeout: 1500 * time.Millisecond, wantErr: errCreatorLoginRequired,
++		},
++		{
++			name: "进入安全验证页", open: NewPublishImageAction,
++			body:    "<script>history.replaceState(null, '', '/website-login/captcha')</script>",
++			timeout: 3 * time.Second, wantErr: errCreatorVerificationRequired,
++		},
++		{
++			name: "上传区域有占位但没有文件控件", open: NewPublishImageAction,
++			body:    "<div class='upload-content'>加载中</div>",
++			timeout: 1500 * time.Millisecond, wantErr: context.DeadlineExceeded,
++		},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			page := b.MustPage()
++			defer page.Close()
++
++			// 模拟主站有 Cookie、创作者中心仍要求登录。
++			require.NoError(t, page.SetCookies([]*proto.NetworkCookieParam{{
++				Name: "web_session", Value: "fixture", Domain: ".xiaohongshu.com", Path: "/", Secure: true,
++			}}))
++			router := page.HijackRequests()
++			var visits atomic.Int32
++			router.MustAdd("*", func(h *rod.Hijack) {
++				h.Response.SetHeader("Content-Type", "text/html; charset=utf-8")
++				if h.Request.URL().Path == creatorPublishPath {
++					visits.Add(1)
++					h.Response.SetBody("<!doctype html><meta charset=utf-8><body>" + tc.body)
++				}
++			})
++			go router.Run()
++			defer router.Stop()
++
++			probe := page.Timeout(tc.timeout)
++			defer probe.CancelTimeout()
++			action, err := tc.open(probe)
++			require.EqualValues(t, 1, visits.Load(), "只导航到发布页一次")
++			if tc.wantErr != nil {
++				require.ErrorIs(t, err, tc.wantErr)
++				require.Nil(t, action)
++				return
++			}
++
++			require.NoError(t, err)
++			input, err := action.page.Element("div.upload-content input[type=file]")
++			require.NoError(t, err)
++			accept, err := input.Attribute("accept")
++			require.NoError(t, err)
++			require.NotNil(t, accept)
++			require.Equal(t, tc.wantAccept, *accept)
++		})
++	}
++}
++
++func creatorUploadAfterLogin() string {
++	return fmt.Sprintf(`<script>
++history.replaceState(null, '', '/login');
++setTimeout(() => {
++  history.replaceState(null, '', %q);
++  document.body.innerHTML = %q;
++}, 450);
++</script>`, creatorPublishPath, `
++<div class="creator-tab">上传图文</div>
++<div class="creator-tab">上传视频</div>
++<div class="upload-content"><input type="file" accept="video/*"></div>`) + `
++<script>
++document.addEventListener('click', event => {
++  if (!event.target.matches('.creator-tab')) return;
++  document.querySelector('input[type=file]').accept =
++    event.target.textContent === '上传图文' ? 'image/*' : 'video/*';
++});
++</script>`
++}
+diff --git a/xiaohongshu/creator_session_test.go b/xiaohongshu/creator_session_test.go
+new file mode 100644
+index 0000000..93aa253
+--- /dev/null
++++ b/xiaohongshu/creator_session_test.go
+@@ -0,0 +1,32 @@
++package xiaohongshu
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestCreatorPublishRoute(t *testing.T) {
++	cases := []struct {
++		url       string
++		canUpload bool
++		err       error
++	}{
++		{url: "https://creator.xiaohongshu.com/publish/publish?source=official", canUpload: true},
++		{url: "https://creator.xiaohongshu.com/publish/publish/", canUpload: true},
++		{url: "https://creator.xiaohongshu.com/login", err: errCreatorLoginRequired},
++		{url: "https://www.xiaohongshu.com/website-login", err: errCreatorLoginRequired},
++		{url: "https://creator.xiaohongshu.com/website-login/captcha", err: errCreatorVerificationRequired},
++		{url: "https://creator.xiaohongshu.com"},
++		{url: "https://www.xiaohongshu.com/publish/publish"},
++		{url: "https://creator.xiaohongshu.com.example.org/publish/publish"},
++		{url: "http://creator.xiaohongshu.com/publish/publish"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.url, func(t *testing.T) {
++			canUpload, err := creatorPublishRoute(tc.url)
++			require.Equal(t, tc.canUpload, canUpload)
++			require.ErrorIs(t, err, tc.err)
++		})
++	}
++}
+diff --git a/xiaohongshu/publish.go b/xiaohongshu/publish.go
+index ef0ca27..61ce30c 100644
+--- a/xiaohongshu/publish.go
++++ b/xiaohongshu/publish.go
+@@ -34,44 +34,13 @@ type PublishAction struct {
+ }
+ 
+ const (
+-	urlOfPublic = `https://creator.xiaohongshu.com/publish/publish?source=official`
+ 
+ 	// contentElemTimeout 查找正文输入框的轮询窗口
+ 	contentElemTimeout = 10 * time.Second
+ )
+ 
+ func NewPublishImageAction(page *rod.Page) (*PublishAction, error) {
+-
+-	pp := page.Timeout(300 * time.Second)
+-
+-	if err := ensureCreatorSession(pp); err != nil {
+-		return nil, err
+-	}
+-
+-	if err := pp.Navigate(urlOfPublic); err != nil {
+-		return nil, errors.Wrap(err, "导航到发布页面失败")
+-	}
+-
+-	if err := pp.WaitLoad(); err != nil {
+-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(2 * time.Second)
+-
+-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
+-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(1 * time.Second)
+-
+-	if err := mustClickPublishTab(pp, "上传图文"); err != nil {
+-		logrus.Errorf("点击上传图文 TAB 失败: %v", err)
+-		return nil, err
+-	}
+-
+-	time.Sleep(1 * time.Second)
+-
+-	return &PublishAction{
+-		page: pp,
+-	}, nil
++	return newPublishAction(page, "上传图文")
+ }
+ 
+ func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent) error {
+@@ -79,7 +48,6 @@ func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent
+ 		return errors.New("图片不能为空")
+ 	}
+ 
+-	// 重设超时：.Context(ctx) 会替换掉 NewPublishImageAction 里 Timeout(300s) 的 deadline
+ 	page := p.page.Context(ctx).Timeout(300 * time.Second)
+ 
+ 	if err := uploadImages(page, content.ImagePaths); err != nil {
+@@ -101,93 +69,24 @@ func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent
+ 	return nil
+ }
+ 
+-// hasPopCover 当前页面是否还有挡人的浮层。
+-func hasPopCover(page *rod.Page) bool {
+-	has, _, err := page.Has("div.d-popover")
+-	return err == nil && has
+-}
+-
+-// dismissPopCover 关掉挡住发布 TAB 的浮层，按 Esc → 点空白 → 摘节点逐级降级。
+-// 保留摘节点这一步是因为它只要节点还在就必定生效，前两步是否奏效取决于页面
+-// 自己有没有写对应的处理，无从预判。
+-func dismissPopCover(page *rod.Page) {
+-	if err := page.Keyboard.Press(input.Escape); err != nil {
+-		logrus.Debugf("按 Esc 关闭浮层失败: %v", err)
+-	}
+-	time.Sleep(200 * time.Millisecond) // 技术等待：等浮层收起动画
+-	if !hasPopCover(page) {
+-		return
+-	}
+-
+-	clickEmptyPosition(page)
+-	time.Sleep(200 * time.Millisecond)
+-	if !hasPopCover(page) {
+-		return
+-	}
+-
+-	// 前两步都无效，退回摘节点，保证发布能继续。
+-	has, elem, err := page.Has("div.d-popover")
+-	if err != nil || !has {
+-		return
+-	}
+-	logrus.Warn("Esc 与点击空白都未能关闭浮层，改为移除该节点")
+-	if err := elem.Remove(); err != nil {
+-		logrus.Warnf("移除浮层失败: %v", err)
+-	}
+-}
+-
+-func clickEmptyPosition(page *rod.Page) {
+-	pt := proto.Point{
+-		X: float64(380 + rand.Intn(100)),
+-		Y: float64(20 + rand.Intn(60)),
+-	}
+-	// 兜底操作，点不动就算了，不该 panic
+-	if err := humanize.ClickAt(page, pt); err != nil {
+-		logrus.Debugf("点击空位置失败: %v", err)
+-	}
+-}
+-
+-func mustClickPublishTab(page *rod.Page, tabname string) error {
+-	page.MustElement(`div.upload-content`).MustWaitVisible()
+-
+-	deadline := time.Now().Add(15 * time.Second)
+-	blockedAtLeastOnce := false
+-
+-	for time.Now().Before(deadline) {
+-		tab, blocked, err := getTabElement(page, tabname)
+-		if err != nil {
+-			logrus.Warnf("获取发布 TAB 元素失败: %v", err)
+-			time.Sleep(200 * time.Millisecond)
+-			continue
+-		}
++func clickPublishTab(page *rod.Page, tabName string) error {
++	ctx := page.GetContext()
++	ticker := time.NewTicker(200 * time.Millisecond)
++	defer ticker.Stop()
+ 
+-		if tab == nil {
+-			time.Sleep(200 * time.Millisecond)
+-			continue
+-		}
+-
+-		if blocked {
+-			blockedAtLeastOnce = true
+-			logrus.Info("发布 TAB 被遮挡，尝试关闭浮层")
+-			dismissPopCover(page)
+-			time.Sleep(200 * time.Millisecond)
+-			continue
++	for ctx.Err() == nil {
++		tab, blocked, err := getTabElement(page, tabName)
++		if err == nil && tab != nil && !blocked {
++			if err := humanize.Click(tab); err == nil {
++				return nil
++			}
+ 		}
+-
+-		if err := humanize.Click(tab); err != nil {
+-			logrus.Warnf("点击发布 TAB 失败: %v", err)
+-			time.Sleep(200 * time.Millisecond)
+-			continue
++		select {
++		case <-ctx.Done():
++		case <-ticker.C:
+ 		}
+-
+-		return nil
+-	}
+-
+-	// 区分两种失败：找不到 TAB，和找到了但浮层一直关不掉
+-	if blockedAtLeastOnce {
+-		return errors.Errorf("发布 TAB %s 一直被浮层遮挡，Esc 与点击空白都未能关闭", tabname)
+ 	}
+-	return errors.Errorf("没有找到发布 TAB - %s", tabname)
++	return errors.Wrap(ctx.Err(), "发布标签未就绪或被页面提示遮挡，请检查创作服务平台")
+ }
+ 
+ func getTabElement(page *rod.Page, tabname string) (*rod.Element, bool, error) {
+diff --git a/xiaohongshu/publish_video.go b/xiaohongshu/publish_video.go
+index 69d0ab2..fece88d 100644
+--- a/xiaohongshu/publish_video.go
++++ b/xiaohongshu/publish_video.go
+@@ -8,7 +8,6 @@ import (
+ 
+ 	"github.com/go-rod/rod"
+ 	"github.com/pkg/errors"
+-	"github.com/sirupsen/logrus"
+ 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
+ )
+ 
+@@ -25,34 +24,7 @@ type PublishVideoContent struct {
+ 
+ // NewPublishVideoAction 进入发布页并切换到"上传视频"
+ func NewPublishVideoAction(page *rod.Page) (*PublishAction, error) {
+-	pp := page.Timeout(300 * time.Second)
+-
+-	if err := ensureCreatorSession(pp); err != nil {
+-		return nil, err
+-	}
+-
+-	if err := pp.Navigate(urlOfPublic); err != nil {
+-		return nil, errors.Wrap(err, "导航到发布页面失败")
+-	}
+-
+-	// 使用 WaitLoad 代替 WaitIdle（更宽松）
+-	if err := pp.WaitLoad(); err != nil {
+-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(2 * time.Second)
+-
+-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
+-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(1 * time.Second)
+-
+-	if err := mustClickPublishTab(pp, "上传视频"); err != nil {
+-		return nil, errors.Wrap(err, "切换到上传视频失败")
+-	}
+-
+-	time.Sleep(1 * time.Second)
+-
+-	return &PublishAction{page: pp}, nil
++	return newPublishAction(page, "上传视频")
+ }
+ 
+ // PublishVideo 上传视频并提交
+@@ -61,7 +33,6 @@ func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoCo
+ 		return errors.New("视频不能为空")
+ 	}
+ 
+-	// 重设超时：.Context(ctx) 会替换掉 NewPublishVideoAction 里 Timeout(300s) 的 deadline
+ 	page := p.page.Context(ctx).Timeout(300 * time.Second)
+ 
+ 	if err := uploadVideo(page, content.VideoPath); err != nil {

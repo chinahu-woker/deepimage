@@ -1,0 +1,19 @@
+[Unit]
+Description=AutoDL workflow input media
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/node /opt/autodl-workflow-media/server.mjs
+DynamicUser=yes
+StateDirectory=autodl-workflow-media
+StateDirectoryMode=0700
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

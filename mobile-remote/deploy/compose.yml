@@ -1,0 +1,43 @@
+name: deepoperation-remote
+services:
+  database:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab}
+    environment:
+      POSTGRES_USER: remote
+      POSTGRES_DB: remote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U remote -d remote']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  relay:
+    image: ${REMOTE_IMAGE:-deepoperation-remote:0.1.0}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://remote:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@database:5432/remote
+      REMOTE_PUBLIC_URL: ${REMOTE_PUBLIC_URL:?Set REMOTE_PUBLIC_URL}
+      NEWAPI_BASE_URL: ${NEWAPI_BASE_URL:?Set NEWAPI_BASE_URL}
+      TRUSTED_PROXY_IP: ${TRUSTED_PROXY_IP:-}
+    ports: ['127.0.0.1:${REMOTE_PORT:-4188}:8080']
+    depends_on:
+      database:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+volumes:
+  database:

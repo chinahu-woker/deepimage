@@ -1,0 +1,25 @@
+export const MAX_VIDEO_BYTES = 1_000_000_000
+export const MAX_DOCUMENT_TEXT = 8000
+const MAX_OTHER_UPLOAD_BYTES = 250_000_000
+const MAX_DOCUMENT_BYTES = 20_000_000
+export const DOCUMENT_TYPES = Object.freeze({
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pdf': 'application/pdf',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+})
+const documentMimeTypes = new Set(Object.values(DOCUMENT_TYPES))
+export function isDocumentType(type) {
+  return documentMimeTypes.has(type)
+}
+
+export function uploadLimit(type) {
+  if (isDocumentType(type)) return MAX_DOCUMENT_BYTES
+  return type.startsWith('video/') ? MAX_VIDEO_BYTES : MAX_OTHER_UPLOAD_BYTES
+}
+
+export function uploadSizeMessage(type) {
+  if (isDocumentType(type)) return '请选择 20 MB 以内的文档。'
+  return type.startsWith('video/') ? '请选择 1 GB 以内的视频。' : '请选择 250 MB 以内的文件。'
+}

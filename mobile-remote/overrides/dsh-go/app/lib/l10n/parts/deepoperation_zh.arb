@@ -1,0 +1,21 @@
+{
+  "deepOperationRemoteMode": "电脑远程模式",
+  "deepOperationRemoteModeHelp": "此版本通过中转服务连接电脑，不包含手机本地引擎。会话、模型调用和任务由电脑上的 Harness 执行，请保持电脑开机、联网并运行 Harness。",
+  "deepOperationConnectComputer": "连接电脑",
+  "deepOperationRelayService": "中转服务（Remote）",
+  "deepOperationVerificationCode": "验证码",
+  "deepOperationUsername": "New API 用户名",
+  "deepOperationPairPhone": "配对电脑",
+  "deepOperationPairHelp": "使用与电脑相同的 New API 账号登录。扫描 deepOperation「手机访问」中的二维码，然后在电脑上确认此手机。",
+  "deepOperationScan": "扫描二维码",
+  "deepOperationPairCode": "配对链接",
+  "deepOperationPairRequest": "请求配对",
+  "deepOperationPairWaiting": "等待电脑确认…",
+  "deepOperationPairFailed": "配对请求未通过。请确认两端使用同一 New API 账号，再在电脑生成新二维码。",
+  "deepOperationPairServerMismatch": "二维码属于另一台中转服务器。请返回登录页，把服务器地址改为电脑上显示的地址后重新登录。",
+  "deepOperationPairSignIn": "请重新登录中转服务器，再扫描电脑上的二维码。",
+  "deepOperationPairNetwork": "无法连接中转服务器。请检查手机网络后重试。",
+  "deepOperationVideo": "播放视频",
+  "deepOperationMediaFailed": "无法读取附件，请重新连接电脑后重试。",
+  "deepOperationMediaLoading": "正在从电脑读取附件…"
+}

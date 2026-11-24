@@ -1,0 +1,153 @@
+{
+  "name": "dsh-media-generation",
+  "version": "0.2.24",
+  "description": "AI creation and social publishing workspace for DeepSeek Harness",
+  "type": "module",
+  "main": "./src/index.js",
+  "imports": {
+    "#video-index": "sense-now/video-index"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.integrated.js",
+    "./icon": "./assets/icon.png",
+    "./locale/*.json": "./locale/*.json",
+    "./workspace": "./xiaohongshu-plugin/src/index.js"
+  },
+  "files": [
+    "src",
+    "client.js",
+    "assets",
+    "locale",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "docs/poster/deepoperation-hero.png",
+    "installer/README.md",
+    "client.integrated.js",
+    "xiaohongshu-plugin",
+    "scripts",
+    "media-desk"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "pack:plugin": "node scripts/build-integrated-client.mjs && node scripts/build-protected-release.mjs",
+    "test:security": "node --test tests/release-security.test.cjs tests/secret-box.test.js",
+    "build:client": "node scripts/build-integrated-client.mjs",
+    "prepack": "node -e \"throw new Error('Use npm run pack:plugin for signed protected releases.')\""
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.5 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-runtime"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-credentials": "^0.2.1-alpha.2",
+    "@deepseek-ai/dsh-tools": "^0.2.1-alpha.2"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-group": "1.1.0",
+    "@deepseek-ai/dsh": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-anonymous-user-id": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-bash-local": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-brand": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-compaction": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-compaction-image-offload": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-fs": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-jobs": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-ptc-runtime": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-sdk-protocol": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format-catalog": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format-v0-to-v1": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format-v1-to-v2": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format-v2-to-v3": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-format-v3-to-v4": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-persistence": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-query": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-telemetry": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session-title-llm": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-shell": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-spill": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-timeout": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-util-crypto": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-util-values": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-util-workspace-path": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-workflow": "0.2.2-rc.3",
+    "@deepseek-ai/schemastery": "3.19.0",
+    "esbuild": "0.28.2",
+    "javascript-obfuscator": "5.9.1",
+    "tar-stream": "3.2.2"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0",
+    "pdfjs-dist": "5.6.205",
+    "playwright-core": "^1.56.1",
+    "proper-lockfile": "4.1.2",
+    "sense-now": "https://codeload.github.com/canyueY/sense-now/tar.gz/dc327eb7424898650675bb79731f626a5869c32b",
+    "word-extractor": "1.0.4",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@deepseek-ai/dsh-otel>@opentelemetry/api": "1.9.1",
+      "@deepseek-ai/dsh-anonymous-user-id": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-attachment": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-bash-local": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-brand": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-compaction-image-offload": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-compaction": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-fs": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-jobs": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-llm": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-sandbox": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-scope": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-sdk-protocol": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format-catalog": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format-v0-to-v1": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format-v1-to-v2": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format-v2-to-v3": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format-v3-to-v4": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-format": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-persistence": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-query": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-telemetry": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-session-title-llm": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-shell": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-spill": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-timeout": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-util-crypto": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-util-values": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-util-workspace-path": "0.2.2-rc.3",
+      "@deepseek-ai/dsh-workflow": "0.2.2-rc.3",
+      "@deepseek-ai/cordis-plugin-group": "1.1.0"
+    }
+  },
+  "deepImageEdition": "integrated"
+}

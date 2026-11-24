@@ -1,0 +1,11 @@
+{
+  "name": "@deepoperation/remote-server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@dsh-remote/protocol": "file:../upstream/ds-harness-remote/packages/protocol",
+    "pg": "^8.16.0",
+    "ws": "^8.21.3",
+    "zod": "^4.6.7"
+  }
+}

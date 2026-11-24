@@ -1,0 +1,19 @@
+services:
+  bailian-audio:
+    build: .
+    restart: unless-stopped
+    environment:
+      BAILIAN_WORKSPACE: ${BAILIAN_WORKSPACE:?Set the Beijing workspace ID}
+      GOMEMLIMIT: 500MiB
+    volumes:
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    networks: [new-api]
+
+networks:
+  new-api:
+    external: true
+    name: new-api-main_new-api-network

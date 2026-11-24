@@ -1,0 +1,10 @@
+**/node_modules
+.cache
+artifacts
+.env*
+upstream/dsh-go
+upstream/ds-harness-remote/.git
+upstream/ds-harness-remote/node_modules
+upstream/ds-harness-remote/apps
+upstream/ds-harness-remote/packages/plugin
+upstream/ds-harness-remote/packages/web

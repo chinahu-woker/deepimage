@@ -1,0 +1,1870 @@
+{
+  "dsh-go": {
+    "files": [
+      {
+        "path": "DEEP_OPERATION.md",
+        "sha256": "135508aed2547411854537caffc32006009322c270620d53edf0310bf5b3e6cd"
+      },
+      {
+        "path": "app/android/app/build.gradle.kts",
+        "sha256": "ba4d310ee026de1d26b21812d5508b48293ab177396aa0f744e34b98de255719"
+      },
+      {
+        "path": "app/android/app/src/main/AndroidManifest.xml",
+        "sha256": "4afe017c283da975f09f2af618282654da54ed28bbdae1d94940bb164ec96696"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/MainActivity.kt",
+        "sha256": "bc32abe535f01ace67c0478de198f80df6e42a74868fc2234d0f64eeccd0358e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/diagnostics/DiagnosticsPlugin.kt",
+        "sha256": "8874c284838e15b095024bd5c6cd810b398cc0c833117fbb471b69ff77456f64"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/files/FilesPlugin.kt",
+        "sha256": "0d15e388357557f611575e93926dd1c5b516297e60ef4046e8e0881670ee4d77"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/files/GuestFiles.kt",
+        "sha256": "b777c6ec77335ace60fa246d33d07268a3ec78c9e151316ec8e02c60e8010247"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/files/LegacyDownloads.kt",
+        "sha256": "e4886133c10c44df4033bf81059e4b94103b2d997e2d92b3f3680d9ee21b27ee"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/files/PdfPages.kt",
+        "sha256": "a463896cc8571a094c349011810fe95ba4d18dcebac633c7b4b06eb71f10bbeb"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/i18n/AppStrings.kt",
+        "sha256": "dcec44f36adeb6ccec7248ef8e68302dc7657689c37a6f57b39de80e5c2b4016"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/icons/LauncherIconPlugin.kt",
+        "sha256": "5c9999941173b2041869a29f5daf50c2d6ee70e122ce0ce7935cc3e6050b5f18"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/icons/LauncherIconProbe.kt",
+        "sha256": "1d6e1d704ca72eec6825d39c9d9a0ceca1f46307aaaa9c869a8322964158458c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/icons/LauncherIcons.kt",
+        "sha256": "8c05d735b5b6cd50a0a857f3cd9f375f794bea03a1e1168bb89a16b0a5f54ae6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/icons/PictureShortcutPlugin.kt",
+        "sha256": "f700ed35ce0e41f670793eac9935d1b81e2f4c15fef179679edfb73a6371a00d"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/islands/IslandPolicy.kt",
+        "sha256": "13e91f29ed5d8e15ac98053dcc3c6274ece969d8b206b950340a1bf1224ad3b5"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/islands/IslandWebViews.kt",
+        "sha256": "33e2aa48f32d024bbe3ff1fb09c45a8a9a599c7b9c62225f5047fe818d90713f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/islands/IslandsPlugin.kt",
+        "sha256": "2813f81f4f9d2b9df78e50beaf7a69e6d75a68358088d3928bd4aaa3627c7308"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchClipPlugin.kt",
+        "sha256": "f95da23fb1556d9d95b674eb09ca1710a099ea26bf4668643f68e635b2007fdc"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchGeometry.kt",
+        "sha256": "b3a50dd85eedf5408a253d4a05ad1a7d2c6e1266cbcffa3e4437285ebcd30817"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchScreen.kt",
+        "sha256": "071a215e3e31ec6f5e02100c3f2accdace2ea4135653f26e0430313dfce619ee"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchThemes.kt",
+        "sha256": "7f071a225423ff7f3580ed78052caaaf8c4a3337f51dc63f470d05516260c7e9"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/links/LinkTrampolineActivity.kt",
+        "sha256": "605b8873ee3c5d865f63e0d5305f9cb56418241ffe94f341158c8be3d8d9f46c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/links/LinksPlugin.kt",
+        "sha256": "043efbd32fb7af3875e312d663454abb992fc6bc709a32c9b96086958b552741"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/media/MediaPlugin.kt",
+        "sha256": "e8b8485f5fd863ec552ef2332434c1e88829bec08ecef2fb1003790d90d06b7f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativefiles/NativeFilesPlugin.kt",
+        "sha256": "dcd3fb4cdf176ee0462a21577331acd2a929c954e5317307d80dd1f063ef0fe7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativefiles/SelectedFileBudget.kt",
+        "sha256": "13b79e71d553f6817d3a5582fa7921f8eb89c9af73aed008d4a5108aeef6a248"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/ClipPath.kt",
+        "sha256": "dad5655c857654a1f33e4acfd13a9517bc2407b4fea05892d0bb498790ec8cda"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/ClipPlayer.kt",
+        "sha256": "ad39aa116887dce81103ec684d56676cefcf9a39ae577550353a8aa5b8a9859f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/MediaOverlays.kt",
+        "sha256": "e8f6a8a69950d9df21533ec72297956ee9f7383592d779f614245537f93c54a6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/MicArbiter.kt",
+        "sha256": "19aae1c7a876c7dd48c18e81a024d69092565533e2aa9479f3176253777017b4"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/NativeMediaPlugin.kt",
+        "sha256": "286618dad50cc44bf2af32352e5e9be3a123ac47ef48b844c7dd0b4c3d4bbd4e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/NativeMediaProbe.kt",
+        "sha256": "59b3ade1bdd0bce10ee1ff57d1dddd7435c1dc63d9cee76b6739d6965c4f50cb"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/SpeechGate.kt",
+        "sha256": "24f59665dfcf6c8c3af670244ff06c00a570f00f5327dc18f01795989b0af022"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/VoiceCapture.kt",
+        "sha256": "e7b9d3bda18f5ad35cc5bb9b265d26d519557b4a029a9fba1967ad5cd59be8f0"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/ChatNotifier.kt",
+        "sha256": "ed8215b7fc956d66bd54f17c076f300512d21ecac4fa54ad1ad3281249d00c3f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt",
+        "sha256": "74a1c918cfe5401980a5904e57e5f808fa0aacc3fb600a926aa6c90154dfdd6c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContent.kt",
+        "sha256": "d1fbc3b9468bd43ceed9cbb213daf2a51dbd4240cc9b4a8b258c8c70a25e0108"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyActionReceiver.kt",
+        "sha256": "8a54e1cd8b5bc43fe87df2aa3db2bf91d0c49f1ef9ddcdf3025c3e96ebed5926"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyPlugin.kt",
+        "sha256": "d80b4543dc71ae217325f3e43617a9e863745943136ddbd5ef119ced6cd62b1f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/XiaomiFocus.kt",
+        "sha256": "8dcd2536f6db8a4a8bd00a39e99e3fe5a4b39ecfb20cef5757e0068cf7c2de48"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/performance/DevicePerformance.kt",
+        "sha256": "f954919e5060b9a6a5abc2c5bfefe3e48722fa824b31251df6ed45ef5fe27723"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/performance/PerformancePlugin.kt",
+        "sha256": "8345e751b6fde22a6fa52f83b00585546fe5c7df989371456f19460c8b98dec3"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/performance/PerformancePolicy.kt",
+        "sha256": "ea5c9377d1e385d3c48177a358eb26a73af2a7b204f681fe87d7d1eade937507"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/performance/PerformanceRules.kt",
+        "sha256": "8af247ca7dbc5dc883905df719d315cd030708854764854feaec0422a96590c1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/performance/ThermalPolicy.kt",
+        "sha256": "8f8695ae20f7c3e2ad02b5404a31677a349aa342eb943a687cc25d04da3a83e6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/AskBar.kt",
+        "sha256": "b430b065a359d0cfb10ebe181860ed45da6f5f434d5c104a5847a68a4088eb2b"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/EdgeSnap.kt",
+        "sha256": "9c6145cbda2d4fbc817e69406cb30f9f67771a8162103dda412445eeb5832c91"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/FrameClock.kt",
+        "sha256": "0964c89d387c78664dad361bbbad98830c606a9899b3c1004d4f35c4ae6e5386"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayAccess.kt",
+        "sha256": "d6ea47561e17143dee596aa321ed8d13d158780542a74ca769f806b2f83ad3c5"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayPolicy.kt",
+        "sha256": "249ba5d8e26430f85cd5fa92c77567f492453c8f45fdea3385b8c989bc59d40e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayViews.kt",
+        "sha256": "935ee31921c5a80ca4410ed6ea41e888d009a0c0ceafb4ef1d7f319965fbf395"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayWindowOwner.kt",
+        "sha256": "a1ce390a87beed6b2b0caec3924bea7cc6105fda6431430e9fa6b4a3d068d953"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetActionState.kt",
+        "sha256": "492add6781612ffc6cf76502f9aa649ecf2ec199d41f3949c33745705aed5093"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetFrames.kt",
+        "sha256": "c60e26a289243dadf300b96dc6ed29b780e50714d1707684ef2bb96faa17dffb"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetOverlay.kt",
+        "sha256": "0fb949375ee54398588c8190b047a4b900c143847b20808607c7d6a32c87f774"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetOverlayPlugin.kt",
+        "sha256": "1dce26d646248a87f8c5ba980b816b75501a2b400afcc9816d4351f49909bbec"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetOverlayProbe.kt",
+        "sha256": "f4212e717066c1e47bc5a93d35a2b26eda000a737872dfcacbbf1312fe805455"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetOverlayService.kt",
+        "sha256": "b36009637094b7175b995a47c5c6ce66a0b712e4d500e8b298978ccf3b7dc908"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetPack.kt",
+        "sha256": "d180931a6a9969c315403baa76f7b0d1f12ee4557509052cafc3cd338a74f9ca"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetSprites.kt",
+        "sha256": "adbd42f0e04c4916efe37deb8ecd0f4f7978c081213b6897b2686d2e91cdb14e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetView.kt",
+        "sha256": "a9944d8638935da10422d4a8adf310f7ee921cd87fa6fb7e443d43732d7fa198"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/pet/ResultSilence.kt",
+        "sha256": "3bb064a4f41346f321f2f9cfa7f0d2566e2a7f8792f262cc107da4ae504bb23b"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/Json.kt",
+        "sha256": "2928a27349cc119408892262ce38bb2551a308edeca1c50216b863702620c62c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/McpServer.kt",
+        "sha256": "43151227e675e8fd53b783adc5d190510eb4ae394845ac52870c103b0c9665b1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/NotificationGate.kt",
+        "sha256": "ead4fca43b0d0fbd0d6fee3d0efa4c25d8d54488f92d916572817c5ff38c66f7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneBridge.kt",
+        "sha256": "e6fb432d2080ec547bdaa412df2eb7e40c20c8eb869bde2b8a64f736f3de3165"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneContracts.kt",
+        "sha256": "872286cdb5e7df77d879671120b66d753db60be2bb3bd86282531eb86e8f6c7c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneControl.kt",
+        "sha256": "bfc34653a76a466a3b8e9d0d63cc5931a2f5e87e2a8306346fbaae06a90b3607"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneCore.kt",
+        "sha256": "480575033ab12cb6f8f918b5cacbeb997eb4a743fccb83c36dbf8041c79ea9d8"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneGuest.kt",
+        "sha256": "4c23add7a82cdc9dfa79c21e95b0d25304102d1e8098e7a0b6880346e656b379"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhonePlugin.kt",
+        "sha256": "92ca76bab04b3758b5bbbe58dfb53e788b8ba18fccd63460dbedffa3251dff02"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhonePrompt.kt",
+        "sha256": "63e7c472e9854bc3aeae17026350a6ae0e88e7008e542898110a46000148cbff"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhonePromptUi.kt",
+        "sha256": "b1bde950e79b812a6589a65c4547aebe7857fbe73f87264f55eb5c459321b3c5"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhonePrompts.kt",
+        "sha256": "32be2b8f74a9ed8abb2aef981c2d6a607189043863480041827147da8b0903cc"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneTaskReturn.kt",
+        "sha256": "21af27dd6d62a1e720886ff75c6e542315f30c080ce8ff9a5c6d640a44b12ea4"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneTasks.kt",
+        "sha256": "0d30cead06a46caba990ab52143e8914fd07655d80f536162bf8a14173b2ad2e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneToolCatalog.kt",
+        "sha256": "0247dbd2ee8e963908869dc16213b82bd9df37d9f5998945ff4e760a18eea2a3"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/RestrictedSettings.kt",
+        "sha256": "ad04f4260dcd4e05c77e0968047e0f420be6de8334485ebb695ef9f602ed279a"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SafetyGate.kt",
+        "sha256": "a55ec1f49174bbcc923010403b0858181f50d70dbdec0bac1785dc0533ea398b"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SensitiveWords.kt",
+        "sha256": "56e51457d33dbd177e4754b107e243e322c84797398c546feb6d93300364b034"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SerialWorker.kt",
+        "sha256": "fd55f30cd6a9bf11d4691e229810eaf89ca58632d1e33eac2c2b44fd4e12b071"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SystemActions.kt",
+        "sha256": "1567aa1206a0346e655ad6f68bcca294689bcc956c4eae6c233d61f2ec0c7271"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SystemApi.kt",
+        "sha256": "96dda6cf1dede6de85f76d8238b5b23dcc0cb52484787b3691163ee905122537"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/A11yKeeper.kt",
+        "sha256": "05e0afd9874319becad8ea8a07d98360e6b9438e3e3155951556f880e357acf3"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/A11yProbe.kt",
+        "sha256": "c21253ccc030e8e8bceac7b97e560ab0247379e1c02a0f93f4ffeeed8818e2e0"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/Actuator.kt",
+        "sha256": "6d84b4094faf114f5600be82cc3b5f56adac460d5420d120850fa37d1428f76a"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ControlOverlay.kt",
+        "sha256": "e06806fb0700c56c4c90dff5470d6ab2945098b33decf79ae759c63ed52a40e5"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/EventClock.kt",
+        "sha256": "ed95c50a2ef85340c69acaa12699c18215ed803aad426e3fe7a9e76b8dff5f0e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/FoldClock.kt",
+        "sha256": "0060d354c8ce2eb4f966b69b54ca94e620e65467c1eeae5d40543161701b29f8"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/MainScreenDriver.kt",
+        "sha256": "5c5f0dc480580cd27fc0f0c809915c00ed233c4f59b736516e19fd9f89749538"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayBall.kt",
+        "sha256": "e5d1ec57610cdceb3156244cf9379933fa8c44d23edf0c8c92cc51622a4b4d2f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayCapsule.kt",
+        "sha256": "fe44e623d005c1804e573f73987e0bf69c48f282214aafad5cbfcd107a44ffad"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayLook.kt",
+        "sha256": "d923fa8cfb4e3f7ba0ca4b32f9eb0fb775db4e3d746b0331c3f76ff0efdb3285"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayModel.kt",
+        "sha256": "30ac9faae22b79236dcf7ae1c8fab4a5df73c3dd0ae866972e0137f7587a3ba4"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayPrefs.kt",
+        "sha256": "37e67194fe4e98f971641ac61456e7ac625da5038e99fff01d93be91952c40f4"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/PhoneA11yService.kt",
+        "sha256": "be9a31fc194beff3128e526a5e581a34cde68807cdedf6aea34ce6bffbf71572"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ProtectedPages.kt",
+        "sha256": "5022e719a5a895b8cab83ce29f65120e80634b5042a5224c92ce3f4abafc407b"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenDigest.kt",
+        "sha256": "904c0ee8a56dc4e9b0668141a438761ed72930437d9da5a56b0aa103fd75ccd2"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenFormat.kt",
+        "sha256": "f07ce3a79929060a9695ec2c4cb728a2d0185f1842860fc002dadfffb499991c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenMask.kt",
+        "sha256": "e68ff7b9a43c8de57621be64f39f6b1a37c2552cb2b6fb49bde8172b47e467fd"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenObservation.kt",
+        "sha256": "4a366e4539304a6170b4c8512d292f839d2b67c2108d7b88865de058a701d379"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenShooter.kt",
+        "sha256": "67d62861530a818dd0ff7170e8d252c66bcbc9e4a565779f4de964021f71c7ae"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenVerdict.kt",
+        "sha256": "6145ce0c5dcf1c6d6040e9de1dcd1df5e5db50703bb36adbe39ec29e52200c3e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/TreeCapture.kt",
+        "sha256": "cc3c14532a9b6ddcff0416e9c27698eac012f3540f037a4bd1893e86813b6c08"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/UiTree.kt",
+        "sha256": "aa8c0da52781427c77371923ea12b4303b200fe69be9f135469634b3ba7866d7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/WindowContent.kt",
+        "sha256": "3fdd3ed88481c60b9e90339ab309268f64fd434ba988a2cab5311bb6d04e0dc1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbEndpoint.kt",
+        "sha256": "c4a992c675327fa3fef4739d4b25a794e07a5d7b10a6b1208654855930c8cee1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbFramedSession.kt",
+        "sha256": "19c1c36b5a343ede62c56bc55dacd234cdd56af0f4d8916ad8aefe6751355d43"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbKeyStore.kt",
+        "sha256": "d2264067a828d2b07b37972ff3dceeb3c158e4120b09d97f45d314d9d4c7386a"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbPairingNotification.kt",
+        "sha256": "8aaa6f70430d90e2374926ff5d87b4866917d557033d18df7612c93e100234b9"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbStarter.kt",
+        "sha256": "0caf4a782bb1684183a29a04c5fe1ddbe7cf9d5a2c5cd14e026dd1d9f2057852"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundControl.kt",
+        "sha256": "6e12c00bf9f3380f73fb00d0640a748193bd0303245b2caec5fe4d9f959262f9"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundDisplay.kt",
+        "sha256": "f0bb6009013a3ee547cdbd8953a3a5e8c4783d617bc3680f13c6c9b1cb5603b9"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundGateState.kt",
+        "sha256": "47a957240dcd2cc30622c54e0c2be72893c0c74328db18ee113039e0b5894101"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundInputProbe.kt",
+        "sha256": "9fb0617071293e5f959caa2678701290f7016cbdf952e7e19d95e84d3ce75536"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundPolicy.kt",
+        "sha256": "df517b3de2b4e74d56cb2ac526b6eb1d79355f96ad3a8dd36c6ab2aeaed59c09"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundTree.kt",
+        "sha256": "f1f372cbeaecdc8793b51a2fa770b1e3babe9c97f0f4daaf38f8d67181594a39"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/IPrivilegedDisplay.kt",
+        "sha256": "f381195ec75bb7cb3acd236fa93088eeaa1754c0a491f8836809d895134aee23"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/InputProbe.kt",
+        "sha256": "ce3999dcbd193d45edc46f709baba886ae057542a0d73b8b354026a673f52f0c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedActionGate.kt",
+        "sha256": "a0323fc341ede0bb890e8aca0b7bb254e76bceff95b1c322f5a7ccdfb9644664"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedChannel.kt",
+        "sha256": "aa1d7a5f8bbbf64d145dd931304f40895f63d15b7a9387c0fb6282214bc28fb6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedCommands.kt",
+        "sha256": "1c6f8abb93e183b318eb287b20b28f1a08918a8b0b2254d536ae72a7ee5488b6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedDisplayCore.kt",
+        "sha256": "2086d3e938671e4f91bf25817490e830f6ffd8395084b7d74d04c3f98df34446"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedDisplayEntry.kt",
+        "sha256": "81dc1b4e69038f2863d10d194d69d0e15be81c25e15bd04cafaefab3214874ee"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedKeepJob.kt",
+        "sha256": "52a98de4052c517bdc88fb1dd33e940bd888b5982f736febe2d5ab45bdd9ee78"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedKeepState.kt",
+        "sha256": "0e311dac8067e308a36adcc804b49c56bae14a1f02e5f7454642cf059dbd4c50"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedPathPolicy.kt",
+        "sha256": "759487649a1c5a2743981d93d2473f5f149b32b1cdb54d53e2bed0a15752e8f6"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedProtocol.kt",
+        "sha256": "67940992d9f16c8e935d9b338803ce9f4ca4811f0557008f0a30d15fa404862f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/RootProcess.kt",
+        "sha256": "da1a559b1cdfa5d0ccead2017411757dc625f36eda8b76b52afd889d1799ae67"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/RootStarter.kt",
+        "sha256": "2746b7ea62dcb322fdf615210881f93d2de9ec6e71c659f58884923a59d9066d"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/RootStatus.kt",
+        "sha256": "09caa945ea43402bc18623a2b364f0e121fa3f2feb8e0a2e3141f7804f705b84"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/SecureSettingsGrant.kt",
+        "sha256": "ac81f5da89fbf185b337f94a8e58801d0e2758cabdd64b6bb9fc7611d97dc835"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/ShizukuStarter.kt",
+        "sha256": "2c966f563d0f3d89064606d2de31070f2da022f3cca716e331751654caeb9b74"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/ShizukuStatus.kt",
+        "sha256": "df3c6c77d4a36080fb58dbacf7c280b94cd4ee60c737c3312824070bcb57faaa"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/AppAuthGuest.kt",
+        "sha256": "632bad95d01673d9b07ce60cf39713f3b5e5b185059c845b519aa12f09730f8a"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/AssetSeekableInputStream.kt",
+        "sha256": "09673e58e367fa0202714ae8138e68b64abcd11cd69fc7b0716fa5e927f437f1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/CrashClassifier.kt",
+        "sha256": "6d5cf3063413cb908b2c7600b1efd2d8191e31172d56d3aa71cf9cf4503cbf26"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DirectLaunch.kt",
+        "sha256": "d1d6fb09046f845a1b4335debded4d1a3150620626f6815169d7ccb14b41cc6c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DnsConfigLog.kt",
+        "sha256": "509bf5a07f2050a596131d3ea54854f11ef243b9da68de8e008419d037b2920d"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DshProcess.kt",
+        "sha256": "56d9a251c62852bbe4edda72a51c9159856afc9f6bf21d25aa72de2f4f5f63ae"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DshService.kt",
+        "sha256": "b048b2a2ba8ccc961a8e697c1a65e37f1adfccb57105dd5b352885eaac2e2c81"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/GuestSetup.kt",
+        "sha256": "5e7508041f7bc93c3caf606efa01377d15a5032667d2a267eb1dfc69a0f8353f"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/InstallAlert.kt",
+        "sha256": "29e70e04d506551a68532b8d06a45f8f810db99f443514b64fd1d932240e3d7d"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/L2sMigration.kt",
+        "sha256": "f9c16df963c5f847ba49b20bc0590a162382ef89dbf8baeccd0d65e1a8d01129"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LastKnownGood.kt",
+        "sha256": "181b558fe3d81e6535ce96bfd863549d8bc9b00af0974e03fb980c0412735ffe"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LaunchDiagnostics.kt",
+        "sha256": "5e443baf2bae2bf973b178dea3589d64d43cd48ce9bda5b5583eee3f6231fbf1"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LaunchStart.kt",
+        "sha256": "6647db70ae288d8762e00b06bebe227cfb07779608d24e1ea8c502f878d1c302"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ManagedSkillInstaller.kt",
+        "sha256": "a4a93c259640005c8b388798e6f047b83781a805b38dc062acb166136988b3cb"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/NetworkAccess.kt",
+        "sha256": "467e180c86a8b77fd41452e6008a5c5628f9d246bab46533284568b8c702e059"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ParallelXZInputStream.kt",
+        "sha256": "892eafdae1071492fd2d301531c1452cbc86b6bc6c8e89da9a3dad5fa2d2395a"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/PhoneStorage.kt",
+        "sha256": "ea2bc48fca33c665e8413ae4a84586db58b38788a94c747a7a7075bbde6555e4"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ProotTempFiles.kt",
+        "sha256": "8b1e736359053956645df205997da05390b1ea6c05c05e35c6f80c74f51a97c2"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeController.kt",
+        "sha256": "2bcc7d8eb73c26cbca60a84a69ad9cce4585093cd14257b7f5ef020172651118"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeInstaller.kt",
+        "sha256": "ff48e1034a605593a82a550dbf76b3c40b6adfdb98b5c5192de4fe8268bc1318"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeLogs.kt",
+        "sha256": "601f6bff3e906a2ae8100abde6df7cf48f99828ad52f50d7089f517f4947c352"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeManifest.kt",
+        "sha256": "14590996d34f6fd7dd258f2935b84d368bf96b6abfd4d25237065a4bc83e5abd"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimePlugin.kt",
+        "sha256": "ed1751c23ce5c05c43af4f899084e2d8c7407e8262485a7d8a7f6466ff8d2177"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeProcessOwnership.kt",
+        "sha256": "2b7ebd0a566dea991ee7a59377e705fbf0580a746a5e1112e542a13f63fb959d"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SafeMode.kt",
+        "sha256": "ea45feabe0143ee069057eb2168339eae95456babdee2c487ef0819f97d6df5e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SessionSearchGuest.kt",
+        "sha256": "0787be851350cd81a910b2e6b1db2dd38691cfe9aaf318f16df173375223d413"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SpeechGuest.kt",
+        "sha256": "f1e0f49f577bff42725bf386aba1baabf3fa3afd3f916a4cd30ae2878e4bddba"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/StartupTimeline.kt",
+        "sha256": "f7ba7bd40d73e84cc417d6c2df218564606b7f7eef89e7f957684e3a40be595e"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/TarExtractor.kt",
+        "sha256": "697f88807e068d7b82d440836b2c9fc835f434cbeda60ea3924bf63eb8963b89"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/VendorSettings.kt",
+        "sha256": "09a5405041901ac8117278e787e130be62fb5336483d0a3710f5b3beb30f8122"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/share/ShareActivity.kt",
+        "sha256": "d8a861e503b72895813a19ba0d2f5433424f426138cf5e3b4ae9eead214670ce"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/share/ShareImages.kt",
+        "sha256": "cc156ae55b3c5b78fdb3535d1e299f15fc8f5616fbef48055d33c8e610e01a16"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/share/ShareNames.kt",
+        "sha256": "4a440c581ef96d5a323eb0c4af8e0662e8acfe21b8dc2c4915f88f09fd9227dd"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/share/SharePlugin.kt",
+        "sha256": "b2e6d345fdeb85c99a972c043961779ad619ece0a9cf6eccd5c51446a45ea3e7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/shortcuts/EntryActivity.kt",
+        "sha256": "76c1d6065888ee7722ac9906f38bd9732a06d59092daf0d53300d628e0da8b57"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/shortcuts/ShortcutLabels.kt",
+        "sha256": "683207caeee92024fb9fc92a94981d5692cd53908d0c3eea2c2953d4f5af3725"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/shortcuts/ShortcutsPlugin.kt",
+        "sha256": "f062f23455e939d10f61ba1f8cf0048ea09c28b6967eeb33210face96562554c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/theme/DynamicColorPlugin.kt",
+        "sha256": "a44d02b23afc6557197b4d5b089e9910fe7cad62220d27c0423333a091455999"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/tile/NewChatTileService.kt",
+        "sha256": "d11c931995f1fe4ea63290aba1859ef9638d1442f2db65a1cd43efbdff73e945"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/update/ApkInstaller.kt",
+        "sha256": "d3d98529afacb88e3112b3eb8dd359b480f92929686e8e2cd746f3001a7c838c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/update/UpdatePlugin.kt",
+        "sha256": "46d993fa2dfcec0ed3f89c141bc7154a84b559b75eaba2daeb39b226f8fb0665"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/usage/UsagePlugin.kt",
+        "sha256": "39d7d371bbf63606d29d0242370bc2f54b00c3282966c564c6ace6c6f4df69b7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/voice/VoiceDiagnostics.kt",
+        "sha256": "fac41afc241c8ba3c01c4320a11e4c90e1870edf71510a7b301a8815fd8f1af7"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/voice/VoicePlugin.kt",
+        "sha256": "5b0c8ce56efe4a72845a200eec9144b7071f02126058c5046cdb944b9000dbc8"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/voice/VoicePolicy.kt",
+        "sha256": "3e8c1305481770b182e8731b90bc8003ef53dabeb0c6251f961bf694996fd0d8"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/voice/WavRecorder.kt",
+        "sha256": "e9ce9b1e3bc0ee9bf57aa13ce86d5229fdfff2b6510354eb8660569754a2cb09"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/web/WebFilePolicy.kt",
+        "sha256": "4c2af8ae868c13a86dd9ad89f055efdf26dd7dde185a86bbe10bd20e5bf6e62c"
+      },
+      {
+        "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/web/WebFilesPlugin.kt",
+        "sha256": "e540ca704ce3780c663e7ba95cb71739f29d5155125a92ce31da9f3231052efb"
+      },
+      {
+        "path": "app/android/app/src/main/res/drawable/ic_launcher_background.xml",
+        "sha256": "98bcc04e83e685eaac89cbd5df35a11b995ee3056cc2a957980e944e6f5224f3"
+      },
+      {
+        "path": "app/android/app/src/main/res/drawable/ic_launcher_frost_background.xml",
+        "sha256": "02bdbb1bbb8d4341fa2e18815b609ad560cd0327afa9881de5919e2dc52d7b84"
+      },
+      {
+        "path": "app/android/app/src/main/res/drawable/ic_launcher_ink_background.xml",
+        "sha256": "36f58d64a8fe1f6893c9fa3f39a7b40ad274a39000c18d0a6593236eb6e9c4af"
+      },
+      {
+        "path": "app/android/app/src/main/res/drawable/ic_launcher_monochrome.xml",
+        "sha256": "6ef340aa018dcc3bdd498881eb1bd80c0a242ac4ac12facf27c5ead86542d064"
+      },
+      {
+        "path": "app/android/app/src/main/res/drawable/ic_launcher_night_background.xml",
+        "sha256": "6780c59df3da620c6e7b04e5029ef9f84305a9706ee39eb6e34684eedd9246f9"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher.png",
+        "sha256": "d641a01f0ac5e93c43b9380546dec1ab7d4b82755c80dba7d0b16c63e056fcc4"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png",
+        "sha256": "0b6e427fc54dc1bd65e0fd0241c388d59f4f3fa781425f6b0ad3bcc7d5965af7"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_frost.png",
+        "sha256": "3961174f25e44e6bcd6b8880a8764abd5fc00f384bcdeefb604ba7e084d455fc"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_frost_foreground.png",
+        "sha256": "0b6e427fc54dc1bd65e0fd0241c388d59f4f3fa781425f6b0ad3bcc7d5965af7"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_frost_round.png",
+        "sha256": "3961174f25e44e6bcd6b8880a8764abd5fc00f384bcdeefb604ba7e084d455fc"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_ink.png",
+        "sha256": "6401698ca7859a28fc732588cd001b7f4b1e9da0b09b30aa05a4a5f798f4f079"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_ink_foreground.png",
+        "sha256": "837f0a9b7e010dd4c4079c8e437be47361cca4c4ad2ff3f44ca2a9557143b844"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_ink_round.png",
+        "sha256": "6401698ca7859a28fc732588cd001b7f4b1e9da0b09b30aa05a4a5f798f4f079"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_night.png",
+        "sha256": "d6112670f21c7bdaad8b29863bc352bd122599e8cadcbabee45e74d2c88d5e2c"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_night_foreground.png",
+        "sha256": "0b6e427fc54dc1bd65e0fd0241c388d59f4f3fa781425f6b0ad3bcc7d5965af7"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_night_round.png",
+        "sha256": "d6112670f21c7bdaad8b29863bc352bd122599e8cadcbabee45e74d2c88d5e2c"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png",
+        "sha256": "d641a01f0ac5e93c43b9380546dec1ab7d4b82755c80dba7d0b16c63e056fcc4"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher.png",
+        "sha256": "209edebf61573ce57bc92b39fdb9c87e7a7f7dd7851864fdd7428ac3acd0aa02"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png",
+        "sha256": "b3247e65c6b01211bc1b445474b51b9bfda70a2f0d3bfb3d78a03fc76c85bd36"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_frost.png",
+        "sha256": "3931bd0aa71625bc30383c367ee1c0680f3722dfd70b288964f38d02e73b0431"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_frost_foreground.png",
+        "sha256": "b3247e65c6b01211bc1b445474b51b9bfda70a2f0d3bfb3d78a03fc76c85bd36"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_frost_round.png",
+        "sha256": "3931bd0aa71625bc30383c367ee1c0680f3722dfd70b288964f38d02e73b0431"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_ink.png",
+        "sha256": "7818bba8714aa4aa97ba6631626029a6f9216cb4924ce1949c0df0204831e162"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_ink_foreground.png",
+        "sha256": "eb194d033c413a7df3ff87f6b13a8adec61d7bd3cbd5fb4d1a8095f052c03479"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_ink_round.png",
+        "sha256": "7818bba8714aa4aa97ba6631626029a6f9216cb4924ce1949c0df0204831e162"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_night.png",
+        "sha256": "df0544e6bdd0107ed5101876d86dc5946c2e978601b3aa096efcb57fa045341b"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_night_foreground.png",
+        "sha256": "b3247e65c6b01211bc1b445474b51b9bfda70a2f0d3bfb3d78a03fc76c85bd36"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_night_round.png",
+        "sha256": "df0544e6bdd0107ed5101876d86dc5946c2e978601b3aa096efcb57fa045341b"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png",
+        "sha256": "209edebf61573ce57bc92b39fdb9c87e7a7f7dd7851864fdd7428ac3acd0aa02"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+        "sha256": "0fff2edc78c32d4ce2a23ce11b27a0bb9ddd1ad915d0bce5840dcf4d4bea6304"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png",
+        "sha256": "cf4d4d49e3caffdbb12192262834efed7573bbb57705b1aaa33028b4c5100a76"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_frost.png",
+        "sha256": "226b00865dfe428e28f2d3ebaaee650b9c613b6fbca15980715912c7230f153f"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_frost_foreground.png",
+        "sha256": "cf4d4d49e3caffdbb12192262834efed7573bbb57705b1aaa33028b4c5100a76"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_frost_round.png",
+        "sha256": "226b00865dfe428e28f2d3ebaaee650b9c613b6fbca15980715912c7230f153f"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_ink.png",
+        "sha256": "15a9a82ad38b473fba1a634f4acffd0060b644fa40c86af59e7ffaf0270ccfab"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_ink_foreground.png",
+        "sha256": "0afaa0544640633ed1ef909dd781951e377782ef225188b57c31757a7b34065e"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_ink_round.png",
+        "sha256": "15a9a82ad38b473fba1a634f4acffd0060b644fa40c86af59e7ffaf0270ccfab"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_night.png",
+        "sha256": "51f1a8c4ae586f857245058eaa613bf5d66d93fce0ec486dab9d973f10862623"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_night_foreground.png",
+        "sha256": "cf4d4d49e3caffdbb12192262834efed7573bbb57705b1aaa33028b4c5100a76"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_night_round.png",
+        "sha256": "51f1a8c4ae586f857245058eaa613bf5d66d93fce0ec486dab9d973f10862623"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+        "sha256": "0fff2edc78c32d4ce2a23ce11b27a0bb9ddd1ad915d0bce5840dcf4d4bea6304"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+        "sha256": "efde154a6fcf9d7fa264d575ee54282c8ccb1c18f11f70b0e6b93c7858b2321b"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png",
+        "sha256": "ade173b206669dd3f9c30f06291dbb067555da487eea36418c4af432630ac353"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_frost.png",
+        "sha256": "40b3c19f12057e0a2e650cb9d0b951aac01437ad10c5a81a8c52e4bc1d06d608"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_frost_foreground.png",
+        "sha256": "ade173b206669dd3f9c30f06291dbb067555da487eea36418c4af432630ac353"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_frost_round.png",
+        "sha256": "40b3c19f12057e0a2e650cb9d0b951aac01437ad10c5a81a8c52e4bc1d06d608"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_ink.png",
+        "sha256": "1fd97ec5e336c61150b5730f39579ffdf88464010cf853de910ed1ca9279a0ba"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_ink_foreground.png",
+        "sha256": "4e30600330b95fb6e59b3eac560d92a3d49f9b60480876967228232ecf5cceca"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_ink_round.png",
+        "sha256": "1fd97ec5e336c61150b5730f39579ffdf88464010cf853de910ed1ca9279a0ba"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_night.png",
+        "sha256": "afbde47cb6a20e3d670990ac4aee6dc5f2fd157dac3dfe6a9f404e17e98ff7d1"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_night_foreground.png",
+        "sha256": "ade173b206669dd3f9c30f06291dbb067555da487eea36418c4af432630ac353"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_night_round.png",
+        "sha256": "afbde47cb6a20e3d670990ac4aee6dc5f2fd157dac3dfe6a9f404e17e98ff7d1"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+        "sha256": "efde154a6fcf9d7fa264d575ee54282c8ccb1c18f11f70b0e6b93c7858b2321b"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "sha256": "3216cc04d8c9492efd24c5d472e65a149c0360259e9e8c6d03077b64adff2f84"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "sha256": "50fb72ea76b17ef9263d1c87e554fb83a78186dc5cfc32c4b56c078f76ec23cc"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_frost.png",
+        "sha256": "b80aa39472df481598248dbb1496f46aff8162cc2c5e808678ddf0dccf317286"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_frost_foreground.png",
+        "sha256": "50fb72ea76b17ef9263d1c87e554fb83a78186dc5cfc32c4b56c078f76ec23cc"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_frost_round.png",
+        "sha256": "b80aa39472df481598248dbb1496f46aff8162cc2c5e808678ddf0dccf317286"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_ink.png",
+        "sha256": "7901af284c8e9782c12dc2c6fcf3de8ca65766c4219ebbc1d05b61565aa0c7b6"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_ink_foreground.png",
+        "sha256": "220ce0e990a667d969ab507f25ad1e183ffe7e7f0fef8cc2322f9da0be94f75f"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_ink_round.png",
+        "sha256": "7901af284c8e9782c12dc2c6fcf3de8ca65766c4219ebbc1d05b61565aa0c7b6"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_night.png",
+        "sha256": "2708dd47a2c474af0a88e6d692c835c7e6a800c44e7bee0f97fdb2c806d63c70"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_night_foreground.png",
+        "sha256": "50fb72ea76b17ef9263d1c87e554fb83a78186dc5cfc32c4b56c078f76ec23cc"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_night_round.png",
+        "sha256": "2708dd47a2c474af0a88e6d692c835c7e6a800c44e7bee0f97fdb2c806d63c70"
+      },
+      {
+        "path": "app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png",
+        "sha256": "3216cc04d8c9492efd24c5d472e65a149c0360259e9e8c6d03077b64adff2f84"
+      },
+      {
+        "path": "app/android/app/src/main/res/xml/shortcuts.xml",
+        "sha256": "536b19ad30b5e322e32eadcdd6b07757bdec0805c44a7033512cbfffdb314257"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/diagnostics/DiagnosticsTailTest.kt",
+        "sha256": "0bf1d16c38310ea38b65d846a2b5b070281526493de3b59f21162923acf854c2"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/files/GuestFilesTest.kt",
+        "sha256": "38b2a581196839aabc2cedee043051e41cd3e804503b84d5d9293c9b50d2e6ba"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/files/LegacyDownloadsTest.kt",
+        "sha256": "6d5eec5c49e933561cfe0df162b71e4d1b891d9a7e56eff9b8ae783b06d3babf"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/files/OpenCopiesTest.kt",
+        "sha256": "5106ecddfe4bd5d660c28fb09cf27bbba86b5963f773d5dd5cbba8a07a2b28a7"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/icons/LauncherIconsTest.kt",
+        "sha256": "b807800a4ce46ceae0558632e0ceba9c0ee34c30afbd6b8f84b851cd2842ebeb"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/icons/LauncherManifestTest.kt",
+        "sha256": "e212501d7ef075c6257fdd75f56c6a925085a8766d08f2a9c070aca8a7dba837"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/icons/PictureShortcutsTest.kt",
+        "sha256": "4b7e7dc793082905b350ab4cc71e2f0bed58ad3c671d51ef10876f768df9f045"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/islands/IslandPolicyTest.kt",
+        "sha256": "f724f6f78f8d6fce080a15edbd89705e6cf5a647ed6dcec2586232ff89969dec"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchClipsTest.kt",
+        "sha256": "281d2c26bca431153102de928d00e4f1d51b07bb69d32f49b638dee0f74962d7"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchGeometryTest.kt",
+        "sha256": "aa5b66f01d6147b3e56ef03555adce6ea8be13abb3bfa89dfc6a63bc741946ff"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/launch/LaunchThemesTest.kt",
+        "sha256": "1186ad2978ba3fa89d1b32f0e014cf690d5cace958e2fa388f746f15dc5d42f1"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/media/MediaUniqueTest.kt",
+        "sha256": "db7f8027d8a7bd611c98e11182babd548d16fedb6e03f6fc859f27e6a039b8e0"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/nativefiles/SelectedFileBudgetTest.kt",
+        "sha256": "68c998c87a4bc8380cd59f8e59ab7866377e4b361806c2a2a6a2081fe47d2b91"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/ClipPathTest.kt",
+        "sha256": "0ce3cb208a1e7fc771131c01858714407af93ebe7e8a9c5469e26411c30af72a"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/MicArbiterTest.kt",
+        "sha256": "30864ebf7661ee8e52e981785df39e0cd3e65b2415da624a3e64cfb0aa582937"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/nativemedia/SpeechGateTest.kt",
+        "sha256": "fac324a197574bad52444096971cef427e692a05d4d7fff217a47259f3c00258"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContentTest.kt",
+        "sha256": "cb5d54729d0127fc5b1b18a054c6b03f0d30611d8e25417f051782c260978377"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/performance/DeviceCacheTest.kt",
+        "sha256": "4bc429a455dc57be6e8e9698d8cf8d052d6665ef479165e0557eab6cd83faab9"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/performance/PerformanceRulesTest.kt",
+        "sha256": "93aabc5ee94d6bb2c8ee8fffa5e3585c5b2b3df475f844f6d0ab7cc617e49717"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/performance/ThermalPolicyTest.kt",
+        "sha256": "b828eb449e464dfff334a2c2601b1d17a2baf86be9cf08c965e1f86498d582b4"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/EdgeSnapTest.kt",
+        "sha256": "289b781b17e15830928b31831127bd1cc9e46f2ffc468602ec8c9d9879fcdc78"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/FrameClockTest.kt",
+        "sha256": "5a4bc8af5ab034eefe15ed752f14d80ff9e004493e0e6d169fb0aaea6215ae23"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayAccessTest.kt",
+        "sha256": "fdc521a95db5e48cbc0219d9c88b0065f696e3cda5e0647c075c37c8606fbe6b"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayMachineTest.kt",
+        "sha256": "f581a2cd76f439f6c5292dc5b1d4d2e0c516b97339e39059107ffd0ee13316d9"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/OverlayWindowOwnerTest.kt",
+        "sha256": "c9e0713a4876e4430bd292e2cd96f39f8272b2cfe55582cec9aa9637a5511a2e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetActionStateTest.kt",
+        "sha256": "a4d61d1739df3bfc8b883a72be459676c53d07f4a1e0a0223738063687bb4f79"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetActionsTest.kt",
+        "sha256": "6e30c5beed1d831bbc236b39eb36f9dcd7e8d1ab1dac2d56771837a0cefbeca5"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetBubbleTest.kt",
+        "sha256": "5b3966854a872065971db4c7a657269663accd8664a2f243e96ce8b430344f6c"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetFramesTest.kt",
+        "sha256": "3bc258350d624657b612fd0f64762be9d31aa4b9a3087bfdd5c9140536780ea7"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetPackTest.kt",
+        "sha256": "47710133491e1ea7e870c81986fcc4ce2333012b5935755f44092668f0e17ba4"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/PetPushTest.kt",
+        "sha256": "78483c62b3d08b3e2283cfa8393255c4bcb8a0d5aa3a944e05ed1eaa7bc72ea4"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/pet/ResultSilenceTest.kt",
+        "sha256": "a442379b642ce6b3eeeac86e3b5dcc8e6fb062892078212d7d8d0def26f4ba84"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/JsonTest.kt",
+        "sha256": "1c9097bb2fecfb126c5c72cc36da646aabb0d45b575b2d3ac73b46979b889917"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneCorePromptOwnerTest.kt",
+        "sha256": "1b8d35de4c3daa68c8e2b78b998b2b66df0cba16d78a1aa1f45732314bf56b85"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneEngineExitTest.kt",
+        "sha256": "d0a15bb3f53a27e69863286bdc5df0771c1f08d4aae128fbde210c3458565459"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhonePromptTest.kt",
+        "sha256": "931ea40665a47f90c618ccdfc0bc30678edb2dcf189bb7c9cca7d48a943831ba"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneTaskReturnTest.kt",
+        "sha256": "0ea61735e4bd785deb0153768b03016752dc8242638f760ac6a665bcda9c3a03"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneTasksFinishTest.kt",
+        "sha256": "2a03372a97e04505985eb7caf53bbf5e96637ee071ecde12a97c390dd961d9a0"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneTasksPauseTest.kt",
+        "sha256": "6f652220436d3589a63180ebf66153075396a0e5f16f22a422b94e484fbc8f17"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneToolSchemaTest.kt",
+        "sha256": "51b623252b6e5c7f8d52585a30671396f9124ffd20c415850d61c311ef316966"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/PhoneUnlocksCoreTest.kt",
+        "sha256": "e751519802becbff0ff2cb6511bd0e53dc4acd0271696327e0f61114670c6ae1"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/RestrictedSettingsTest.kt",
+        "sha256": "0a63ab79804ad3eda50f4e4265d5b397842398eeac8688d36bf48427b61df1cc"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SafetyGateEnglishTest.kt",
+        "sha256": "338143cc33d67cb29548b1c32c9600eef80ff186b8b3b6f61cc9dd9aa45348dc"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SafetyGateTest.kt",
+        "sha256": "1abe978ae44dd9070839909315e0f6c1e4a06ae863af8cef7580dde63de26610"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SensitiveWordsRegressionTest.kt",
+        "sha256": "894aee235921efbcbe9f6d1096b5b3b819a10fdca433dfcd769f9896ce73eb3d"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/SerialWorkerQueueTest.kt",
+        "sha256": "0dab14973093e602b6268b66a988b8fb4d3269655d56fb9a42b5543049871448"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/BallGeometryTest.kt",
+        "sha256": "5c01c54c7e0def06dfa5b96ba51156d87fb33e103d3731ac083e552240fdad66"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/CollectedItemsPageTest.kt",
+        "sha256": "0813910d237a71a325d3dbbd6032e0dec4419c487567e747c446920467f3f9b0"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/FoldClockTest.kt",
+        "sha256": "1703af883f231278222137b59d06a29f2a60b4d9da80723fb7ba0e8053167105"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/KeeperPlanTest.kt",
+        "sha256": "7cd17c3bbd45c489130329665383720df0fdd0e6ffa8409b65c60bcc042e849f"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayModelTest.kt",
+        "sha256": "6af626732ded913aea2454456f78bdf5ccf1b2858945a644194fa31995fc96f6"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/OverlayPrefsTest.kt",
+        "sha256": "c2c86212e7310cee0d5aaa61598fc42a820d0e6fd6dace8fe1f70ef73da25d28"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ReadBackMismatchTest.kt",
+        "sha256": "fadd89e50295f41cacf9499ba80afcd32604e45dd34bf25dc4d3042d199d012e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenDigestTest.kt",
+        "sha256": "c4938f68659d25e6de8f0d33fe38fa247b5110a5cc6c1eb2a69aa042ad47f84b"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenFormatTest.kt",
+        "sha256": "66a17af2e8f78628cb5f7f1309b475d64d6bc03d921d95f83d607a9b181ad7d7"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenObservationFormatTest.kt",
+        "sha256": "4154c748ad4ee79786f5b1fdad76cd7157aeddf60e683cd9b615e62a1d8bc7b1"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenObservationTest.kt",
+        "sha256": "898533e31d361039c7541ed3ab648952f1b7f24146e79f7ea15c130c01368a86"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/ScreenVerdictTest.kt",
+        "sha256": "ca8e1a2c2cd293528669ff899d22aeaf2e6b62b75208b6dbf761ecf3eabf8f5a"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/WindowContentTest.kt",
+        "sha256": "67de5b8a70c9b417bc69ae8b10aea49b07c2ac0ec815057f6fb5d0af48c05827"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbEndpointTest.kt",
+        "sha256": "2e340d057a3c4d203128d7297cc2e7dfd485e67d9e3b0256b89c0d29d4e3355e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/AdbFramedSessionTest.kt",
+        "sha256": "8adfa7db29927faa2a9d0ade2c5326d2555bfc8eb7c6821665e2acd3a8ffe063"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundDisplayTest.kt",
+        "sha256": "f12f569d51dd6044111ca7991e4b893f7e28a608e0fa6ae8f6ab13a58c0fe4dc"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundGateConnectionStateTest.kt",
+        "sha256": "d6755416fca1c43a457b72c9d8e63cb20bcf4403e9afe15d0f21eb3b700f80ac"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundGateRetryTest.kt",
+        "sha256": "eb37387d3a536d3f913d048e7609a533adb0939121cca9bba32e1c4f12a997be"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundGateStateTest.kt",
+        "sha256": "dffa3298e1c0d31fd534cb0d216602cf7a1a271960992cd9a5590468c0d35d70"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundSensitiveParityTest.kt",
+        "sha256": "b66a60ff9b78a1ffd0b3724f9e131e70361ade03b40604e1d1ea6b4c00a0075e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundTreeLabelTest.kt",
+        "sha256": "247ccf229bb515a9088b500d5320f40c306fd1fca94d30fef93dc5f0ef366845"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/BackgroundWindowSelectionTest.kt",
+        "sha256": "756421823b22449707c514a74778ba6fbcfeac48224861667befc0cb5b599f9e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedActionGateTest.kt",
+        "sha256": "314b53df945639517515ca63f7bcb61e58e30d7f71862c06df4abbb99a7f205d"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedInputReasonTest.kt",
+        "sha256": "b04db3e8622a57f3c191413e058ec5fce26717d41cad289c0f84400db2c99989"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedKeepStateTest.kt",
+        "sha256": "8a5742b5385cc7b92317337076133341c04f547cdd9d972d625b720306005f87"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/PrivilegedPathPolicyTest.kt",
+        "sha256": "acca5cb6155e82bab7f65a03f7ad9ca013bd4b0e085afc887796c4b56363a27d"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/RootBackendTest.kt",
+        "sha256": "588d2dd59cb76848907acc22571f53765410b92fabc8d262acbd5eddd3bc4134"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/SecureSettingsGrantTest.kt",
+        "sha256": "ff006f2e25f1aa2f310453245b1baf4d3da4c30682c8b833ce813e8ff475110d"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/phone/background/ShizukuStatusTest.kt",
+        "sha256": "513e90b33bb9a7788972df33930289577066732b7fdc92dda25509bf302594ab"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/AutoRestartPolicyTest.kt",
+        "sha256": "ecd16b0a5bce8ce4fd779ca557c80ce67afb9a50a27a7ca9d4c248ac99ba5b28"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/CrashClassifierTest.kt",
+        "sha256": "eac4f828f26d10f17fa1eb12a5f065cc110286e46a3890345cb75d62c05e40a8"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DirectAliasMarkerBoundaryTest.kt",
+        "sha256": "5c8b879a29965b30046c33ae8635231fc497971a364f7f14053c2b9a6e94907f"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DirectFailureTest.kt",
+        "sha256": "9e2426a940956b0738b0b13b0a66fa85b56b1bcadf18609dd346edaa1ba37f57"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DirectLaunchTest.kt",
+        "sha256": "92918f4a06055ac74247a17b61e4dcdf93663f765646cd7d7886cb7352bfbb76"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DirectUpgradeAliasTest.kt",
+        "sha256": "a69980181690ff52929e3f4e6a758cf6980d826ea9724675488c60ea4b3e72c4"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DnsConfigLogTest.kt",
+        "sha256": "cf3f2350c5bb722ff08f7527f985f8c9fecbac858c71eb48e5fca76463b700f2"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/GuestAgentsModeTest.kt",
+        "sha256": "7bbd02bc61698362893f3e6f39e8a00a4d85660cb5f58983ecfa4185dacf8fc3"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/GuestDnsTest.kt",
+        "sha256": "6ef9e44c5b82c0fc2a3a1de1fb5ca44cb0df3133d30ee799346bd68c51437547"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/GuestDnsWriteTest.kt",
+        "sha256": "43d9a21c7828db57dfeaed8d1821189c7b584e8bb3f28b3a4efd4c12e1395c15"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/InstallAlertTest.kt",
+        "sha256": "34c1a3b06c6e6ffd7eadee07a7b0beab370c0a3138ca6b2823e67fe5bcfef846"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/Issue24LaunchFailureTest.kt",
+        "sha256": "9a56f0ad05b6777dceef98df4a7a9e7bfe8c4d9ab6e1b3bacbfbbffcee1229c7"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/Issue75HeapOomTest.kt",
+        "sha256": "20d507dc2d5294af5edd5b4d5abb8d0c0b4ba5f8d20baa1b3b4b7ec0fe0749be"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/L2sMigrationTest.kt",
+        "sha256": "9fc79711c165a600a6e5979bc8679851795e4fcfeb11e63cec264df431b41e95"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LastKnownGoodBootTest.kt",
+        "sha256": "a35d099b25dd65734ea9cac8d3b71187a2f1ee8b88b4bf84b5884160dd1bdf8a"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LaunchDiagnosticsTest.kt",
+        "sha256": "737a597c4ee0d72e631d4914a21846c0351d69bbbb30de8075b181e61a40a08e"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LaunchStartTest.kt",
+        "sha256": "c5c357eb4af710e401c612936d9a8e8397e293ba8cf62631f01780dd9f0b58fa"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/LkgPlanTest.kt",
+        "sha256": "c32c88b54253dea366a42995741d49489f185e58c35789188ecdf4b0b82dffb1"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ManagedSkillInstallerTest.kt",
+        "sha256": "a3f5c2b545910a35f06412deb70f58cf2f8c4657cd21c64fcd1c59ddd77faffe"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ManagedSkillReadyGateTest.kt",
+        "sha256": "ab41bf737d495ec0606cf4c536570efeb495f24d7480319743a32e82c18a43f6"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/NetworkAccessTest.kt",
+        "sha256": "71a6e8a807f90d4228a31f7751fd570c275a68ed387d0264c6652c2884d6179f"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ParallelXZInputStreamTest.kt",
+        "sha256": "b9384dd3eb305eebcb64eef80778d2d7d4a3d8d4e5994c2ff040ac875670ffdc"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ProcessLaunchGuardTest.kt",
+        "sha256": "c589ae0969c99727bcb2b0ef4f3bb22b37d5b6ae64001977e7f2ff10408563d1"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ProotLaunchFailureTest.kt",
+        "sha256": "7b6609aec10408b3818f8bd3f212d902f0272df573e36e224615152ae5ce24b4"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/ProotTempFilesTest.kt",
+        "sha256": "394b8f25fa8f315feb88275e0bfd0d0fd0c2e971f4ae7e41d85f5f3c6d44ea54"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeDurabilityTest.kt",
+        "sha256": "27fb263265f60f74f821a8ef7c94ca7153ea24770187c4d6f0cbd5895740b3eb"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeHomeSwapTest.kt",
+        "sha256": "339eae9918f434f7e08991e8f9cf6daa0f005da9eae23b65eac5c1d1711eacd0"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeLogsTest.kt",
+        "sha256": "8994b49cf157685ff8764cf8923cfe90d6beb37242b8d9414ec4cd6d0d99decb"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeProcessOwnershipTest.kt",
+        "sha256": "738f041a3bf450983a33dc4456170d4ddbfc689afb82cd4dd8aa77f199f545eb"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeResetKeepTest.kt",
+        "sha256": "ae187c284f3f86cdf6f8cbbd6d564640536f60d04a9d8b416ecebf26dc2c013c"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SafePolicyTest.kt",
+        "sha256": "a59c9bf019869a82b533a07056b33fc32d317c4f380fb1b7b58ebfa0b9d129e3"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SpeechGuestTest.kt",
+        "sha256": "b0cc964cd3e6feccd928c4fde9d58211f9e4f90888488e2c90cd11b9ace0fbf0"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/StartupTimelineTest.kt",
+        "sha256": "e812f5ff23fe79c56cb82d087e86323553cf3f0eae0c01cdd6d2dd445e4f215d"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/VendorSettingsTest.kt",
+        "sha256": "b043d78ab59b0c21adca2e6a7ba8bf39b8b69b3a7889605c34a14dd92177627f"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/share/ShareNamesTest.kt",
+        "sha256": "538ace364ef3f2136f494e97ffb95e57c1c0122d6e4dcd43c0f550f9aeebc471"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/shortcuts/ShortcutLabelsTest.kt",
+        "sha256": "3b9de1908d8f813f8ee15bb4b02ac71cc80c20fddf347a5125d260d39914f115"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/usage/UsageDeviceTest.kt",
+        "sha256": "089bc15e4041920fafab02bad23835b8d07b0ecb4ba7876ee07fa3782759cb6b"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/voice/VoicePolicyTest.kt",
+        "sha256": "37f597685b519fe8e2396442bca0738a6c66f5c156d673a571958244bd423916"
+      },
+      {
+        "path": "app/android/app/src/test/kotlin/io/github/ccch1mneyyy/dsh_app/web/WebFilePolicyTest.kt",
+        "sha256": "a842f91bd19c52b233101ba02d639808cd9d2aec72a81f0a2dbb7d9cbf4fb198"
+      },
+      {
+        "path": "app/assets/brand/glyph-dark.svg",
+        "sha256": "9fb5b45c2de773054b97c987f1166eaaaa369087f93ba27e18444e83b6ee3f2e"
+      },
+      {
+        "path": "app/assets/brand/glyph-light.svg",
+        "sha256": "9fb5b45c2de773054b97c987f1166eaaaa369087f93ba27e18444e83b6ee3f2e"
+      },
+      {
+        "path": "app/assets/brand/glyph-mono.svg",
+        "sha256": "43eb34df3acbd7c99acb733cdb1fdd004fa62ed21b3ca66752a6c4d324412d83"
+      },
+      {
+        "path": "app/assets/brand/tile.svg",
+        "sha256": "e0539c4667483b9400364dfeef6466745fb71e71c4f96ecc3410509fdb66a6cc"
+      },
+      {
+        "path": "app/assets/whale/whale_1.png",
+        "sha256": "edaaa8739c29e7e3eacc5759b028b61feba2f224ff5e0db72abc6ffdf2a1784a"
+      },
+      {
+        "path": "app/assets/whale/whale_2.png",
+        "sha256": "9b1f3211650758aac68861c7852c3a12b7dc36f3b192c6d0eeaf9d4e314331e9"
+      },
+      {
+        "path": "app/assets/whale/whale_3.png",
+        "sha256": "9b1f3211650758aac68861c7852c3a12b7dc36f3b192c6d0eeaf9d4e314331e9"
+      },
+      {
+        "path": "app/assets/whale/whale_4.png",
+        "sha256": "91c304977104060f648c8cff0585baba1967ca97c16d2e9a5bac2f413279e20b"
+      },
+      {
+        "path": "app/lib/dev/runtime_probe_main.dart",
+        "sha256": "7746cb076a8bff6b8210d87aa2d671e2c27a2fe3bcd22d5ddee753bb54f61aa6"
+      },
+      {
+        "path": "app/lib/l10n/app_en.arb",
+        "sha256": "0b233bc1db2049862944b5640529f689b9f462c865a06d30ad9baa2a3b32470e"
+      },
+      {
+        "path": "app/lib/l10n/app_zh.arb",
+        "sha256": "75834977c1742852cf418d53fb2cae88edf5d2febc784f8f69d89be1b3547bdf"
+      },
+      {
+        "path": "app/lib/l10n/gen/app_localizations.dart",
+        "sha256": "c222110225793e7e52a4de1a08e13c6685871dee3103515edce8afcfebef46b3"
+      },
+      {
+        "path": "app/lib/l10n/gen/app_localizations_en.dart",
+        "sha256": "b98654d83e72507ea61f95d41d61e88ee8bf244ee2d55d38a8c38186157adb1c"
+      },
+      {
+        "path": "app/lib/l10n/gen/app_localizations_zh.dart",
+        "sha256": "75e2638fad68f0504a470e357438926d4ea314b5402159154435d13537c7e1a6"
+      },
+      {
+        "path": "app/lib/l10n/parts/deepoperation_en.arb",
+        "sha256": "0b3070840c7c897bb7de3dd525209fd772e0f62936e5df84a8c12b26a370404d"
+      },
+      {
+        "path": "app/lib/l10n/parts/deepoperation_zh.arb",
+        "sha256": "31500682838b53e9900d6166876ca9be561fa84fa69f3f113073cd896a4c26de"
+      },
+      {
+        "path": "app/lib/l10n/parts/remote_en.arb",
+        "sha256": "278313d13776966d50ea6bf09afedf74d8d6440643f52652379780d8ad595cd9"
+      },
+      {
+        "path": "app/lib/l10n/parts/remote_zh.arb",
+        "sha256": "3ab4ade293746243440468e181ea63042f5bc4ff580ceca69a13d367a0993fb6"
+      },
+      {
+        "path": "app/lib/pets/pet_prefs.dart",
+        "sha256": "fe721679f061f15a22b5c6953ac9f39a375a84c704904685cb039db78d3e1315"
+      },
+      {
+        "path": "app/lib/remote/relay/dsh_remote_backend.dart",
+        "sha256": "509a5a6add9c9184d7921abd253ae153e5f84567b54a554b553249584a5ea7be"
+      },
+      {
+        "path": "app/lib/remote/relay/relay_backend.dart",
+        "sha256": "abc782a56fb2ee6d778c9ef9d89926cf7a65c534df186c0bfe21beee515c4c53"
+      },
+      {
+        "path": "app/lib/state/app_info.dart",
+        "sha256": "5045d67c91e42dd13c897fc785e12c69c655ac58053bc6495ca8ff9fbec64dcc"
+      },
+      {
+        "path": "app/lib/state/chat_state.dart",
+        "sha256": "1e5f2f43154a8d293475362fe8fe2aa671f8346bdd46cc40afa5b35b1f930390"
+      },
+      {
+        "path": "app/lib/state/hosts_state.dart",
+        "sha256": "1ffc3ee41c3f8c7e54481fe5bf64efd60e430a90007dbd8dec06502939032b40"
+      },
+      {
+        "path": "app/lib/state/quick_panel_state.dart",
+        "sha256": "8f4a32d63ada4619575320d480f1f58952cb802a40d7fd0c142cbbb2f0a88c6c"
+      },
+      {
+        "path": "app/lib/state/ui_mode_state.dart",
+        "sha256": "fbfdf06c4c578660aba2ae6287031d2562bc7e138bc31870351d9b720a75926f"
+      },
+      {
+        "path": "app/lib/ui/chat/media/attachment_video.dart",
+        "sha256": "e8cfd39623e227bd3592e3d694e262bd9c58b84ab876808aaa704a7def75a3d2"
+      },
+      {
+        "path": "app/lib/ui/chat/widgets/tool_row.dart",
+        "sha256": "97179aee85f1c34fc81573da39c92db635de0fc259d2d2a8e852616440599b03"
+      },
+      {
+        "path": "app/lib/ui/engine/engine_screen.dart",
+        "sha256": "94d4f97b66825d7770d4ce4659d61ab89988637ed8f3ed768313c79bb425fe1c"
+      },
+      {
+        "path": "app/lib/ui/onboarding/local_install.dart",
+        "sha256": "dd80d996b61046094a63d06cd2601deeb46ed923eaedef313494c58704e8cc42"
+      },
+      {
+        "path": "app/lib/ui/remote/deepoperation_pair_page.dart",
+        "sha256": "e9e65ca0d91c74b2fe03c59d7750b7018c81537d9d7e22f86d6081e712b98b44"
+      },
+      {
+        "path": "app/lib/ui/remote/host_key_dialog.dart",
+        "sha256": "7bc8625f8e9d417bb1ca44939c144fe62e79033fe30a75a7a7392133a144a6ec"
+      },
+      {
+        "path": "app/lib/ui/remote/host_switcher.dart",
+        "sha256": "9fb23354e889fb13cd3dd510a654ee79d0c731169f4b45deaeb8acde8191f50b"
+      },
+      {
+        "path": "app/lib/ui/remote/relay_login_sheet.dart",
+        "sha256": "d9b05faff52cb9ce4ef6c2410306a55fe9d72d09367525e9be7e25c0daac1bfc"
+      },
+      {
+        "path": "app/lib/ui/remote/remote_screen.dart",
+        "sha256": "6d7a9fbe4c004bd68287857a25aaad4bca46b2cde72c90f8a1acdaf42b4a12e5"
+      },
+      {
+        "path": "app/lib/ui/settings/appearance/app_icon_picker.dart",
+        "sha256": "3b5b9583344c51cd05fa1696b088c6308fb16aba405ce883bf225d6218af743a"
+      },
+      {
+        "path": "app/lib/ui/settings/index/spots.dart",
+        "sha256": "22ae1d4d6fb39bf65b6559c7af9afea3d243f3ba506defde1b1b314fcc1b3458"
+      },
+      {
+        "path": "app/lib/ui/settings/interface_page.dart",
+        "sha256": "2a07d645718b4d9c44c5a124122c5d9de71490f7f926eadfc6bc5af3a3408f49"
+      },
+      {
+        "path": "app/lib/ui/settings/quick_panel_items_sheet.dart",
+        "sha256": "a2428daf6f61373d9b824954dab4fae87c200b05d7fbb2fb4940ccd77c141fbb"
+      },
+      {
+        "path": "app/lib/ui/settings/settings_screen.dart",
+        "sha256": "09ae0429a934313a0f0bd85265c81b1fbe6e2c8337bf6399d0d9ae67c5be2159"
+      },
+      {
+        "path": "app/lib/ui/shell/adaptive/adaptive_rail.dart",
+        "sha256": "7eec65932f163df351885aec9625d69617d01f2a7f89c03a4d89b85acf20a639"
+      },
+      {
+        "path": "app/lib/ui/shell/brand_glyph.g.dart",
+        "sha256": "bef84128458a263879d09610564548850925f899270e96ed6a69252032ac38c4"
+      },
+      {
+        "path": "app/lib/ui/shell/brand_mark.dart",
+        "sha256": "119c9e120b09aaa43a91eb677f85400e9994a4aeb1f81189ffd5f3f9889f6a94"
+      },
+      {
+        "path": "app/lib/ui/shell/root_gate.dart",
+        "sha256": "2cb87fc1c51f40f6bc201aa6bba8112c1a4af6aa3af5ec50a2c339bae203b7e3"
+      },
+      {
+        "path": "app/lib/ui/shell/sessions_drawer.dart",
+        "sha256": "111a8235bae1bf06e3f0b00ab318b8c0a16f03409405ae0594d75fbba207506d"
+      },
+      {
+        "path": "app/lib/ui/web/local_web_screen.dart",
+        "sha256": "2abf6cbe3a4e268b766d4920edfa27ceee9aa976c74e6f318e65a80fb19e9b7a"
+      },
+      {
+        "path": "app/lib/update/update_config.dart",
+        "sha256": "62c3786b61ad100bffc361ce742c4dcfaf0d7571f6f215e6d9167019f91188ae"
+      },
+      {
+        "path": "app/pubspec.lock",
+        "sha256": "95a35bee754f4340b5f1b183e165270c286a08ebc110a6828e2b663716a6eeb1"
+      },
+      {
+        "path": "app/pubspec.yaml",
+        "sha256": "a71755508aea9c723b3408fbb6fc7cdf284c8772393db0bf364f6f80d4e11323"
+      },
+      {
+        "path": "app/test/phone/a11y_restore_test.dart",
+        "sha256": "fe3bd85673537bf54630a5808e9eeb2b008afd7ed00c934f84757f8a765e2531"
+      },
+      {
+        "path": "app/test/phone/dnd_mode_golden_test.dart",
+        "sha256": "8a54bf2f535eeaad885a7e839e3ee31c01e1fa3190fcd396c3b76444843c1cc1"
+      },
+      {
+        "path": "app/test/phone/phone_golden_test.dart",
+        "sha256": "59f8401b0f9ff028a051765fc9bc5368511e7bb5c34382f536dd3d4806d009d9"
+      },
+      {
+        "path": "app/test/remote/relay_cancellation_test.dart",
+        "sha256": "11c47a3f512475d235a9bb300f78f617f598e5af6e3bf3c4659cb8a4e04accb8"
+      },
+      {
+        "path": "app/test/settings/settings_overview_remote_test.dart",
+        "sha256": "d2a05c0fcc1c0f738917dbe6bc7b8a0cf76b33cc63ffc4adf7987dcebddc269e"
+      },
+      {
+        "path": "app/test/state/ui_mode_state_test.dart",
+        "sha256": "f651102cd139a8fbd503bf11cb5ab369caf6bd85cb08502b2472e0efefd1e461"
+      },
+      {
+        "path": "app/test/update/support.dart",
+        "sha256": "a44769f56f56d67fca1aeb447f7dfb7e0fcb936b5866132e4de85682f61f1d2f"
+      },
+      {
+        "path": "app/test/update/update_ownership_test.dart",
+        "sha256": "d6a86ff5fc7334c53177ab1d58644d2219e2e595c87c585791aa0d7b336b483e"
+      },
+      {
+        "path": "app/tool/make_brand_mark.py",
+        "sha256": "261c5125f8e52ef716e0efeb109c81195f8b04cb83081f1911ca93bf785d724a"
+      },
+      {
+        "path": "packages/dsh_client/lib/src/models.dart",
+        "sha256": "5bc684ed3dc9e775a9facba845d82d6add1cfcde50474272e6a7505233579bc9"
+      },
+      {
+        "path": "packages/dsh_client/lib/src/transcript.dart",
+        "sha256": "e7f7ac168092b0a5c414701ff75f18c2ea22f1b8467ee75022c19d1b9bce2f50"
+      },
+      {
+        "path": "packages/dsh_remote/lib/src/account/remote_account.dart",
+        "sha256": "8d1f3710cc9d6903ae4edb2621a7349fee16ab7984a82a531ce75bd52e8d1427"
+      },
+      {
+        "path": "packages/dsh_remote/lib/src/carrier/tunnel_carrier.dart",
+        "sha256": "875ba7bbf3409806eda0fd1b8213d25dd7b1e45b63c3e751d1e16df9fda6dd70"
+      },
+      {
+        "path": "packages/dsh_remote/lib/src/server/server_api.dart",
+        "sha256": "6efd87986b68f1b90a47c691dc3c46270b4683d5ad63e6d12dedfe699c348488"
+      },
+      {
+        "path": "packages/dsh_remote/lib/src/transport/relay_transport.dart",
+        "sha256": "d8d2832ffa7aa033209c903daf455204747fe041558108082586c750950de216"
+      },
+      {
+        "path": "packages/dsh_remote/test/account_restore_test.dart",
+        "sha256": "a187c29f351e396b20e018372ff043359576ec1c4da0013c91d5e443bb49598c"
+      },
+      {
+        "path": "packages/dsh_remote/test/deepoperation_pair_test.dart",
+        "sha256": "0780dbd7f3203cd185674b488b40b62dbb1a6201466dbf03c492f3dc6cae0b61"
+      },
+      {
+        "path": "packages/dsh_remote/test/remote_client_test.dart",
+        "sha256": "52212a0e9ccecbd541391fdb8d49a9c95d5743a6cea60ba60aaee4ee23b62289"
+      },
+      {
+        "path": "packages/dsh_remote/test/settings_response_replay_test.dart",
+        "sha256": "2ec2ea427ea9df2025f0802c64c751432e75dd2429101a1f8e002b534b7ffe7d"
+      }
+    ],
+    "deleted": [
+      "app/assets/pets/deepy-whale/building.png",
+      "app/assets/pets/deepy-whale/carrying.png",
+      "app/assets/pets/deepy-whale/compacting.png",
+      "app/assets/pets/deepy-whale/conducting.png",
+      "app/assets/pets/deepy-whale/error.png",
+      "app/assets/pets/deepy-whale/happy.png",
+      "app/assets/pets/deepy-whale/idle-look.png",
+      "app/assets/pets/deepy-whale/idle-spout.png",
+      "app/assets/pets/deepy-whale/idle.png",
+      "app/assets/pets/deepy-whale/music.png",
+      "app/assets/pets/deepy-whale/notification.png",
+      "app/assets/pets/deepy-whale/pack.json",
+      "app/assets/pets/deepy-whale/react-double.png",
+      "app/assets/pets/deepy-whale/react-drag.png",
+      "app/assets/pets/deepy-whale/react-left.png",
+      "app/assets/pets/deepy-whale/react-right.png",
+      "app/assets/pets/deepy-whale/roam-hop.png",
+      "app/assets/pets/deepy-whale/sleeping.png",
+      "app/assets/pets/deepy-whale/thinking.png",
+      "app/assets/pets/deepy-whale/typing.png",
+      "app/assets/pets/deepy-whale/waking.png",
+      "app/assets/pets/whale-girl/building.png",
+      "app/assets/pets/whale-girl/carrying.png",
+      "app/assets/pets/whale-girl/compacting.png",
+      "app/assets/pets/whale-girl/conducting.png",
+      "app/assets/pets/whale-girl/drag.png",
+      "app/assets/pets/whale-girl/error.png",
+      "app/assets/pets/whale-girl/happy.png",
+      "app/assets/pets/whale-girl/idle-look.png",
+      "app/assets/pets/whale-girl/idle-spout.png",
+      "app/assets/pets/whale-girl/idle.png",
+      "app/assets/pets/whale-girl/music.png",
+      "app/assets/pets/whale-girl/notification.png",
+      "app/assets/pets/whale-girl/pack.json",
+      "app/assets/pets/whale-girl/poke-left.png",
+      "app/assets/pets/whale-girl/poke-right.png",
+      "app/assets/pets/whale-girl/sleeping.png",
+      "app/assets/pets/whale-girl/smile-hearts.png",
+      "app/assets/pets/whale-girl/swim.png",
+      "app/assets/pets/whale-girl/thinking.png",
+      "app/assets/pets/whale-girl/thumbs-up.png",
+      "app/assets/pets/whale-girl/tickle.png",
+      "app/assets/pets/whale-girl/typing.png",
+      "app/assets/pets/whale-girl/waking.png",
+      "app/assets/star/star_whale.webp",
+      "app/tool/pet_src/deepy-whale/README.md",
+      "app/tool/pet_src/deepy-whale/assets/building.apng",
+      "app/tool/pet_src/deepy-whale/assets/carrying.apng",
+      "app/tool/pet_src/deepy-whale/assets/compacting.apng",
+      "app/tool/pet_src/deepy-whale/assets/conducting.apng",
+      "app/tool/pet_src/deepy-whale/assets/error.apng",
+      "app/tool/pet_src/deepy-whale/assets/happy.apng",
+      "app/tool/pet_src/deepy-whale/assets/idle-follow.svg",
+      "app/tool/pet_src/deepy-whale/assets/idle-look.apng",
+      "app/tool/pet_src/deepy-whale/assets/idle-spout.apng",
+      "app/tool/pet_src/deepy-whale/assets/idle.apng",
+      "app/tool/pet_src/deepy-whale/assets/music.apng",
+      "app/tool/pet_src/deepy-whale/assets/notification.apng",
+      "app/tool/pet_src/deepy-whale/assets/react-double.apng",
+      "app/tool/pet_src/deepy-whale/assets/react-drag.apng",
+      "app/tool/pet_src/deepy-whale/assets/react-left.apng",
+      "app/tool/pet_src/deepy-whale/assets/react-right.apng",
+      "app/tool/pet_src/deepy-whale/assets/roam-hop.apng",
+      "app/tool/pet_src/deepy-whale/assets/sleeping.apng",
+      "app/tool/pet_src/deepy-whale/assets/thinking.apng",
+      "app/tool/pet_src/deepy-whale/assets/typing.apng",
+      "app/tool/pet_src/deepy-whale/assets/waking.apng",
+      "app/tool/pet_src/deepy-whale/theme.json",
+      "app/tool/pet_src/whale-girl/gifs/01-idle.gif",
+      "app/tool/pet_src/whale-girl/gifs/02-idle-look.gif",
+      "app/tool/pet_src/whale-girl/gifs/03-idle-spout.gif",
+      "app/tool/pet_src/whale-girl/gifs/04-thinking.gif",
+      "app/tool/pet_src/whale-girl/gifs/05-typing.gif",
+      "app/tool/pet_src/whale-girl/gifs/06-music.gif",
+      "app/tool/pet_src/whale-girl/gifs/07-conducting.gif",
+      "app/tool/pet_src/whale-girl/gifs/08-building.gif",
+      "app/tool/pet_src/whale-girl/gifs/09-error.gif",
+      "app/tool/pet_src/whale-girl/gifs/10-happy.gif",
+      "app/tool/pet_src/whale-girl/gifs/11-notification.gif",
+      "app/tool/pet_src/whale-girl/gifs/12-compacting.gif",
+      "app/tool/pet_src/whale-girl/gifs/13-carrying.gif",
+      "app/tool/pet_src/whale-girl/gifs/14-sleeping.gif",
+      "app/tool/pet_src/whale-girl/gifs/15-waking.gif",
+      "app/tool/pet_src/whale-girl/gifs/16-poke-left.gif",
+      "app/tool/pet_src/whale-girl/gifs/17-poke-right.gif",
+      "app/tool/pet_src/whale-girl/gifs/18-tickle.gif",
+      "app/tool/pet_src/whale-girl/gifs/19-drag.gif",
+      "app/tool/pet_src/whale-girl/gifs/20-swim.gif",
+      "app/tool/pet_src/whale-girl/gifs/21-smile-hearts.gif",
+      "app/tool/pet_src/whale-girl/gifs/22-thumbs-up.gif",
+      "app/tool/pet_src/whale-girl/index.html",
+      "app/tool/pet_src/whale-girl/rig/base-heart.png",
+      "app/tool/pet_src/whale-girl/rig/base-lady.png",
+      "app/tool/pet_src/whale-girl/rig/layer-heart.png",
+      "app/tool/pet_src/whale-girl/rig/layer-lady.png",
+      "app/tool/pet_src/whale-girl/sheets/building.png",
+      "app/tool/pet_src/whale-girl/sheets/carrying.png",
+      "app/tool/pet_src/whale-girl/sheets/compacting.png",
+      "app/tool/pet_src/whale-girl/sheets/conducting.png",
+      "app/tool/pet_src/whale-girl/sheets/drag.png",
+      "app/tool/pet_src/whale-girl/sheets/error.png",
+      "app/tool/pet_src/whale-girl/sheets/happy.png",
+      "app/tool/pet_src/whale-girl/sheets/idle-look.png",
+      "app/tool/pet_src/whale-girl/sheets/idle-spout.png",
+      "app/tool/pet_src/whale-girl/sheets/idle.png",
+      "app/tool/pet_src/whale-girl/sheets/music.png",
+      "app/tool/pet_src/whale-girl/sheets/notification.png",
+      "app/tool/pet_src/whale-girl/sheets/poke-left.png",
+      "app/tool/pet_src/whale-girl/sheets/poke-right.png",
+      "app/tool/pet_src/whale-girl/sheets/sleeping.png",
+      "app/tool/pet_src/whale-girl/sheets/smile-hearts.png",
+      "app/tool/pet_src/whale-girl/sheets/swim.png",
+      "app/tool/pet_src/whale-girl/sheets/thinking.png",
+      "app/tool/pet_src/whale-girl/sheets/thumbs-up.png",
+      "app/tool/pet_src/whale-girl/sheets/tickle.png",
+      "app/tool/pet_src/whale-girl/sheets/typing.png",
+      "app/tool/pet_src/whale-girl/sheets/waking.png",
+      "app/tool/whale_src/1.webp",
+      "app/tool/whale_src/2.gif",
+      "app/tool/whale_src/3.gif",
+      "app/tool/whale_src/4.gif"
+    ]
+  },
+  "ds-harness-remote": {
+    "files": [
+      {
+        "path": "packages/plugin/src/harness-remote-bridge.ts",
+        "sha256": "2c91701c49a02be6ce7dc00377f6081cb1bd2b6aa9130fa6ca568d88b3b0f1c0"
+      },
+      {
+        "path": "packages/plugin/src/identity-store.ts",
+        "sha256": "8c629f7f88222692c5b3203e64d10cd7da9f57ba65c5cb0297395857a954f70a"
+      },
+      {
+        "path": "packages/plugin/src/server-api.ts",
+        "sha256": "c0a8ec886ec9fc709dc28d4edd618e431c68102ca021eb2fad5a1c8efb0758a9"
+      },
+      {
+        "path": "packages/plugin/src/service.ts",
+        "sha256": "9f4fd3a233bb5d790a0d027d86dd2f6b77294fa077ee99cfdc404b5d0b498e2f"
+      }
+    ],
+    "deleted": []
+  }
+}

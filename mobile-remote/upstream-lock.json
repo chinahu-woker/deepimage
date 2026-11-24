@@ -1,0 +1,31 @@
+{
+  "harness": "0.2.1-rc.5",
+  "dshGo": {
+    "repository": "https://github.com/ccch1mneyyy/dsh-go.git",
+    "commit": "2a8ebf64a5de52bd1c6c4d9920b7b693a097e598",
+    "license": "AGPL-3.0"
+  },
+  "remote": {
+    "repository": "https://github.com/liguobao/ds-harness-remote.git",
+    "commit": "4d0160a63a432893dea9c453bfd2f201de371ee2",
+    "license": "MIT",
+    "note": "0.6.3 source; includes upstream 0.2.1-rc.5 compatibility fixes. Runtime validation is recorded separately."
+  },
+  "release": {
+    "app": "0.1.0",
+    "desktopConnector": "integrated in dsh-media-generation; not a separate plugin",
+    "relay": "0.1.0",
+    "pcPlugin": "0.2.5 local mobile development",
+    "flutter": "3.47.7",
+    "dart": "3.13.5",
+    "androidApplicationId": "app.deepoperation.mobile",
+    "androidMinSdk": 26,
+    "androidCompileSdk": 36,
+    "androidNdk": "28.2.13676358",
+    "cmake": "3.22.1",
+    "java": "21",
+    "postgresImage": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+    "noiseProtocol": "upstream Noise IK / remote protocol v1",
+    "p2p": false
+  }
+}

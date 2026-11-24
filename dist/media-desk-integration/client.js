@@ -1,0 +1,2240 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-media-generation',
+  factory(require) {
+    const React = require('react')
+    const { createPortal } = require('react-dom')
+    const { Menu, MenuItemButton, Tooltip } = require('@deepseek-ai/dsh-client-ui-primitives')
+    const h = React.createElement
+    const fields = [
+      ['id', '服务商 ID', true], ['endpoint', '创建任务 API 地址', true],
+      ['model', '模型 ID', true], ['apiKeyEnv', '凭据引用名称', true],
+      ['authHeader', '认证请求头'], ['authPrefix', '认证前缀'],
+    ]
+    const imageFields = [['imageUrlPath', '图片 URL 字段路径'], ['imageBase64Path', '图片 Base64 字段路径'], ['imageMimeType', '图片 MIME 类型']]
+    const videoFields = [['statusEndpointTemplate', '查询任务地址（包含 {taskId}）', true], ['taskIdPath', '任务 ID 字段路径'], ['statusPath', '任务状态字段路径'], ['videoUrlPath', '视频 URL 字段路径'], ['errorPath', '错误信息字段路径']]
+    const defaults = (kind) => kind === 'audio'
+      ? { id: '', endpoint: '', model: '', apiKeyEnv: '', authHeader: 'Authorization', authPrefix: 'Bearer ', voice: 'alloy', format: 'mp3' }
+      : kind === 'image'
+      ? { id: '', endpoint: '', model: '', apiKeyEnv: '', authHeader: 'Authorization', authPrefix: 'Bearer ', imageUrlPath: 'data.0.url', imageBase64Path: 'data.0.b64_json', imageMimeType: 'image/png' }
+      : { id: '', endpoint: '', model: '', apiKeyEnv: '', authHeader: 'Authorization', authPrefix: 'Bearer ', statusEndpointTemplate: '', taskIdPath: 'id', statusPath: 'status', videoUrlPath: 'content.video_url', errorPath: 'error.message' }
+
+    const newApiBase = 'https://token.aikna.cn'
+    let mobileRemote
+    const mobileRemoteListeners = new Set()
+    const subscribeMobileRemote = listener => { mobileRemoteListeners.add(listener); return () => mobileRemoteListeners.delete(listener) }
+    const mobileCodec = { mode: 'strict', typeSymbol: 'deepoperation#mobile-request', create: () => ({ parse: value => value }) }
+    const mobileDescriptor = { id: 'deepoperation/mobile', service: 'deepOperationMobile', namespace: 'deepOperationMobile', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: mobileCodec }], result: { mode: 'strict', typeSymbol: 'deepoperation#mobile-response', create: () => ({ parse: value => value }) } }
+    let newApiRemote
+    const newApiRemoteListeners = new Set()
+    function subscribeNewApiRemote(listener) {
+      newApiRemoteListeners.add(listener)
+      return () => newApiRemoteListeners.delete(listener)
+    }
+    let newApiSession
+    let newApiNotice = ''
+    const newApiCodec = { mode: 'strict', typeSymbol: 'deepimage#newapi-request', create: () => ({ parse: value => value }) }
+    const newApiDescriptor = { id: 'deepimage/newapi-request', service: 'deepImageNewApi', namespace: 'deepImageNewApi', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: newApiCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#newapi-response', create: () => ({ parse: value => value }) } }
+    async function newApiRequest(path, { token, body } = {}) {
+      if (!newApiRemote?.deepImageNewApi) throw new Error('模型服务尚未就绪，请稍后重试。')
+      const response = await newApiRemote.deepImageNewApi.request({ path, token: token || '', body: body ?? null })
+      if (!response.ok) throw new Error((response.error?.message || '模型服务请求失败。').replace(/\bnew[ _-]?api\b/gi, '模型服务'))
+      const data = response.value
+      if (data?.success === false) throw new Error(String(data.message || '模型服务请求失败。').replace(/\bnew[ _-]?api\b/gi, '模型服务'))
+      return data
+    }
+
+    const withNewApiLock = action => navigator.locks ? navigator.locks.request('deepimage-newapi-account', action) : action()
+
+    const chatRoutes = [
+      { id: 'gemini', endpoint: 'gemini', api: 'google-generative-ai', displayName: 'AIKNA · Google Gemini', path: '/v1beta' },
+      { id: 'anthropic', endpoint: 'anthropic', api: 'anthropic-messages', displayName: 'AIKNA · Anthropic Messages', path: '' },
+      { id: 'responses', endpoint: 'openai-response', api: 'openai-responses', displayName: 'AIKNA · Responses', path: '/v1' },
+      { id: 'chat', endpoint: 'openai', api: 'openai-completions', displayName: 'AIKNA', path: '/v1' },
+    ]
+    const chatRouteId = (userId, kind) => `deepimage-newapi-${userId}-${kind}`
+    const currentChatSyncVersion = 2
+    let hostDefaultForm
+    let hostSupportsGoogle = () => false
+    let videoInputTypes
+    const currentCatalogVersion = 6
+    const nonChatTypes = new Set([
+      'embedding', 'embeddings', 'text-embedding', 'openai-embeddings', 'feature-extraction', 'sentence-similarity',
+      'rerank', 'reranker', 'reranking', 'jina-rerank',
+      'image-generation', 'image-edit', 'image-editing', 'text-to-image', 'image-to-image',
+      'openai-video', 'video-generation', 'text-to-video', 'image-to-video',
+      'audio-speech', 'audio-transcription', 'text-to-speech', 'speech-to-text', 'transcription', 'automatic-speech-recognition', 'realtime', 'ocr',
+      'moderation', 'text-classification', 'token-classification', 'image-classification', 'audio-classification',
+    ])
+    const nonChatIdPart = /(?:^|[/:._-])(?:embeddings?|embed|rerank(?:er|ing)?|bge|e5|ocr|transcrib(?:e|er)|whisper|asr|tts|realtime|seedance|seedream|dall-e|flux|midjourney|t2i|i2i|t2v|i2v|s2v|kf2v)(?=$|[/:._-])/i
+    const nonChatModelFamily = /^(?:(?:gpt|qwen|wanx?\d+(?:\.\d+)*)-image|gemini-[\d.]+-(?:flash|pro)-image|imagen|stable-diffusion|minimax-h3|paddleocr)(?=$|[._-])/i
+    function nativeChatRoute(item) {
+      const offered = chatRoutes.filter(route => item.supported_endpoint_types.includes(route.endpoint) && (route.id !== 'gemini' || hostSupportsGoogle()))
+      if (offered.length <= 1) return offered[0]
+      const family = item.model_name.split('/').at(-1)
+      if (/^(?:gpt[-.]|o[1-9](?:-|$)|chatgpt)/i.test(family) || /^openai(?:\.|$)/i.test(item.icon || '')) return offered.find(route => route.id === 'responses') || offered.find(route => route.id === 'chat') || offered[0]
+      if (/^gemini[-.]/i.test(family) || /^(?:google|gemini)(?:\.|$)/i.test(item.icon || '')) return offered.find(route => route.id === 'gemini') || offered.find(route => route.id === 'chat') || offered[0]
+      if (/^claude[-.]/i.test(family) || /^(?:anthropic|claude)(?:\.|$)/i.test(item.icon || '')) return offered.find(route => route.id === 'anthropic') || offered.find(route => route.id === 'chat') || offered[0]
+      return offered.find(route => route.id === 'chat') || offered[0]
+    }
+    function catalogCategory(item) {
+      const facts = [item, item._deepImageModel].filter(Boolean).flatMap(source => [
+        ...(source.supported_endpoint_types || []), source.model_type, source.task, source.pipeline_tag,
+      ]).filter(v => typeof v === 'string').map(v => v.trim().toLowerCase().replaceAll('_', '-'))
+      function matches(pattern) { return facts.some(v => pattern.test(v)) || pattern.test(item.model_name.toLowerCase()) }
+      if (matches(/(?:^|[./:_-])(?:rerank(?:er|ing)?)(?:$|[./:_-])/)) return 'rerank'
+      if (/(?:^|\/)bge-(?:m3|(?:small|base|large)-(?:en|zh))(?:$|-)/i.test(item.model_name)) return 'embedding'
+      if (matches(/(?:^|[./:_-])(?:embeddings?|embed|feature-extraction|sentence-similarity)(?:$|[./:_-])/)) return 'embedding'
+      if (matches(/(?:^|[./:_-])(?:transcriptions?|transcribe|asr|whisper|speech-to-text|automatic-speech-recognition)(?:$|[./:_-])/)) return 'asr'
+      if (matches(/(?:^|[./:_-])(?:audio-speech|text-to-speech|tts)(?:$|[./:_-])/)) return 'audio'
+      if (matches(/(?:^|[./:_-])(?:paddleocr|ocr)(?:$|[./:_-])/)) return 'ocr'
+      if (facts.some(v => ['video','openai-video','video-generation','text-to-video','image-to-video'].includes(v))) return 'video'
+      if (facts.some(v => ['image','image-generation','image-edit','image-editing','text-to-image','image-to-image'].includes(v))) return 'image'
+      if (facts.some(v => ['audio', 'text-to-audio', 'audio-generation', 'music-generation'].includes(v))) return 'other'
+      return isChatModel(item, facts) ? 'chat' : 'other'
+    }
+    function catalogInputs(item, category) {
+      const supported = ['text', 'image', 'audio', 'video', 'file']
+      const declared = [item, item._deepImageModel].filter(Boolean).flatMap(s => [
+        s.input_modalities, s.inputModalities, s.architecture?.input_modalities, s.input,
+      ]).find(list => Array.isArray(list) && list.length && list.every(v => supported.includes(v)))
+      if (declared) return [...new Set(declared)]
+      const tags = typeof item.tags === 'string' ? item.tags.split(',').map(s => s.trim()).filter(s => s.startsWith('deepimage.input=')) : []
+      if (tags.length === 1) {
+        const inputs = tags[0].slice('deepimage.input='.length).split('+')
+        if (inputs.every(v => supported.includes(v))) return [...new Set(inputs)]
+      }
+      const tasks = [item, item._deepImageModel].filter(Boolean).flatMap(source => [source.pipeline_tag, source.task, source.model_type])
+      const taskInputs = {
+        'image-text-to-text': ['text', 'image'], 'image-to-text': ['image'], 'image-to-video': ['text', 'image'],
+        'video-text-to-text': ['text', 'video'], 'audio-text-to-text': ['text', 'audio'],
+        'text-generation': ['text'], 'text-to-image': ['text'], 'text-to-video': ['text'],
+      }
+      for (const task of tasks) if (typeof task === 'string' && Object.hasOwn(taskInputs, task)) return taskInputs[task]
+      if (category === 'video') return videoInputTypes?.(item.model_name) || []
+      if (category === 'embedding' || category === 'rerank') {
+        const family = item.model_name.split('/').at(-1)
+        if (/^qwen3-vl-(embedding|reranker)(-|$)/i.test(family)) return ['text', 'image', 'video']
+        if (/^bge-(?:m3|(?:small|base|large)-(?:en|zh))(?:$|-)/i.test(family)) return ['text']
+        if (/^qwen3-(embedding|reranker)(-|$)/i.test(family) || /(?:^|-)text-(?:embedding|rerank)(-|$)/i.test(family)) return ['text']
+      }
+      if (category === 'asr') return ['audio']
+      if (category === 'ocr') return ['image']
+      if (category === 'audio') return ['text']
+      return []
+    }
+
+    function isChatModel(item, facts) {
+      if (!nativeChatRoute(item) || facts.some(type => nonChatTypes.has(type))) return false
+      // A channel's generic OpenAI label can also appear on specialized models.
+      if (nonChatIdPart.test(item.model_name) || nonChatModelFamily.test(item.model_name.split('/').at(-1))) return false
+      const sources = [item, item._deepImageModel].filter(Boolean)
+      for (const source of sources) {
+        const output = [source.output_modalities, source.outputModalities, source.architecture?.output_modalities].find(list => Array.isArray(list) && list.length > 0 && list.every(part => typeof part === 'string'))
+        if (output) return output.some(part => part.trim().toLowerCase() === 'text')
+      }
+      return true
+    }
+    function managedChatRoute(profile) {
+      return profile && (profile.baseURL === `${newApiBase}/v1` || (profile.api === 'anthropic-messages' && profile.baseURL === newApiBase) || (profile.api === 'google-generative-ai' && profile.baseURL === newApiBase + '/v1beta')) && /^DEEPIMAGE_NEWAPI_[1-9]\d*$/.test(profile.apiKeyEnv || '')
+    }
+    function chatModelMetadata(item) {
+      const sources = [item, item._deepImageModel].filter(source => source && typeof source === 'object')
+      const capacity = values => values.find(value => Number.isSafeInteger(value) && value > 0)
+      // New API releases without dedicated capability fields expose administrator-managed model tags.
+      // Only read the explicitly namespaced tags; conflicting or malformed values are unknown.
+      const tags = typeof item.tags === 'string' ? item.tags.split(',').map(tag => tag.trim()) : []
+      const tagValue = name => {
+        const values = tags.filter(tag => tag.startsWith(`${name}=`)).map(tag => tag.slice(name.length + 1))
+        return values.length === 1 ? values[0] : undefined
+      }
+      const tagCapacity = name => {
+        const value = tagValue(name)
+        return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : undefined
+      }
+      const contextWindow = capacity([...sources.flatMap(source => [source.context_window, source.contextWindow, source.context_length, source.max_input_tokens, source.max_prompt_tokens, source.limit?.context]), tagCapacity('deepimage.context_window')])
+      const maxTokens = capacity([...sources.flatMap(source => [source.max_output_tokens, source.maxOutputTokens, source.max_tokens, source.maxTokens, source.max_completion_tokens, source.limit?.output, source.top_provider?.max_completion_tokens]), tagCapacity('deepimage.max_output_tokens')])
+      let input
+      for (const source of sources) {
+        const lists = [source.input_modalities, source.inputModalities, source.architecture?.input_modalities, source.input]
+        const declared = lists.find(value => Array.isArray(value) && value.length > 0 && value.every(part => ['text', 'image', 'audio', 'video', 'file'].includes(part)) && value.some(part => part === 'text' || part === 'image'))
+        if (declared) {
+          input = ['text', 'image'].filter(part => declared.includes(part))
+          break
+        }
+      }
+      if (input === undefined) {
+        const declared = tagValue('deepimage.input')
+        if (declared === 'text') input = ['text']
+        else if (declared === 'text+image') input = ['text', 'image']
+      }
+      return { ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }), ...(input === undefined ? {} : { input }) }
+    }
+    function chatRouteChanges(snapshot, userId, eligible, remove, previousDetails = {}) {
+      if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
+      const providers = snapshot.value?.providers || {}
+      const chatModels = remove ? [] : eligible.filter(item => catalogCategory(item) === 'chat')
+      const previousModels = new Map()
+      for (const route of chatRoutes) {
+        const profile = providers[chatRouteId(userId, route.id)]
+        if (managedChatRoute(profile)) for (const m of profile.models || []) previousModels.set(m.id, m)
+      }
+      const ops = []
+      let count = 0
+      for (const route of chatRoutes) {
+        const id = chatRouteId(userId, route.id)
+        const existing = providers[id]
+        if (existing && (!managedChatRoute(existing) || existing.apiKeyEnv !== `DEEPIMAGE_NEWAPI_${userId}`)) {
+          if (remove) continue
+          throw new Error(`对话模型服务商 ${id} 已被占用，请先更换其名称。`)
+        }
+        const list = chatModels.filter(item => nativeChatRoute(item)?.id === route.id)
+        const remaining = new Map(list.map(item => [item.model_name, item]))
+        count += remaining.size
+        function updatedModel(previous, item) {
+          const model = { ...previous, id: item.model_name }
+          for (const field of previousDetails[item.model_name]?.managedLimits || []) delete model[field]
+          return { ...model, ...chatModelMetadata(item) }
+        }
+        // Reuse an explicit route when it already serves this exact account, protocol and model.
+        for (const [manualId, profile] of Object.entries(providers)) {
+          if (!remaining.size || /^deepimage-newapi-/.test(manualId) || !managedChatRoute(profile) ||
+              profile.apiKeyEnv !== 'DEEPIMAGE_NEWAPI_' + userId || (profile.api || 'openai-completions') !== route.api || !Array.isArray(profile.models)) continue
+          let used = false
+          const models = profile.models.map(model => {
+            const item = remaining.get(model.id)
+            if (!item) return model
+            remaining.delete(model.id)
+            used = true
+            return updatedModel(model, item)
+          })
+          if (used) ops.push({ op: 'set', path: ['providers', manualId], value: { ...profile, models } })
+        }
+        if (remaining.size) {
+          const previous = new Map((existing?.models || []).map(model => [model.id, model]))
+          const models = [...remaining.values()].map(item => updatedModel(previous.get(item.model_name) || previousModels.get(item.model_name), item))
+          ops.push({ op: 'set', path: ['providers', id], value: { displayName: route.displayName, defaultContextWindow: 32768, defaultMaxTokens: 4096, timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...existing, apiKeyEnv: `DEEPIMAGE_NEWAPI_${userId}`, baseURL: newApiBase + route.path, api: route.api, models } })
+        } else if (existing) ops.push({ op: 'unset', path: ['providers', id] })
+      }
+      return { ops, count }
+    }
+    async function writeChatRoutes(modelForm, userId, eligible, remove = false, previousDetails) {
+      const snapshot = modelForm.getSnapshot()
+      const { ops, count } = chatRouteChanges(snapshot, userId, eligible, remove, previousDetails)
+      if (ops.length && !await modelForm.mutate(ops, snapshot.revision)) throw new Error('对话模型配置未保存，可能已被其他页面修改，请重试。')
+      return count
+    }
+
+    async function loadNewApiCatalog(bundle) {
+      const token = bundle?.access_token
+      const userId = bundle?.user?.id
+      if (typeof token !== 'string' || !Number.isSafeInteger(userId) || userId <= 0) throw new Error('登录响应不完整，请检查中转站版本。')
+      const pricing = await newApiRequest('/api/pricing', { token })
+      if (!Array.isArray(pricing.data)) throw new Error('无法读取模型能力列表。')
+      const name = 'deepImage'
+      const search = await newApiRequest('/api/token/search?keyword=deepImage&page_size=100', { token })
+      if (!Array.isArray(search.data?.items) || (Number.isFinite(search.data.total) && search.data.total > search.data.items.length)) throw new Error('无法完整读取 deepImage 密钥列表，请先整理 中转站中的同名密钥。')
+      const matches = (search.data?.items || []).filter(item => item.name === name)
+      if (matches.length > 1) throw new Error('存在多个 deepImage API 密钥，请在 中转站中保留一个后重试。')
+      if (!matches.length) {
+        await newApiRequest('/api/token/', { token, body: { name, expired_time: -1, unlimited_quota: true, model_limits_enabled: false, group: '', allow_user_quota_query: false } })
+        const created = await newApiRequest('/api/token/search?keyword=deepImage&page_size=100', { token })
+        if (!Array.isArray(created.data?.items) || (Number.isFinite(created.data.total) && created.data.total > created.data.items.length)) throw new Error('无法完整读取新建的密钥，请检查中转站后重试。')
+        matches.push(...(created.data?.items || []).filter(item => item.name === name))
+      }
+      if (matches.length !== 1 || !Number.isSafeInteger(matches[0].id) || matches[0].status !== 1) throw new Error('deepImage API 密钥不可用，请在 中转站中检查后重试。')
+      const keyResult = await newApiRequest(`/api/token/${matches[0].id}/key`, { token, body: {} })
+      const rawKey = keyResult.data?.key
+      if (typeof rawKey !== 'string' || !rawKey || rawKey.includes('*')) throw new Error('无法读取 deepImage API 密钥。')
+      const key = rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`
+      const models = await newApiRequest('/v1/models', { token: key })
+      if (!Array.isArray(models.data)) throw new Error('无法读取 API 密钥可用的模型。')
+      const allowed = new Map()
+      const byId = new Map()
+      function merge(map, id, item) {
+        if (typeof id !== 'string' || !id.trim() || !item) throw new Error('模型目录缺少型号，请重新同步。')
+        const prior = map.get(id)
+        const types = [...new Set([...(prior?.supported_endpoint_types || []), ...(Array.isArray(item.supported_endpoint_types) ? item.supported_endpoint_types : [])])]
+        map.set(id, { ...prior, ...item, supported_endpoint_types: types })
+      }
+      for (const model of models.data) merge(allowed, model?.id, model)
+      for (const item of pricing.data) {
+        if (allowed.has(item?.model_name)) merge(byId, item.model_name, item)
+      }
+      const eligible = [...allowed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, model]) => {
+        const item = byId.get(id)
+        const types = item?.supported_endpoint_types.length ? [...item.supported_endpoint_types] : [...model.supported_endpoint_types]
+        // Some relays publish speech routing only on the token-scoped endpoint.
+        for (const type of model.supported_endpoint_types) {
+          if ((type === 'audio-speech' || type === 'audio-transcription' || chatRoutes.some(route => route.endpoint === type)) && !types.includes(type)) types.push(type)
+        }
+        return { ...item, model_name: id, supported_endpoint_types: types, _deepImageModel: model }
+      })
+      const speechIds = new Set(eligible.filter(item => item.supported_endpoint_types.includes('audio-speech')).map(item => item.model_name))
+      return { userId, token, key, eligible, speechIds, pricing, tokenGroup: matches[0].group }
+    }
+
+    function catalogDetails(items, pricing) {
+      const vendors = new Map((Array.isArray(pricing.vendors) ? pricing.vendors : []).map(v => [String(v.id), v]))
+      const iconNames = new Set('huggingface antgroup baidu bytedance claude deepseek doubao hunyuan kimi longcat minimax openai qwen wan zai alibaba anthropic moonshot volcengine gitee google gemini'.split(' '))
+      return Object.fromEntries(items.map(item => {
+        const vendor = vendors.get(String(item.vendor_id))
+        const icon = [item.icon, item._deepImageModel?.icon, vendor?.icon].find(v => typeof v === 'string' && v.trim())?.trim() || ''
+        const description = [item.description, item._deepImageModel?.description].find(v => typeof v === 'string' && v.trim())?.trim() || ''
+        const slug = icon.split('.')[0].toLowerCase()
+        const category = catalogCategory(item)
+        const inputs = catalogInputs(item, category)
+        return [item.model_name, { category, inputs, endpoints: item.supported_endpoint_types, icon, description, iconUrl: '/media-desk/assets/model-icon-' + (iconNames.has(slug) ? slug : 'generic') + (slug === 'wan' ? '.png' : '.svg'), managedLimits: Object.keys(chatModelMetadata(item)) }]
+      }))
+    }
+
+    function syncMediaProviders(kind, existing, models, userId) {
+      const ref = 'DEEPIMAGE_NEWAPI_' + userId
+      const prefix = 'newapi:' + userId + ':' + kind + ':'
+      const route = kind === 'video'
+        ? { endpoint: newApiBase + '/v1/videos', statusEndpointTemplate: newApiBase + '/v1/videos/{taskId}', protocol: 'newapi-video', taskIdPath: 'id', statusPath: 'status', successStatuses: ['completed'], failureStatuses: ['failed', 'cancelled', 'expired'] }
+        : { endpoint: newApiBase + (kind === 'audio' ? '/v1/audio/speech' : '/v1/images/generations') }
+      const isManaged = p => p.id.startsWith(prefix) || (p.apiKeyEnv === ref && (!p.endpoint || p.endpoint === route.endpoint))
+      const managed = existing.filter(isManaged)
+      const retained = existing.filter(p => !isManaged(p))
+      for (const model of models) {
+        const id = prefix + model
+        const matches = managed.filter(p => p.id.startsWith(prefix) ? p.id === id : p.model === model)
+        const previous = matches.find(p => p.id === id) || matches[0]
+        const aliases = [...new Set(matches.flatMap(p => [p.id, ...(p.aliases || [])]))].filter(alias => alias !== id && !retained.some(p => p.id === alias))
+        const row = { ...defaults(kind), ...route, id, model, apiKeyEnv: ref }
+        for (const field of kind === 'audio' ? ['timeoutMs', 'voice', 'format'] : ['timeoutMs']) {
+          if (previous?.[field] !== undefined) row[field] = previous[field]
+        }
+        if (aliases.length) row.aliases = aliases
+        retained.push(row)
+      }
+      return retained
+    }
+
+    function syncedVideoBilling(item, catalog, tokenGroup, user, status) {
+      const mode = tokenGroup || user?.group
+      const enabled = Array.isArray(item.enable_groups) ? item.enable_groups : []
+      const automatic = Array.isArray(catalog.auto_groups) ? catalog.auto_groups : []
+      const groups = mode === 'auto' ? automatic.filter(group => enabled.includes('all') || enabled.includes(group))
+        : typeof mode === 'string' && mode ? [mode] : []
+      const ratios = groups.map(group => Object.hasOwn(catalog.group_ratio || {}, group) ? catalog.group_ratio[group] : null)
+      const variants = Array.isArray(item.billing_plugin_variants) ? item.billing_plugin_variants : []
+      const sources = !variants.length || item.ordinary_pricing ? [item, ...variants] : variants
+      const rules = sources.map(row => ({
+        plugin: typeof row.plugin_key === 'string' ? row.plugin_key : '',
+        expression: row.billing_mode === 'tiered_expr' && typeof row.billing_expr === 'string' && row.billing_expr.length <= 12_000 ? row.billing_expr : null,
+        resolutions: (Array.isArray(row.billing_usage_schema?.resolution?.enum) ? row.billing_usage_schema.resolution.enum : [])
+          .filter(value => typeof value === 'string' && /^(?:480p|720p|1080p|4k)$/i.test(value)),
+        videoInput: Array.isArray(row.billing_usage_schema?.video_input?.enum) && row.billing_usage_schema.video_input.enum.includes('none'),
+      }))
+      return { ratios, rules,
+        quotaPerUnit: Number.isFinite(status?.quota_per_unit) ? status.quota_per_unit : null,
+        cnyRate: status?.quota_display_type === 'CNY' && Number.isFinite(status.usd_exchange_rate) ? status.usd_exchange_rate : null }
+    }
+
+    async function configureNewApi(bundle, form, credentials, modelForm, expectedAccountId, accountInfo) {
+      const { userId, token, key, eligible, speechIds, pricing, tokenGroup } = await loadNewApiCatalog(bundle)
+      const ref = `DEEPIMAGE_NEWAPI_${userId}`
+      const prefix = `newapi:${userId}:`
+      const imageModels = eligible.filter(item => item.supported_endpoint_types.includes('image-generation'))
+      const videoModels = eligible.filter(item => item.supported_endpoint_types.includes('openai-video'))
+      if (!imageModels.length && !videoModels.length && !speechIds.size && !eligible.length && !expectedAccountId) throw new Error('该密钥没有可识别的对话、图片、视频或语音合成模型。请检查 中转站的模型和分组配置。')
+      const snapshot = form.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('当前配置不可写，请稍后重试。')
+      const current = snapshot.value || {}
+      if (expectedAccountId && current.newApiAccount?.id !== expectedAccountId) throw new Error('当前账户已更换，请重新同步。')
+      const modelSnapshot = modelForm.getSnapshot()
+      const previousDetails = current.newApiAccount?.id === userId ? current.newApiAccount.modelDetails : undefined
+      const currentNames = new Set([
+        ...['imageProviders', 'videoProviders', 'audioProviders'].flatMap(key => (current[key] || []).filter(p => p.id.startsWith(prefix)).map(p => p.model)),
+        ...chatRoutes.flatMap(r => (modelSnapshot.value?.providers?.[chatRouteId(userId, r.id)]?.models || []).map(m => m.id)),
+      ])
+      if (eligible.some(item => currentNames.has(item.model_name) && !item.supported_endpoint_types.length)) {
+        throw new Error('中转站仍授权了现有模型，但没有返回其接口类型。已保留上次配置，请稍后重新同步。')
+      }
+      const { ops: chatOps, count: chats } = chatRouteChanges(modelSnapshot, userId, eligible, false, previousDetails)
+      const imageProviders = syncMediaProviders('image', current.imageProviders || [], imageModels.map(p => p.model_name), userId)
+      const videoProviders = syncMediaProviders('video', current.videoProviders || [], videoModels.map(p => p.model_name), userId)
+      const audioProviders = syncMediaProviders('audio', current.audioProviders || [], speechIds, userId)
+      const saved = await credentials.set(ref, key)
+      if (!saved.ok) throw new Error(saved.error?.message || 'API 密钥保存失败。')
+      function syncedDefault(providers, previousId, kind) {
+        const previous = providers.find(item => item.id === previousId || item.aliases?.includes(previousId))
+        const ownerId = previous && /^newapi:(\d+):/.exec(previous.id)?.[1]
+        const credentialOwner = previous && /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(previous.apiKeyEnv)?.[1]
+        if (previous && (!ownerId || ownerId === String(userId)) && (!credentialOwner || credentialOwner === String(userId))) return previous.id
+        return providers.find(item => item.id.startsWith(`${prefix}${kind}:`))?.id || ''
+      }
+      const [selfResult, statusResult] = accountInfo
+        ? [{ status: 'fulfilled', value: { data: accountInfo.user } }, { status: 'fulfilled', value: { data: accountInfo.status } }]
+        : await Promise.allSettled([newApiRequest('/api/user/self', { token }), newApiRequest('/api/status')])
+      if (selfResult.status === 'rejected' && isExpiredNewApiSession(selfResult.reason)) throw selfResult.reason
+      const self = selfResult.status === 'fulfilled' && selfResult.value.data?.id === userId ? selfResult.value.data : bundle.user
+      const status = statusResult.status === 'fulfilled' ? statusResult.value.data : null
+      const videoBilling = new Map(videoModels.map(model => [`${prefix}video:${model.model_name}`, syncedVideoBilling(model, pricing, tokenGroup, self, status)]))
+      for (const provider of videoProviders) {
+        if (videoBilling.has(provider.id)) {
+          provider.billing = provider.endpoint === `${newApiBase}/v1/videos` && provider.protocol === 'newapi-video' ? videoBilling.get(provider.id) : null
+        }
+      }
+      const routes = modelSnapshot.value?.providers || {}
+      for (const [id, profile] of Object.entries(routes)) {
+        const owner = /^deepimage-newapi-([1-9]\d*)-(?:chat|responses|anthropic|gemini)$/.exec(id)?.[1]
+        if (owner && managedChatRoute(profile) && profile.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + owner && profile.apiKeyEnv !== ref) {
+          chatOps.push({ op: 'unset', path: ['providers', id] })
+        }
+      }
+      const changes = chatOps.filter(op => JSON.stringify(routes[op.path[1]]) !== JSON.stringify(op.value))
+      const restore = changes.map(op => routes[op.path[1]] ? { op: 'set', path: op.path, value: routes[op.path[1]] } : { op: 'unset', path: op.path })
+      const modelDetails = catalogDetails(eligible, pricing)
+      const oldOwners = new Map()
+      for (const route of chatRoutes) {
+        const id = chatRouteId(userId, route.id)
+        if (routes[id]?.apiKeyEnv === ref && managedChatRoute(routes[id])) {
+          for (const model of routes[id].models || []) oldOwners.set(model.id, id)
+        }
+      }
+      const nextOwners = new Map()
+      for (const op of chatOps) {
+        if (op.op !== 'set' || op.value.apiKeyEnv !== ref) continue
+        for (const model of op.value.models || []) {
+          if (modelDetails[model.id]?.category !== 'chat') continue
+          nextOwners.set(model.id, op.path[1])
+          modelDetails[model.id].canvasProviderId = previousDetails?.[model.id]?.canvasProviderId || oldOwners.get(model.id) || op.path[1]
+        }
+      }
+      const selection = hostDefaultForm?.getSnapshot()
+      const before = selection?.value
+      const nextDefault = before && oldOwners.get(before.model) === before.provider ? nextOwners.get(before.model) : null
+      let changedDefault = false
+      let workflows = { rows: [], reason: '当前中转站目录尚未开放 ComfyUI。' }
+      if (pricing.data.some(row => row.model_name === 'autodl-comfyui') || eligible.some(row => row.model_name === 'autodl-comfyui')) {
+        try { workflows = (await newApiRequest('/deepoperation/workflow-catalog', { token, body: { userId, preferCurrent: eligible.some(row => row.model_name === 'autodl-comfyui') && tokenGroup === 'default' } })).data }
+        catch (error) { workflows = { rows: current.newApiAccount?.id === userId ? current.newApiAccount.workflows?.rows || [] : [], reason: '工作流同步失败：' + error.message } }
+      }
+      const account = { ...newApiAccount(self, status), modelDetails, workflows, catalogVersion: currentCatalogVersion, chatSyncVersion: currentChatSyncVersion, chatRoutesManaged: true }
+      if (changes.length && !await modelForm.mutate(changes, modelSnapshot.revision)) throw new Error('对话模型配置已变化，请重新同步。')
+      try {
+        if (nextDefault && nextDefault !== before.provider) {
+          changedDefault = await hostDefaultForm.mutate([{ op: 'set', path: ['provider'], value: nextDefault }], selection.revision)
+          if (!changedDefault) throw new Error('默认模型已变化，请重新同步。')
+        }
+        const ok = await form.mutate([
+        { op: 'set', path: ['imageProviders'], value: imageProviders },
+        { op: 'set', path: ['videoProviders'], value: videoProviders },
+        { op: 'set', path: ['audioProviders'], value: audioProviders },
+        { op: 'set', path: ['defaultImageProvider'], value: syncedDefault(imageProviders, current.defaultImageProvider, 'image') },
+        { op: 'set', path: ['defaultAudioProvider'], value: syncedDefault(audioProviders, current.defaultAudioProvider, 'audio') },
+        { op: 'set', path: ['newApiAccount'], value: account },
+        ], snapshot.revision)
+        if (!ok) throw new Error('配置未保存，可能已被其他页面修改。请重新同步。')
+      } catch (error) {
+        if (changedDefault) {
+          const latest = hostDefaultForm.getSnapshot()
+          if (latest.value?.provider === nextDefault && latest.value.model === before.model) {
+            await hostDefaultForm.mutate([{ op: 'set', path: ['provider'], value: before.provider }], latest.revision)
+          }
+        }
+        if (changes.length) {
+          const latest = modelForm.getSnapshot()
+          const safe = restore.filter((op, i) => JSON.stringify(latest.value?.providers?.[op.path[1]]) === JSON.stringify(changes[i].value))
+          if (safe.length && !await modelForm.mutate(safe, latest.revision)) throw new Error('保存过程中其他页面修改了配置，请重新同步以完成更新。')
+        }
+        throw error
+      }
+      newApiSession = { token, id: userId, expiresAt: bundle.access_expires_at * 1000, rememberPassword: bundle.remember_password ?? (newApiSession?.id === userId && newApiSession.rememberPassword === true) }
+      return { chats, images: imageModels.length, videos: videoModels.length, audios: speechIds.size, workflowSummary: workflows.reason || ('已同步 ' + workflows.rows.length + ' 个工作流。'), chatError: '' }
+    }
+
+    async function syncExistingChat(bundle, form, credentials, modelForm, catalog) {
+      const { userId, key, eligible } = catalog || await loadNewApiCatalog(bundle)
+      const before = form.getSnapshot()
+      if (before.value?.newApiAccount?.id !== userId) throw new Error('当前账户已更换，请重新同步。')
+      const modelState = modelForm.getSnapshot()
+      if (modelState.status !== 'ready' || !modelState.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
+      if (!before.value.newApiAccount.chatRoutesManaged) {
+        if (!await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...before.value.newApiAccount, chatRoutesManaged: true } }], before.revision)) throw new Error('对话模型同步状态未保存，请重试。')
+      }
+      const saved = await credentials.set(`DEEPIMAGE_NEWAPI_${userId}`, key)
+      if (!saved.ok) throw new Error(saved.error?.message || 'API 密钥保存失败。')
+      if (form.getSnapshot().value?.newApiAccount?.id !== userId) throw new Error('当前账户已更换，请重新同步。')
+      const chats = await writeChatRoutes(modelForm, userId, eligible)
+      const latest = form.getSnapshot()
+      if (latest.value?.newApiAccount?.id !== userId) {
+        await writeChatRoutes(modelForm, userId, [], true)
+        throw new Error('当前账户已更换，请重新同步。')
+      }
+      if (!await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...latest.value.newApiAccount, chatSyncVersion: currentChatSyncVersion } }], latest.revision)) throw new Error('对话模型同步状态未保存，请重试。')
+      return chats
+    }
+
+    function WorkflowList({ account }) {
+      const [query, setQuery] = React.useState('')
+      const config = account?.workflows
+      const rows = (config?.rows || []).filter(row => (row.name + row.id + row.description).toLowerCase().includes(query.toLowerCase()))
+      return h('section', { className: 'media-section' },
+        h('h3', null, 'ComfyUI 工作流'), h('input', { className: 'media-input', placeholder: '搜索工作流', 'aria-label': '搜索工作流', value: query, onChange: e => setQuery(e.target.value) }),
+        (!config || config.reason) && h('p', { role: 'status' }, config?.reason || '登录后点击「同步模型」获取目录。'),
+        h('div', { style: { maxHeight: '44vh', overflowY: 'auto' } }, ...rows.map(row => h('div', { className: 'media-catalog-row', key: row.id },
+          h('span', null, h('strong', null, row.name), h('small', { style: { display: 'block' } }, (config?.rows || []).some(other => other.id !== row.id && other.name === row.name) ? row.id : row.description || row.id)), !row.available && h('small', null, '计费方式待支持'))),
+          config && !rows.length && !config.reason && h('p', null, '没有匹配的工作流。')))
+    }
+
+    function newApiAccount(user, status) {
+      return {
+        id: user.id,
+        username: typeof user.username === 'string' ? user.username : '',
+        displayName: typeof user.display_name === 'string' ? user.display_name : '',
+        quota: typeof user.quota === 'number' && Number.isFinite(user.quota) ? user.quota : null,
+        currency: typeof status?.quota_display_type === 'string' ? status.quota_display_type : '',
+        quotaPerUnit: typeof status?.quota_per_unit === 'number' ? status.quota_per_unit : null,
+        exchangeRate: typeof status?.usd_exchange_rate === 'number' ? status.usd_exchange_rate : null,
+        customRate: typeof status?.custom_currency_exchange_rate === 'number' ? status.custom_currency_exchange_rate : null,
+        customSymbol: typeof status?.custom_currency_symbol === 'string' ? status.custom_currency_symbol : '',
+        updatedAt: Date.now(),
+      }
+    }
+
+    function formatNewApiBalance(account) {
+      if (!Number.isFinite(account.quota)) return '暂不可用'
+      if (account.currency === 'TOKENS') return `${new Intl.NumberFormat('zh-CN').format(account.quota)} 额度`
+      if (!Number.isFinite(account.quotaPerUnit) || account.quotaPerUnit <= 0) return `${new Intl.NumberFormat('zh-CN').format(account.quota)} 额度`
+      const currency = account.currency
+      const rate = currency === 'USD' ? 1 : currency === 'CNY' ? account.exchangeRate : currency === 'CUSTOM' ? account.customRate : null
+      const symbol = currency === 'USD' ? '$' : currency === 'CNY' ? '¥' : currency === 'CUSTOM' ? account.customSymbol : ''
+      if (!Number.isFinite(rate) || rate <= 0 || !symbol) return `${new Intl.NumberFormat('zh-CN').format(account.quota)} 额度`
+      return `${symbol}${new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(account.quota / account.quotaPerUnit * rate)}`
+    }
+
+    function isExpiredNewApiSession(error) {
+      return ['登录会话已失效，请重新登录。', '未找到可恢复的登录会话，请重新登录。', '登录会话无效，请重新登录。', '账户信息已变化，请重新登录。'].includes(error?.message)
+    }
+
+    const operationNoticeListeners = new Set()
+    let operationNotices = { login: null, mobile: null, error: null }
+    let openPluginGateway
+    function subscribeOperationNotices(listener) {
+      operationNoticeListeners.add(listener)
+      return () => operationNoticeListeners.delete(listener)
+    }
+    function setOperationNotice(kind, notice) {
+      operationNotices = { ...operationNotices, [kind]: notice }
+      for (const listener of operationNoticeListeners) listener()
+    }
+    function notifyOperationError(title, message) {
+      if (operationNotices.error?.title === title && operationNotices.error.message === message) return
+      setOperationNotice('error', { title, message })
+    }
+    function notifyLoginRequired(accountId, message = '请在模型配置中重新登录。') {
+      if (operationNotices.login?.accountId === accountId) return
+      setOperationNotice('login', { accountId, title: '账户登录已失效', message })
+    }
+    function notifyAccountSignedOut(accountId) {
+      if (operationNotices.login?.accountId === accountId && operationNotices.login.signedOut) return
+      setOperationNotice('login', { accountId, signedOut: true, title: '模型服务账户已退出', message: '可以前往模型配置重新登录。' })
+    }
+    function resolveLoginNotice(accountId) {
+      if (operationNotices.login && (accountId === undefined || operationNotices.login.accountId === accountId)) setOperationNotice('login', null)
+    }
+    function OperationNotices() {
+      const notices = React.useSyncExternalStore(subscribeOperationNotices, () => operationNotices, () => operationNotices)
+      const login = notices.login?.dismissed ? null : notices.login
+      if (!login && !notices.mobile && !notices.error) return null
+      return createPortal(h('aside', { className: 'dop-notices', 'aria-label': 'deepOperation 通知' },
+        h('style', null, `
+          .dop-notices{position:fixed;z-index:100;inset-inline-end:16px;inset-block-start:64px;display:grid;gap:8px;width:min(360px,calc(100% - 32px));max-height:calc(100dvh - 80px);overflow:auto;pointer-events:none;font:var(--dsw-font-s-14,14px/22px sans-serif);color:var(--dsw-alias-label-primary,#151820)}
+          .dop-notice{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;padding:12px 14px;pointer-events:auto;border:1px solid var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:var(--dsw-elevation-soft,0 4px 16px #0002)}
+          .dop-notice strong{display:block;line-height:20px;font-weight:650}
+          .dop-notice p{margin:4px 0 0;max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#565d68);font-size:13px}
+          .dop-notice button{font:inherit;cursor:pointer;border:0;border-radius:var(--dsw-radius-sm,8px)}
+          .dop-notice .dop-notice-close{align-self:start;padding:0;width:28px;height:28px;background:transparent;color:inherit;font-size:18px;line-height:1}
+          .dop-notice-close:hover,.dop-notice-close:active{background:var(--dsw-alias-interactive-bg-hover,#8882)}
+          .dop-notice-action{grid-column:1 / -1;justify-self:start;padding:5px 12px;background:var(--dsw-alias-button-primary-fill,#111);color:var(--dsw-alias-label-primary-inverted,#fff)}
+          .dop-notice-action:hover,.dop-notice-action:active{background:var(--dsw-alias-button-primary-hover,#303236)}
+          .dop-notice button:focus-visible{outline:2px solid var(--dsw-alias-link,#4263d9);outline-offset:2px}
+        `),
+        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error]].filter(([, notice]) => notice).map(([kind, notice]) => {
+          const dismiss = () => setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
+          const action = kind === 'login' && openPluginGateway ? { run: openPluginGateway, label: '重新登录' } : notice.action
+          return h('section', { key: kind, className: 'dop-notice', 'aria-label': notice.title },
+            h('div', { role: 'alert' }, h('strong', null, notice.title), h('p', null, notice.message)),
+            h('button', { type: 'button', className: 'dop-notice-close', 'aria-label': `关闭通知：${notice.title}`, onClick: dismiss }, '×'),
+            action && h('button', { type: 'button', className: 'dop-notice-action', onClick: () => { action.run(); dismiss() } }, action.label))
+        })), document.body)
+    }
+
+    async function ensureChatTimeouts(form, modelForm, userId) {
+      if (form.getSnapshot().value?.newApiAccount?.id !== userId || typeof modelForm.getSnapshot !== 'function') return
+      const snapshot = modelForm.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable) return
+      const ops = []
+      for (const route of chatRoutes) {
+        const id = chatRouteId(userId, route.id)
+        const profile = snapshot.value?.providers?.[id]
+        if (!managedChatRoute(profile) || profile.apiKeyEnv !== `DEEPIMAGE_NEWAPI_${userId}`) continue
+        if (profile.timeoutMs !== undefined && profile.streamIdleTimeoutMs !== undefined) continue
+        ops.push({ op: 'set', path: ['providers', id], value: { timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...profile } })
+      }
+      if (ops.length && !await modelForm.mutate(ops, snapshot.revision)) throw new Error('对话模型超时配置未保存。')
+    }
+
+    async function clearExpiredNewApiAccount(form, modelForm, userId) {
+      const before = form.getSnapshot()
+      if (before.value?.newApiAccount?.id !== userId) return ''
+      if (before.status !== 'ready' || !before.writable) throw new Error('登录已失效，但当前配置不可写，请检查配置后重试。')
+      await newApiRequest('/api/user/auth/forget', { body: { userId } })
+      newApiSession = null
+      let routeError = ''
+      try { await writeChatRoutes(modelForm, userId, [], true) }
+      catch (error) { if (before.value.newApiAccount.chatRoutesManaged || before.value.newApiAccount.chatSyncVersion > 0) routeError = error.message || '对话模型配置未移除。' }
+      newApiNotice = routeError ? `登录已失效，请重新登录；${routeError}` : '登录已失效，请重新登录。'
+      let saved = false
+      for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+        const snapshot = form.getSnapshot()
+        if (!snapshot.value?.newApiAccount) { saved = true; break }
+        if (snapshot.value.newApiAccount.id !== userId) return ''
+        if (!snapshot.writable) break
+        saved = await form.mutate([{ op: 'set', path: ['newApiAccount'], value: null }], snapshot.revision)
+      }
+      if (!saved) throw new Error('登录已失效，但退出状态未保存，请检查配置后重试。')
+      return routeError
+    }
+
+    function NewApiLogin({ form, credentials, modelForm, modelReady, account, onBusyChange, background = false, loginRequest }) {
+      const [username, setUsername] = React.useState('')
+      const [password, setPassword] = React.useState('')
+      const [rememberPassword, setRememberPassword] = React.useState(false)
+      const [automaticLogin, setAutomaticLogin] = React.useState(null)
+      const [accountMenu, setAccountMenu] = React.useState(false)
+      const [confirmExistingAccount, setReauthenticate] = React.useState(false)
+      const reauthenticate = confirmExistingAccount && Boolean(account?.id)
+      const [code, setCode] = React.useState('')
+      const [challenge, setChallenge] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const busyRef = React.useRef(false)
+      const retryAccount = React.useRef(null)
+      const setAccountBusy = value => { setBusy(value); onBusyChange(value) }
+      const [notice, setNotice] = React.useState(() => ({ text: newApiNotice, error: Boolean(newApiNotice) }))
+      const setMessage = (text, error = false, title) => {
+        setNotice({ text, error })
+        if (error && title) notifyOperationError(title, text)
+      }
+      const feedback = notice.text && h('p', { role: notice.error ? 'alert' : 'status', className: notice.error ? 'media-error' : undefined }, notice.text)
+      const [sessionExpired, setSessionExpired] = React.useState(null)
+      const submit = async event => {
+        event.preventDefault()
+        if (busyRef.current) return
+        busyRef.current = true
+        setAccountBusy(true); setMessage('')
+        try {
+          await withNewApiLock(async () => {
+          const response = challenge
+            ? await newApiRequest('/api/user/login/verify', { body: { flow_token: challenge.flow_token, method: '2fa', code: code.trim(), ...(reauthenticate ? { expectedAccountId: account?.id } : {}) } })
+            : await newApiRequest('/api/user/login', { body: { username: username.trim(), password, rememberPassword, ...(reauthenticate ? { expectedAccountId: account?.id } : {}) } })
+          setPassword(''); setCode('')
+          if (response.data?.require_verification) {
+            if (!response.data.methods?.some(item => item.method === '2fa' && item.available)) throw new Error('此账号需要其他登录验证方式，请联系站点管理员。')
+            setChallenge(response.data)
+          } else {
+            setChallenge(null)
+            if (reauthenticate) {
+              const session = response.data
+              if (session?.user?.id !== account?.id || typeof session.access_token !== 'string' || !(session.access_expires_at * 1000 > Date.now())) throw new Error('登录会话无效，请重新登录。')
+              newApiSession = { token: session.access_token, id: account.id, expiresAt: session.access_expires_at * 1000, rememberPassword: session.remember_password === true }
+              newApiNotice = ''
+              resolveLoginNotice()
+              setAutomaticLogin(newApiSession.rememberPassword)
+              setReauthenticate(false); setSessionExpired(false)
+              setMessage(newApiSession.rememberPassword ? '已保存密码，会话失效后会自动尝试重新登录。' : '已重新登录。')
+              return
+            }
+            let result
+            try { result = await configureNewApi(response.data, form, credentials, modelForm) }
+            catch (error) {
+              const id = response.data?.user?.id
+              if (Number.isSafeInteger(id) && id > 0 && form.getSnapshot().value?.newApiAccount?.id !== id) {
+                try { await newApiRequest('/api/user/auth/forget', { body: { userId: id } }) }
+                catch { throw new Error('登录配置失败，且本地登录凭据未清理，请重试。') }
+              }
+              throw error
+            }
+            newApiNotice = ''
+            resolveLoginNotice()
+            setSessionExpired(false)
+            setMessage(result.chatError ? `登录成功。图片、视频和语音合成模型已配置，对话模型同步失败：${result.chatError}` : `登录成功。已同步 ${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
+            if (result.chatError) notifyOperationError('对话模型同步失败', result.chatError)
+          }
+          })
+        } catch (error) {
+          const failure = challenge ? '两步验证失败' : '登录失败'
+          setChallenge(null); setPassword(''); setCode('')
+          const message = `${error.message || '请稍后重试。'}${challenge ? ' 请重新登录并获取验证码。' : ''}`
+          setMessage(`${failure}。${message}`, true)
+          notifyOperationError(failure, message)
+        } finally { busyRef.current = false; setAccountBusy(false) }
+      }
+      const refresh = async (mode = 'restore') => {
+        if (busyRef.current) return
+        busyRef.current = true; setAccountBusy(true); setMessage(mode === 'sync' ? '正在同步模型…' : mode === 'balance' ? '正在刷新余额…' : mode === 'token' ? '正在刷新令牌…' : '')
+        try {
+          await withNewApiLock(async () => {
+          if (form.getSnapshot().value?.newApiAccount?.id !== account.id) return
+          try {
+          const restoreSession = async () => {
+            const response = await newApiRequest('/api/user/auth/refresh', { body: { userId: account.id, ...(mode === 'token' ? { refreshModelToken: true } : {}) } })
+            const session = response.data
+            if (session?.user?.id !== account.id || typeof session.access_token !== 'string' || !Number.isFinite(session.access_expires_at) || session.access_expires_at * 1000 <= Date.now()) throw new Error('登录会话无效，请重新登录。')
+            newApiSession = { token: session.access_token, id: account.id, expiresAt: session.access_expires_at * 1000, rememberPassword: session.remember_password === true }
+            return session
+          }
+          if (mode === 'token') {
+            const session = await restoreSession()
+            resolveLoginNotice(account.id)
+            setAutomaticLogin(newApiSession.rememberPassword); setSessionExpired(false)
+            setMessage(session.model_token_error ? `登录会话已续期，模型令牌刷新失败：${session.model_token_error}` : '登录会话和模型令牌已刷新。', Boolean(session.model_token_error))
+            if (session.model_token_error) notifyOperationError('模型令牌刷新失败', session.model_token_error)
+            return
+          }
+          if (!newApiSession || newApiSession.id !== account.id || !(newApiSession.expiresAt > Date.now() + 30000)) await restoreSession()
+          let activeSession = newApiSession
+          let self
+          try { self = await newApiRequest('/api/user/self', { token: activeSession.token }) }
+          catch (error) {
+            if (!isExpiredNewApiSession(error)) throw error
+            await restoreSession()
+            activeSession = newApiSession
+            self = await newApiRequest('/api/user/self', { token: activeSession.token })
+          }
+          if (self.data?.id !== account.id) throw new Error('账户信息已变化，请重新登录。')
+          setAutomaticLogin(activeSession.rememberPassword === true)
+          const snapshot = form.getSnapshot()
+          if (snapshot.value?.newApiAccount?.id !== account.id) throw new Error('当前登录会话已更换，请刷新页面。')
+          resolveLoginNotice(account.id)
+          try { await ensureChatTimeouts(form, modelForm, account.id) } catch { /* Retry on the next session check. */ }
+          const needsCatalog = snapshot.value.newApiAccount.catalogVersion !== currentCatalogVersion
+          if (mode === 'background' && (!needsCatalog || !modelReady)) { setSessionExpired(false); return }
+          const status = await newApiRequest('/api/status')
+          const ok = await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...snapshot.value.newApiAccount, ...newApiAccount(self.data, status.data), chatSyncVersion: snapshot.value.newApiAccount.chatSyncVersion || 0, chatRoutesManaged: !!snapshot.value.newApiAccount.chatRoutesManaged } }], snapshot.revision)
+          if (!ok) throw new Error('余额未更新，请重试。')
+          setSessionExpired(false)
+          if (mode === 'sync' || (needsCatalog && modelReady)) {
+            const result = await configureNewApi({ access_token: activeSession.token, access_expires_at: activeSession.expiresAt / 1000, remember_password: activeSession.rememberPassword, user: self.data }, form, credentials, modelForm, account.id, { user: self.data, status: status.data })
+            setMessage(result.chatError ? `图片、视频和语音合成模型已更新；对话模型同步失败：${result.chatError}` : `模型同步完成：${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
+            if (result.chatError) notifyOperationError('对话模型同步失败', result.chatError)
+          } else if (snapshot.value.newApiAccount.chatSyncVersion !== currentChatSyncVersion) {
+            const chats = await syncExistingChat({ access_token: activeSession.token, access_expires_at: activeSession.expiresAt / 1000, user: self.data }, form, credentials, modelForm)
+            setMessage(`已同步 ${chats} 个对话模型。`)
+          } else if (mode === 'balance') setMessage('余额已更新。')
+          } catch (error) {
+            if (!isExpiredNewApiSession(error)) throw error
+            if (form.getSnapshot().value?.newApiAccount?.id !== account.id) return
+            notifyLoginRequired(account.id)
+            const routeError = await clearExpiredNewApiAccount(form, modelForm, account.id)
+            setSessionExpired(false); setChallenge(null); setPassword(''); setCode('')
+            setMessage(routeError ? `登录已失效，请重新登录。${routeError}` : '登录已失效，请重新登录。', true)
+          }
+          })
+        } catch (error) {
+          const loginRequired = /登录会话.*(?:重新登录|失效|无效)|登录已失效/.test(error.message || '')
+          if (loginRequired && form.getSnapshot().value?.newApiAccount?.id === account.id) {
+            newApiSession = null; setSessionExpired(true)
+            notifyLoginRequired(account.id, error.message)
+          } else setSessionExpired(null)
+          const title = { sync: '模型同步失败', balance: '刷新余额失败', token: '刷新令牌失败' }[mode]
+          setMessage(error.message || title || '无法验证账户登录状态，请稍后重试。', true, loginRequired ? undefined : title)
+        } finally { busyRef.current = false; setAccountBusy(false) }
+      }
+      const changeAutomaticLogin = async () => {
+        if (!automaticLogin || sessionExpired) {
+          setUsername(account?.username || ''); setRememberPassword(true)
+          setReauthenticate(true); setMessage('')
+          return
+        }
+        if (busyRef.current) return
+        busyRef.current = true; setAccountBusy(true)
+        try {
+          await withNewApiLock(() => newApiRequest('/api/user/auth/forget-password', { body: { userId: account.id } }))
+          if (newApiSession?.id === account.id) newApiSession = { ...newApiSession, rememberPassword: false }
+          setAutomaticLogin(false)
+          setMessage('已关闭自动登录，并删除本机保存的密码。')
+        } catch (error) { setMessage(error.message || '无法删除本机保存的密码。', true, '关闭自动登录失败') }
+        finally { busyRef.current = false; setAccountBusy(false) }
+      }
+      const logout = async () => {
+        if (busyRef.current) return
+        if (!form.getSnapshot().writable) { setMessage('当前配置不可写，无法退出登录。', true, '退出登录失败'); return }
+        busyRef.current = true; setAccountBusy(true); setMessage('')
+        try {
+          await withNewApiLock(async () => {
+          await newApiRequest('/api/user/auth/logout', { body: { userId: account.id } })
+          let routeError = ''
+          const currentAccount = form.getSnapshot().value?.newApiAccount
+          try { await writeChatRoutes(modelForm, account.id, [], true) } catch (error) { if (currentAccount?.chatRoutesManaged || currentAccount?.chatSyncVersion > 0) routeError = error.message || '对话模型配置未移除。' }
+          if (routeError) throw new Error(`会话已退出，但${routeError} 请再次点击退出登录。`)
+          newApiSession = null
+          setSessionExpired(true)
+          let saved = false
+          for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+            const snapshot = form.getSnapshot()
+            if (!snapshot.value?.newApiAccount) { saved = true; break }
+            if (snapshot.value.newApiAccount.id !== account.id) throw new Error('当前登录会话已更换，请刷新页面。')
+            if (!snapshot.writable) break
+            saved = await form.mutate([{ op: 'set', path: ['newApiAccount'], value: null }], snapshot.revision)
+          }
+          if (!saved) throw new Error('会话已退出，但配置未保存，请再次点击退出登录。')
+          newApiNotice = ''
+          if (!form.getSnapshot().value?.newApiAccount) notifyAccountSignedOut(account.id)
+          setChallenge(null); setPassword(''); setCode(''); setSessionExpired(false)
+          setMessage('已退出登录。')
+          })
+        } catch (error) { newApiSession = null; setSessionExpired(true); setMessage(error.message || '请稍后重试。', true, '退出登录失败') }
+        finally { busyRef.current = false; setAccountBusy(false) }
+      }
+      React.useEffect(() => { if (account?.id) void refresh() }, [account?.id])
+      React.useEffect(() => {
+        if (!background || !account?.id) return
+        const timer = setInterval(() => { void refresh('background') }, 60000)
+        return () => clearInterval(timer)
+      }, [account?.id, background])
+      React.useEffect(() => { if (!account?.id && newApiNotice) setMessage(newApiNotice, true) }, [account?.id])
+      React.useEffect(() => {
+        if (account?.id && (account.chatSyncVersion !== currentChatSyncVersion || account.catalogVersion !== currentCatalogVersion) && modelReady && !busy && !busyRef.current && retryAccount.current !== account.id) {
+          retryAccount.current = account.id
+          void refresh()
+        }
+      }, [account?.id, account?.chatSyncVersion, account?.catalogVersion, modelReady, busy])
+      React.useEffect(() => {
+        if (!loginRequest || !account?.id) return
+        setUsername(account.username || '')
+        setPassword(''); setCode(''); setChallenge(null)
+        setRememberPassword(automaticLogin === true)
+        setReauthenticate(true)
+      }, [loginRequest])
+      if (account && !reauthenticate) {
+        const name = account.username || '模型服务用户'
+        const connection = sessionExpired === null ? (busy ? '正在验证登录状态…' : '登录状态待确认') : sessionExpired ? '需要重新登录' : '已登录'
+        const updated = Number.isFinite(account.updatedAt) ? new Date(account.updatedAt).toLocaleString('zh-CN', { hour12: false }) : ''
+        const menuAction = (label, action, disabled = false) => h(MenuItemButton, {
+          disabled: busy || disabled,
+          onSelect: () => { setAccountMenu(false); action() },
+        }, label)
+        return h('section', { className: 'media-newapi media-newapi-account', 'aria-label': '模型服务账户' },
+          h('div', { className: 'media-account-main' },
+            h('div', { className: 'media-account-identity' },
+              h('span', { className: 'media-account-avatar', 'aria-hidden': true }, Array.from(name.trim())[0]?.toUpperCase() || '?'),
+              h('div', { className: 'media-account-name' }, h('strong', null, name),
+                h('span', { className: 'media-account-status', role: 'status' },
+                  h('i', { className: `media-account-indicator ${sessionExpired === false ? 'is-connected' : sessionExpired === true ? 'is-expired' : ''}`, 'aria-hidden': true }), connection))),
+            h('div', { className: 'media-account-balance' }, h('span', { className: 'media-account-label' }, '可用余额'), h('strong', null, formatNewApiBalance(account)),
+              updated && h('span', { className: 'media-account-updated' }, `更新于 ${updated}`)),
+            !background && h('div', { className: 'media-account-actions' },
+              h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: sessionExpired ? changeAutomaticLogin : () => refresh('sync') }, sessionExpired ? '重新登录' : '同步模型'),
+              h(Menu, { open: accountMenu, onClose: () => setAccountMenu(false), align: 'end', portal: true, autoFocus: true,
+                anchor: h('button', { type: 'button', className: 'media-account-more', disabled: busy, 'aria-label': '账户操作', title: '账户操作', 'aria-haspopup': 'menu', 'aria-expanded': accountMenu, onClick: () => setAccountMenu(open => !open) }, '•••') },
+                menuAction('刷新余额', () => refresh('balance')),
+                menuAction('刷新令牌', () => refresh('token')),
+                !sessionExpired && menuAction(automaticLogin ? '关闭自动登录' : '设置自动登录', changeAutomaticLogin, automaticLogin === null),
+                menuAction('退出登录', logout, !form.getSnapshot().writable)))),
+          feedback)
+      }
+      return h('form', { className: 'media-newapi', onSubmit: submit },
+        h('a', { className: 'media-gateway-link', href: newApiBase, target: '_blank', rel: 'noopener noreferrer' }, '打开账户中心 ↗'),
+        h('p', { role: 'status' }, challenge ? '此账号需要两步验证。' : reauthenticate ? '请确认账户密码。' : '账户未登录'),
+        challenge ? h('label', null, '两步验证码或备用码', h('input', { required: true, autoComplete: 'one-time-code', value: code, onChange: e => setCode(e.target.value) }))
+          : h(React.Fragment, null,
+              h('label', null, '用户名或邮箱', h('input', { required: true, autoComplete: 'username', readOnly: reauthenticate, value: username, onChange: e => setUsername(e.target.value) })),
+              h('label', null, '密码', h('input', { required: true, type: 'password', autoFocus: Boolean(reauthenticate && loginRequest), autoComplete: 'current-password', value: password, onChange: e => setPassword(e.target.value) })),
+              h('label', { className: 'media-newapi-remember' }, h('input', { type: 'checkbox', checked: rememberPassword, onChange: e => setRememberPassword(e.target.checked) }), '在本机记住密码并自动登录')),
+        h('div', { className: 'media-newapi-actions' }, (challenge || reauthenticate) && h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: () => { if (!challenge) setReauthenticate(false); setChallenge(null); setCode(''); setPassword('') } }, '返回'), h('button', { type: 'submit', className: 'media-form-button media-form-primary', disabled: busy }, busy ? (challenge ? '正在验证…' : '正在登录…') : challenge ? '验证并连接' : reauthenticate ? '确认登录' : '登录并连接')),
+        feedback)
+    }
+
+    function NewApiSessionMonitor({ form, credentials, modelForm }) {
+      const snapshot = React.useSyncExternalStore(form.subscribe.bind(form), form.getSnapshot.bind(form), form.getSnapshot.bind(form))
+      const modelSnapshot = React.useSyncExternalStore(modelForm.subscribe.bind(modelForm), modelForm.getSnapshot.bind(modelForm), modelForm.getSnapshot.bind(modelForm))
+      const ready = React.useSyncExternalStore(subscribeNewApiRemote, () => Boolean(newApiRemote?.deepImageNewApi), () => false)
+      const accountId = snapshot.value?.newApiAccount?.id ?? null
+      const previousAccount = React.useRef(undefined)
+      React.useEffect(() => {
+        if (snapshot.status !== 'ready') return
+        const previousId = previousAccount.current
+        previousAccount.current = accountId
+        if (previousId && !accountId) {
+          if (newApiSession?.id === previousId) newApiSession = null
+          if (operationNotices.login?.accountId !== previousId) notifyAccountSignedOut(previousId)
+        } else if (accountId && previousId !== undefined && previousId !== accountId) {
+          resolveLoginNotice()
+        }
+      }, [snapshot.status, accountId])
+      return h(React.Fragment, null, h(OperationNotices),
+        ready && snapshot.status === 'ready' && h('div', { hidden: true }, h(NewApiLogin, { form, credentials, modelForm, modelReady: modelSnapshot.status === 'ready' && modelSnapshot.writable, account: snapshot.value?.newApiAccount, onBusyChange: () => {}, background: true })))
+    }
+
+    let updateRemote
+    let updateManager
+    let updateOperationInProgress = false
+    let uninstallScheduled = false
+    const updateRemoteListeners = new Set()
+    const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse: value => value }) }
+    const updateDescriptor = { id: 'deepimage/update-request', service: 'deepImageUpdate', namespace: 'deepImageUpdate', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: updateCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#update-response', create: () => ({ parse: value => value }) } }
+    async function updateRequest(input) {
+      if (!updateRemote?.deepImageUpdate) throw new Error('更新服务尚未就绪，请稍后重试。')
+      const response = await updateRemote.deepImageUpdate.request(input)
+      if (!response.ok) throw new Error(response.error?.message || '更新请求失败。')
+      return response.value
+    }
+
+    const updatePendingKey = 'deepimage-update-pending'
+    function readPendingUpdate() {
+      try {
+        const value = JSON.parse(sessionStorage.getItem(updatePendingKey) || 'null')
+        return typeof value?.version === 'string' && /^\d+\.\d+\.\d+$/.test(value.version) ? value : null
+      } catch { return null }
+    }
+    function writePendingUpdate(value) {
+      try { if (value) sessionStorage.setItem(updatePendingKey, JSON.stringify(value)); else sessionStorage.removeItem(updatePendingKey) } catch {}
+    }
+
+    let updateActivity = { progress: null, result: '' }
+    const updateProgressListeners = new Set()
+    function subscribeUpdateProgress(listener) {
+      updateProgressListeners.add(listener)
+      return () => updateProgressListeners.delete(listener)
+    }
+    function getUpdateActivity() { return updateActivity }
+    function setUpdateActivity(progress, result = '') {
+      updateActivity = { progress, result }
+      for (const listener of updateProgressListeners) listener()
+    }
+
+    function watchUpdateProgress(version) {
+      let stopped = false, timer
+      const poll = async () => {
+        try {
+          const { progress } = await updateRequest({ action: 'progress' })
+          if (!stopped && progress?.version === version) setUpdateActivity(progress)
+        } catch {}
+        if (!stopped) timer = setTimeout(poll, 500)
+      }
+      void poll()
+      return () => { stopped = true; clearTimeout(timer) }
+    }
+
+    function UpdateProgress({ progress }) {
+      const label = {
+        starting: '正在准备下载更新包…',
+        downloading: '正在下载更新包',
+        verifying: '正在校验更新包…',
+        preparing: '正在准备安装…',
+        installing: '正在安装更新…',
+      }[progress.stage]
+      if (!label) return null
+      const percent = progress.stage === 'downloading' && progress.total > 0
+        ? Math.min(100, Math.floor(progress.received / progress.total * 100))
+        : null
+      const size = bytes => `${(bytes / 1_000_000).toFixed(1)} MB`
+      return h('div', { className: 'media-update-progress' },
+        h('p', { className: 'media-update-message' }, h('span', { role: 'status' }, label),
+          progress.stage === 'downloading' && h('span', null, percent === null
+            ? ` · 已下载 ${size(progress.received)}`
+            : ` · ${percent}%（${size(progress.received)} / ${size(progress.total)}）`)),
+        h('progress', { max: 100, ...(percent !== null && { value: percent }), 'aria-label': label,
+          style: { display: 'block', width: '100%', height: 8, margin: '8px 0 0', accentColor: 'var(--dsw-alias-brand-text, #4263d9)' } }))
+    }
+
+    function UninstallPanel({ locked, lockedRef }) {
+      const [confirm, setConfirm] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState(uninstallScheduled ? '请完全退出 Harness，退出后将自动卸载和清理。' : '')
+      const [error, setError] = React.useState(false)
+      const unavailable = locked || busy || uninstallScheduled
+      const uninstall = async () => {
+        if (unavailable || lockedRef?.current || updateOperationInProgress) return
+        updateOperationInProgress = true
+        setBusy(true)
+        setMessage('')
+        setError(false)
+        try {
+          const result = await updateRequest({ action: 'uninstall' })
+          setConfirm(false)
+          if (result.scheduled) {
+            uninstallScheduled = true
+            setMessage('请完全退出 Harness，退出后将自动卸载和清理。请等卸载完成后再打开。')
+          } else if (result.removed) {
+            uninstallScheduled = true
+            setError(Boolean(result.failures?.length))
+            setMessage(result.failures?.length ? `插件已卸载，部分文件清理失败：${result.failures.join('、')}。` : result.restartRequired ? '插件已卸载，请重启 Harness。' : '插件和专用依赖已清理。')
+          } else throw new Error('未能确认卸载结果。')
+        } catch (failure) {
+          const message = failure.message || '请稍后重试。'
+          setError(true); setMessage(message)
+          notifyOperationError('卸载插件失败', message)
+        }
+        finally { updateOperationInProgress = false; setBusy(false) }
+      }
+      return h('section', { className: 'media-update media-uninstall', 'aria-label': '卸载插件' },
+        h('div', { className: 'media-update-head' }, h('div', null, h('strong', null, '卸载 deepOperation'), h('p', null, '清理插件专用依赖和下载缓存，保留创作内容、账号数据及共用依赖。')),
+          !confirm && h('button', { type: 'button', className: 'media-form-button', disabled: unavailable, onClick: () => { if (!lockedRef?.current && !updateOperationInProgress) setConfirm(true) } }, '卸载插件')),
+        confirm && h('div', { className: 'media-form-actions', role: 'group', 'aria-label': '确认卸载 deepOperation' },
+          h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: () => setConfirm(false) }, '取消'),
+          h('button', { type: 'button', className: 'media-form-button', disabled: unavailable, onClick: uninstall }, busy ? '正在卸载…' : '确认卸载')),
+        message && h('p', { role: error ? 'alert' : 'status', className: 'media-uninstall-message' }, message))
+    }
+
+    function UpdatePanel({ showUninstall = true } = {}) {
+      const [status, setStatus] = React.useState(null)
+      const [message, setMessage] = React.useState('')
+      const [pendingMessage, setPendingMessage] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const { progress, result: updateResult } = React.useSyncExternalStore(subscribeUpdateProgress, getUpdateActivity, getUpdateActivity)
+      const busyRef = React.useRef(false)
+      React.useEffect(() => {
+        const pending = readPendingUpdate()
+        if (!pending) return
+        let active = true, timer, attempts = 0
+        setPendingMessage('正在确认更新结果…')
+        const recover = async () => {
+          try {
+            const current = await updateRequest({ action: 'status' })
+            if (!active) return
+            if (current.version === pending.version) {
+              writePendingUpdate(null)
+              setPendingMessage(`已更新到 ${pending.version}。`)
+              return
+            }
+          } catch {}
+          if (!active) return
+          if (++attempts < 12) timer = setTimeout(recover, 250)
+          else if (pending.scheduled) setPendingMessage('已安排更新，请从托盘完全退出 Harness，等待更新完成后再打开。')
+          else { writePendingUpdate(null); setPendingMessage('未能确认更新结果，请重新检查版本。') }
+        }
+        void recover()
+        return () => { active = false; clearTimeout(timer) }
+      }, [])
+      const check = async (interactive = false) => {
+        if (busyRef.current || getUpdateActivity().progress) return
+        if (interactive) setUpdateActivity(null)
+        busyRef.current = true; setBusy(true); setMessage('')
+        try {
+          const value = await updateRequest({ action: 'check' })
+          setStatus(value)
+          setMessage(value.linked ? '当前是本地开发链接；请更新源码后重启开发预览。' : value.available ? `发现新版本 ${value.latest}。` : `当前已是最新版本 ${value.version}。`)
+        } catch (error) {
+          try { const current = await updateRequest({ action: 'status' }); setStatus(old => old || current) } catch {}
+          const message = error.message || '检查更新失败，请重试。'
+          setMessage(message)
+          if (interactive) notifyOperationError('检查更新失败', message)
+        }
+        finally { busyRef.current = false; setBusy(false) }
+      }
+      React.useEffect(() => {
+        const ready = () => { if (updateRemote?.deepImageUpdate) void check() }
+        updateRemoteListeners.add(ready)
+        ready()
+        return () => { updateRemoteListeners.delete(ready) }
+      }, [])
+      const install = async () => {
+        if (busyRef.current || updateOperationInProgress || uninstallScheduled || !status?.available) return
+        const version = status.latest
+        updateOperationInProgress = true
+        setPendingMessage('')
+        setMessage('')
+        setUpdateActivity({ version, stage: 'starting' })
+        const preparation = updateRequest({ action: 'prepare', version })
+        const stopWatching = watchUpdateProgress(version)
+        let outcome = ''
+        try {
+          const prepared = await preparation
+          stopWatching()
+          if (prepared.scheduled) {
+            writePendingUpdate({ version: prepared.version, scheduled: true })
+            setStatus(old => ({ ...old, available: false }))
+            outcome = `已准备 ${prepared.version}。请从托盘完全退出 Harness，等待更新完成后再打开。更新日志保存在 ${prepared.logPath}`
+            return
+          }
+          if (!updateManager) throw new Error('当前 Harness 未提供插件管理服务。')
+          setUpdateActivity({ version, stage: 'installing' })
+          writePendingUpdate({ version: prepared.version })
+          const result = await updateManager.installBundle(prepared.path, { enabled: prepared.enabled })
+          if (!result.ok) throw new Error(result.error?.message || '插件更新失败。')
+          const value = result.value
+          if (value.application === 'failed' || value.application === 'cancelled' || value.error) throw new Error(value.error?.message || '插件更新失败，请在插件管理器中查看详情。')
+          setStatus(null)
+          if (value.application !== 'applied') writePendingUpdate(null)
+          outcome = value.application === 'applied' ? `已更新到 ${prepared.version}。` : value.application === 'overridden' ? '更新已保存，但被其他配置覆盖，请在插件管理器中检查。' : `已安装 ${prepared.version}，请重启 DeepSeek Harness 以完成更新。`
+        } catch (error) {
+          outcome = error.message || '请稍后重试。'
+          writePendingUpdate(null)
+          notifyOperationError('更新插件失败', outcome)
+        }
+        finally {
+          stopWatching()
+          updateOperationInProgress = false
+          setUpdateActivity(null, outcome)
+        }
+      }
+      return h(React.Fragment, null, h('section', { className: 'media-update', 'aria-label': '插件更新' },
+        h('div', { className: 'media-update-head' }, h('div', null, h('strong', null, '插件更新'), h('p', null, status ? `当前 ${status.version} · ${status.edition === 'integrated' ? '整合版' : status.edition === 'newapi' ? '封装版' : '开源版'}` : '检查当前版本的更新。')),
+          progress || status?.available ? h('button', { type: 'button', className: 'media-form-button media-form-primary', disabled: busy || Boolean(progress), onClick: install }, `更新到 ${progress?.version || status.latest}`) : h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: () => check(true) }, busy ? '检查中…' : '检查更新')),
+        pendingMessage && h('p', { className: 'media-update-message', role: 'status' }, pendingMessage),
+        progress ? h(UpdateProgress, { progress }) : (updateResult || message) && h('p', { className: 'media-update-message', role: 'status' }, updateResult || message),
+        status?.latest && h('div', { className: 'media-release-notes' }, h('strong', null, `版本 ${status.latest} 更新说明`), status.notes ? h('pre', null, status.notes) : h('p', null, '此版本暂无更新说明。'),
+          h('a', { href: status.releaseUrl, target: '_blank', rel: 'noopener noreferrer' }, status.edition === 'integrated' ? '查看版本说明' : '查看 GitHub Release'))),
+        showUninstall && h(UninstallPanel, { locked: Boolean(progress) }))
+    }
+
+    function GeneratedImage({ attachment, loadImage, alt = '生成的图片' }) {
+      const [url, setUrl] = React.useState(() => loadImage.peek?.(attachment) || '')
+      const [failed, setFailed] = React.useState(false)
+      React.useEffect(() => {
+        let active = true
+        setUrl(loadImage.peek?.(attachment) || '')
+        setFailed(false)
+        loadImage(attachment).then(value => { if (active) setUrl(value) }, () => { if (active) setFailed(true) })
+        return () => { active = false }
+      }, [attachment, loadImage])
+      return url && !failed ? h('img', { className: 'deepimage-result-image', src: url, alt, onError: () => setFailed(true) })
+        : h('p', null, failed ? '图片加载失败，请查看工具详情。' : '正在加载图片…')
+    }
+
+    function GeneratedUrlImage({ url, alt = '生成的图片' }) {
+      const [failed, setFailed] = React.useState(false)
+      React.useEffect(() => { setFailed(false) }, [url])
+      return failed ? h('p', null, '图片链接已失效或无法访问，请查看工具详情。')
+        : h('img', { src: url, alt, loading: 'lazy', onError: () => setFailed(true) })
+    }
+
+    function generatedImages(calls) {
+      const images = []
+      const visit = call => {
+        if (!call) return
+        const imageResult = call.name === 'generate_image' || (!call.name && (call.content || []).some(part => part?.type === 'text' && typeof part.text === 'string' && /^Image generated with .+\./.test(part.text)))
+        if (call.kind === 'tool-result' && imageResult && !call.isError) {
+          const content = call.content || []
+          const hasAttachments = content.some(part => part?.type === 'image' && part.attachment)
+          for (const [index, part] of content.entries()) {
+            if (part?.type === 'image' && part.attachment) images.push({ attachment: part.attachment, key: `${call.callId}:${part.attachment.attachmentId}:${index}` })
+            else if (part?.type === 'text' && typeof part.text === 'string') {
+              const numbered = /^Image #\d+ URL: (https?:\/\/\S+)$/m.exec(part.text)
+              const legacy = !hasAttachments && /^Image URL: (https?:\/\/\S+)$/m.exec(part.text)
+              const match = numbered || legacy
+              if (match) images.push({ url: match[1], key: `${call.callId}:${match[1]}:${index}` })
+            }
+          }
+        }
+        for (const child of call.subCalls || []) visit(child)
+      }
+      for (const entry of calls) visit(entry.root)
+      return images
+    }
+
+    function TurnGeneratedImages({ turn, sessionId, useChat, uiConversation }) {
+      const nodes = useChat(snapshot => snapshot.nodes)
+      const source = React.useMemo(() => nodes.turnDataSource(turn.turn, 'tool-call'), [nodes, turn.turn])
+      const calls = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+      const loadImage = React.useMemo(() => Object.assign(
+        attachment => uiConversation.imageUrl(sessionId, attachment),
+        { peek: attachment => uiConversation.peekImageUrl(sessionId, attachment) },
+      ), [uiConversation, sessionId])
+      const images = generatedImages(calls)
+      const [selectedKey, setSelectedKey] = React.useState('')
+      if (!images.length) return null
+      const selected = images.find(image => image.key === selectedKey) || images[0]
+      const renderImage = (image, alt) => image.attachment
+        ? h(GeneratedImage, { attachment: image.attachment, loadImage, alt })
+        : h(GeneratedUrlImage, { url: image.url, alt })
+      return h('div', { className: 'deepimage-turn-images', 'aria-label': '生成的图片' },
+        h('style', null, `
+          .deepimage-turn-images{display:flex;gap:16px;align-items:flex-start;width:min(100%,720px);margin:10px 0}
+          .deepimage-gallery-main{flex:1;min-width:0;overflow:hidden;border-radius:20px;background:var(--dsw-alias-settings-card-fill,#f2f2f2)}
+          .deepimage-gallery-main img{display:block;width:100%;max-height:680px;object-fit:contain;border-radius:20px}
+          .deepimage-gallery-thumbs{display:flex;flex-direction:column;gap:10px;max-height:680px;overflow-y:auto;flex:0 0 94px;padding:3px}
+          .deepimage-gallery-thumb{display:block;box-sizing:border-box;overflow:hidden;width:88px;aspect-ratio:1;border:2px solid transparent;border-radius:16px;padding:0;background:var(--dsw-alias-settings-card-fill,#eee);cursor:pointer}
+          .deepimage-gallery-thumb[aria-pressed=true]{border-color:#438bff;box-shadow:0 0 0 2px #438bff}
+          .deepimage-gallery-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+          .deepimage-turn-images p{margin:12px;color:var(--dsw-alias-label-secondary,#6b7280)}
+          @media(max-width:520px){.deepimage-turn-images{flex-direction:column}.deepimage-gallery-main{width:100%}.deepimage-gallery-thumbs{flex-direction:row;max-width:100%;max-height:none;overflow-x:auto;flex:initial;box-sizing:border-box}.deepimage-gallery-thumb{flex:0 0 66px;width:66px}}
+        `),
+        h('div', { className: 'deepimage-gallery-main', key: selected.key }, renderImage(selected, '生成的图片')),
+        images.length > 1 && h('div', { className: 'deepimage-gallery-thumbs', 'aria-label': '选择图片' },
+          ...images.map((image, index) => h('button', { key: image.key, type: 'button', className: 'deepimage-gallery-thumb', 'aria-label': `查看第 ${index + 1} 张图片`, 'aria-pressed': image.key === selected.key, onClick: () => setSelectedKey(image.key) }, renderImage(image, '')))))
+    }
+
+    let videoPreviewRemote
+    let videoPreviewMountFailed = false
+    const videoPreviewListeners = new Set()
+    const videoPreviewCodec = { mode: 'strict', typeSymbol: 'deepoperation#video-preview-request', create: () => ({ parse: value => value }) }
+    const videoPreviewDescriptor = { id: 'deepoperation/video-preview', service: 'deepOperationVideoPreview', namespace: 'deepOperationVideoPreview', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: videoPreviewCodec }], result: { mode: 'strict', typeSymbol: 'deepoperation#video-preview-response', create: () => ({ parse: value => value }) } }
+    async function previewRequest(input) {
+      if (!videoPreviewRemote?.deepOperationVideoPreview) throw new Error('视频预览服务尚未就绪。')
+      const response = await videoPreviewRemote.deepOperationVideoPreview.request(input)
+      if (!response.ok) throw new Error(response.error?.message || '视频预览失败。')
+      return response.value
+    }
+    function generatedVideos(calls) {
+      const videos = [], seen = new Set()
+      const visit = call => {
+        if (!call) return
+        const content = call.content || []
+        const videoResult = ['generate_video', 'check_video_task'].includes(call.name) || (!call.name && content.some(part => part?.type === 'text' && /^Video generation completed with /.test(part.text || '')))
+        if (call.kind === 'tool-result' && videoResult && !call.isError) for (const part of content) {
+          let video
+          if (part?.type === 'file' && part.attachment && /\.(mp4|webm|mov)$/i.test(part.attachment.name || '')) video = { attachment: part.attachment, key: `file:${part.attachment.attachmentId}` }
+          if (part?.type === 'text' && typeof part.text === 'string') {
+            const match = /^Video URL: (https?:\/\/\S+)$/m.exec(part.text)
+            if (match) { try { const url = new URL(match[1]); if (!url.username && !url.password && ['http:', 'https:'].includes(url.protocol)) video = { url: url.href, key: `url:${url.href}` } } catch {} }
+          }
+          if (video && !seen.has(video.key)) { seen.add(video.key); videos.push(video) }
+        }
+        for (const child of call.subCalls || []) visit(child)
+      }
+      for (const entry of calls) visit(entry.root)
+      return videos
+    }
+    function GeneratedVideo({ video }) {
+      const [url, setUrl] = React.useState(video.url || '')
+      const [error, setError] = React.useState('')
+      const [ready, setReady] = React.useState(Boolean(videoPreviewRemote?.deepOperationVideoPreview))
+      const [unavailable, setUnavailable] = React.useState(videoPreviewMountFailed)
+      const [progress, setProgress] = React.useState(0)
+      React.useEffect(() => {
+        const update = () => { setReady(Boolean(videoPreviewRemote?.deepOperationVideoPreview)); setUnavailable(videoPreviewMountFailed) }
+        videoPreviewListeners.add(update); update()
+        return () => videoPreviewListeners.delete(update)
+      }, [])
+      React.useEffect(() => {
+        if (video.url) { setUrl(video.url); return }
+        if (!video.attachment || !ready) return
+        let active = true, handle, blobUrl
+        setUrl(''); setError(''); setProgress(0)
+        ;(async () => {
+          try {
+            const opened = await previewRequest({ action: 'open', attachment: video.attachment })
+            handle = opened.handle
+            const chunks = []
+            while (active) {
+              const part = await previewRequest({ action: 'read', handle })
+              if (!active) break
+              if (part.data) { const raw = atob(part.data); const bytes = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i); chunks.push(bytes) }
+              setProgress(part.bytes ? Math.floor(part.read / part.bytes * 100) : 0)
+              if (part.done) { handle = undefined; const mime = /\.webm$/i.test(video.attachment.name) ? 'video/webm' : /\.mov$/i.test(video.attachment.name) ? 'video/quicktime' : 'video/mp4'; blobUrl = URL.createObjectURL(new Blob(chunks, { type: mime })); setUrl(blobUrl); break }
+            }
+          } catch (err) { if (active) setError(err.message || '视频加载失败。') }
+          finally { if (handle) void previewRequest({ action: 'close', handle }).catch(() => {}) }
+        })()
+        return () => { active = false; if (blobUrl) URL.revokeObjectURL(blobUrl) }
+      }, [video.key, ready])
+      return h('div', { className: 'deepimage-video-preview' }, url
+        ? h('video', { controls: true, playsInline: true, preload: 'metadata', src: url, onError: () => setError('视频无法播放，请检查视频格式或链接。') })
+        : h('p', { role: 'status' }, error || (unavailable ? '视频预览服务不可用，请查看工具返回的文件。' : ready ? `正在加载视频${progress ? ` ${progress}%` : '…'}` : '正在连接视频预览服务…')),
+        url && error && h('p', { role: 'alert' }, error))
+    }
+    function TurnGeneratedVideos({ turn, sessionId, useChat }) {
+      const nodes = useChat(snapshot => snapshot.nodes)
+      const source = React.useMemo(() => nodes.turnDataSource(turn.turn, 'tool-call'), [nodes, turn.turn])
+      const calls = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+      const videos = generatedVideos(calls)
+      if (!videos.length) return null
+      return h('div', { className: 'deepimage-turn-videos', 'aria-label': '生成的视频' },
+        h('style', null, '.deepimage-turn-videos{display:grid;gap:12px;width:min(100%,720px);margin:10px 0}.deepimage-video-preview video{display:block;max-width:100%;max-height:680px;width:100%;border-radius:16px;background:#111}.deepimage-video-preview p{color:var(--dsw-alias-label-secondary,#6b7280)}'),
+        ...videos.map(video => h(GeneratedVideo, { key: video.key, video })))
+    }
+
+    const activeMediaCalls = new Set()
+    function MediaToolView({ phase, block, loadImage, inspect, openFile, kind = 'image' }) {
+      const [now, setNow] = React.useState(() => Date.now())
+      const progress = Math.min(95, Math.floor(95 * (1 - Math.exp(-Math.max(0, now - block.time) / 60000))))
+      const video = kind === 'video'
+      const label = video ? '视频' : '图片'
+      const elapsed = Math.max(0, Math.floor((now - block.time) / 1000))
+      const elapsedText = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`
+      const content = phase === 'result' && Array.isArray(block.content) ? block.content : []
+      const outcome = content.find(part => part?.type === 'text' && /^Video outcome: /.test(part.text || ''))?.text.slice(15)
+      const hostPath = video && content.map(part => part?.text || '').join('\n').match(/Host file path: ([^\r\n]+)/)?.[1]
+      const failed = block.isError || outcome === 'failure'
+      const completed = !video || outcome === 'success' || content.some(part => part?.type === 'file' || /^Video URL: https?:/.test(part?.text || ''))
+      const failureReason = failed && content.find(part => part?.type === 'text' && typeof part.text === 'string' && !part.text.startsWith('Video outcome: '))?.text
+      React.useEffect(() => {
+        if (phase === 'start') {
+          if (block.callId) {
+            if (activeMediaCalls.size >= 128) activeMediaCalls.delete(activeMediaCalls.values().next().value)
+            activeMediaCalls.add(block.callId)
+          }
+          setNow(Date.now())
+          const timer = setInterval(() => setNow(Date.now()), 1000)
+          return () => clearInterval(timer)
+        }
+        if (phase === 'result' && activeMediaCalls.delete(block.callId) && failed) {
+          notifyOperationError(`${label}生成失败`, failureReason || '请查看工具详情。')
+        }
+      }, [phase, block.callId, failed, failureReason, label])
+      return h('div', { className: 'deepimage-tool' },
+        h('style', null, `
+          .deepimage-tool{max-width:356px;margin:8px 0;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/22px sans-serif)}
+          .deepimage-loading{position:relative;overflow:hidden;width:100%;aspect-ratio:1;border-radius:30px;background:var(--dsw-alias-settings-card-fill,#f2f2f2)}
+          .deepimage-dots{position:absolute;inset:0;background-image:radial-gradient(circle,rgba(90,97,110,.43) 1px,transparent 1.2px);background-size:12px 12px;mask-image:radial-gradient(ellipse at 67% 48%,#000 0%,transparent 70%);-webkit-mask-image:radial-gradient(ellipse at 67% 48%,#000 0%,transparent 70%);animation:deepimage-pulse 3s ease-in-out infinite alternate}
+          .deepimage-status{position:absolute;right:28px;bottom:28px;display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:112px;min-height:58px;padding:6px 14px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l4,#dedede);border-radius:999px;background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 4px 12px rgba(0,0,0,.06);color:var(--dsw-alias-brand-text,#0068cf)}
+          .deepimage-percent{font-size:28px;line-height:30px;font-variant-numeric:tabular-nums}.deepimage-estimate{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary,#6b7280)}
+          .deepimage-result{overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,inherit)}.deepimage-result p{margin:4px 0;white-space:pre-wrap}.deepimage-result-image{display:block;max-width:100%;height:auto;border-radius:12px;margin:8px 0}.deepimage-inspect{font:inherit;color:inherit;background:transparent;border:0;padding:4px 0;cursor:pointer;text-decoration:underline}
+          @keyframes deepimage-pulse{from{opacity:.45;transform:scale(.98)}to{opacity:1;transform:scale(1.02)}}
+          @media(prefers-reduced-motion:reduce){.deepimage-dots{animation:none}}
+        `),
+        phase !== 'result'
+          ? h('div', { className: 'deepimage-loading', role: 'status', 'aria-label': phase === 'start' ? (video ? `正在生成视频，已等待 ${elapsedText}` : '正在生成图片，显示的百分比为估算进度') : `正在准备生成${label}` },
+              h('div', { className: 'deepimage-dots', 'aria-hidden': true }),
+              h('div', { className: 'deepimage-status', 'aria-hidden': true },
+                phase === 'start' ? (video ? h(React.Fragment, null, h('span', null, '视频生成中'), h('span', { className: 'deepimage-estimate' }, `已等待 ${elapsedText}`)) : h(React.Fragment, null, h('span', { className: 'deepimage-percent' }, `${progress}%`), h('span', { className: 'deepimage-estimate' }, '估算进度'))) : h('span', null, '准备中…')))
+          : h('div', { className: 'deepimage-result' },
+              h('strong', null, failed ? `${label}生成失败` : completed ? `${label}生成完成` : '视频任务尚未完成'),
+              ...content.filter(part => (block.isError || (part?.type !== 'image' && (!video || part?.type !== 'file'))) && !(video && part?.type === 'text' && /^Video outcome: /.test(part.text || ''))).map((part, index) => part?.type === 'image' && part.attachment
+                ? h(GeneratedImage, { key: index, attachment: part.attachment, loadImage })
+                : part?.type === 'text' && typeof part.text === 'string'
+                  ? h('p', { key: index }, part.text)
+                  : h('p', { key: index }, JSON.stringify(part))),
+              hostPath && openFile && h('button', { type: 'button', className: 'deepimage-inspect', onClick: () => openFile(hostPath) }, '打开视频文件'),
+              inspect && h('button', { type: 'button', className: 'deepimage-inspect', onClick: inspect }, '查看工具详情')))
+    }
+
+    function ImageToolView(props) { return h(MediaToolView, { ...props, kind: 'image' }) }
+    function VideoToolView(props) { return h(MediaToolView, { ...props, kind: 'video' }) }
+
+    let skillsRemote
+    const skillsRemoteListeners = new Set()
+    let officialSkillsRemote
+    const officialSkillsRemoteListeners = new Set()
+    const officialSkillsCodec = { mode: 'strict', typeSymbol: 'deepimage#skills-request', create: () => ({ parse: value => value }) }
+    const officialSkillsDescriptor = { id: 'deepimage/skills-request', service: 'deepImageSkills', namespace: 'deepImageSkills', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: officialSkillsCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#skills-response', create: () => ({ parse: value => value }) } }
+    async function officialSkillsRequest(input) {
+      if (!officialSkillsRemote?.deepImageSkills) throw new Error('官网技能服务尚未就绪，请稍后重试。')
+      const response = await officialSkillsRemote.deepImageSkills.request(input)
+      if (!response.ok) throw new Error(response.error?.message || '官网技能请求失败。')
+      return response.value
+    }
+    const skillCodec = { mode: 'strict', typeSymbol: 'deepoperation#skill-request', create: () => ({ parse: value => value }) }
+    const skillDescriptor = { id: 'deepoperation/skill-request', service: 'deepOperationSkills', namespace: 'deepOperationSkills', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: skillCodec }], result: { mode: 'strict', typeSymbol: 'deepoperation#skill-response', create: () => ({ parse: value => value }) } }
+    async function skillRequest(input) {
+      if (!skillsRemote?.deepOperationSkills) throw new Error('技能服务尚未就绪，请稍后重试。')
+      const response = await skillsRemote.deepOperationSkills.request(input)
+      if (!response.ok) throw new Error(response.error?.message || '技能请求失败。')
+      return response.value
+    }
+
+    function SkillPreview({ src, icon = false }) {
+      const [failed, setFailed] = React.useState(false)
+      React.useEffect(() => setFailed(false), [src])
+      return h('div', { className: 'skill-cover' + (icon ? ' is-icon' : ''), 'aria-hidden': true },
+        src && !failed
+          ? h('img', { src, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onError: () => setFailed(true) })
+          : h('div', { className: 'skill-cover-placeholder' },
+              h('svg', { viewBox: '0 0 48 48', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                h('path', { d: 'M24 7 27.7 19.3 40 23 27.7 26.7 24 39 20.3 26.7 8 23 20.3 19.3 24 7Z' }),
+                h('path', { d: 'm36 7 1.5 5L42 13.5 37.5 15 36 20l-1.5-5L30 13.5l4.5-1.5L36 7Z' }))))
+    }
+
+    function SkillManager({ artwork = {}, active = true, reveal } = {}) {
+      const [items, setItems] = React.useState([])
+      const [detail, setDetail] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [tab, setTab] = React.useState('installed')
+      const [query, setQuery] = React.useState('')
+      const [searched, setSearched] = React.useState('')
+      const [page, setPage] = React.useState(1)
+      const [catalog, setCatalog] = React.useState(null)
+      const [message, setMessage] = React.useState('')
+      const [installing, setInstalling] = React.useState('')
+      const lastReveal = React.useRef(null)
+      const previewFor = item => item.coverUrl || artwork[item.name] || artwork[item.slug]
+      const load = async (isCurrent = () => true) => {
+        setBusy(true); setError('')
+        try {
+          const local = await skillRequest({ action: 'list' })
+          if (!isCurrent()) return
+          setItems(local)
+          if (local.some(item => item.source === 'official') && officialSkillsRemote?.deepImageSkills) {
+            void officialSkillsRequest({ action: 'list' }).then(catalog => {
+              if (!isCurrent()) return
+              setItems(current => current.map(item => {
+                const match = item.source === 'official' ? catalog.find(entry => entry.slug === item.name) : undefined
+                return match?.coverUrl ? { ...item, coverUrl: match.coverUrl } : item
+              }))
+            }).catch(() => {})
+          }
+        }
+        catch (err) { if (isCurrent()) setError(err.message || '无法读取技能。') }
+        finally { if (isCurrent()) setBusy(false) }
+      }
+      const view = async (name, isCurrent = () => true) => {
+        setBusy(true); setError('')
+        try {
+          const skill = await skillRequest({ action: 'get', name })
+          if (!isCurrent()) return false
+          setDetail(skill)
+          return true
+        }
+        catch (err) {
+          if (isCurrent()) setError(err.message || '无法读取技能详情。')
+          return false
+        }
+        finally { if (isCurrent()) setBusy(false) }
+      }
+      React.useEffect(() => {
+        if (!active) return
+        let subscribed = true
+        let revealing = false
+        const isCurrent = () => subscribed
+        const ready = async () => {
+          if (!subscribed || revealing || !skillsRemote?.deepOperationSkills) return
+          if (!reveal?.name || reveal === lastReveal.current) {
+            await load(isCurrent)
+            return
+          }
+          revealing = true
+          setTab('installed')
+          setDetail(null)
+          setMessage('')
+          await load(isCurrent)
+          if (subscribed) {
+            const opened = await view(reveal.name, isCurrent)
+            if (subscribed && opened) lastReveal.current = reveal
+          }
+          revealing = false
+        }
+        skillsRemoteListeners.add(ready)
+        officialSkillsRemoteListeners.add(ready)
+        void ready()
+        return () => {
+          subscribed = false
+          skillsRemoteListeners.delete(ready)
+          officialSkillsRemoteListeners.delete(ready)
+        }
+      }, [active, reveal])
+      const search = async (term, nextPage = 1) => {
+        setBusy(true); setError(''); setMessage('')
+        try {
+            const all = await officialSkillsRequest({ action: 'list' })
+            const needle = term.trim().toLowerCase()
+            const matches = all.filter(item => !needle || [item.title, item.slug, item.summary].some(value => String(value || '').toLowerCase().includes(needle)))
+            const result = { total: matches.length, items: matches.slice((nextPage - 1) * 12, nextPage * 12).map(item => ({ slug: item.slug, name: item.title, description: item.summary || '', version: item.version, owner: 'deepOperation', coverUrl: item.coverUrl, installedVersion: item.installedVersion, updateAvailable: item.updateAvailable })) }
+          setCatalog(result); setSearched(term.trim()); setPage(nextPage)
+        }
+        catch (err) { setError(/HTTP 404/.test(err.message || '') ? '官网技能商店尚未上线或暂不可用，请稍后重试。' : err.message || '无法读取技能目录。') }
+        finally { setBusy(false) }
+      }
+      const install = async item => {
+        if (installing) return
+        setInstalling(item.slug); setError(''); setMessage('')
+        try {
+          const result = await officialSkillsRequest({ action: 'install', slug: item.slug })
+          setItems(await skillRequest({ action: 'list' }))
+          await search(searched, page)
+          setMessage('已安装 ' + (result.name || result.slug) + '。打开新对话即可查找；部分技能可能需要额外配置。')
+        } catch (err) {
+          const message = err.message || '请稍后重试。'
+          setError(message)
+          notifyOperationError('技能下载失败', message)
+        }
+        finally { setInstalling('') }
+      }
+      return h('section', { className: 'operation-skills', 'aria-label': '技能' },
+        h('style', null, `
+          .operation-skills { min-width: 0; }
+          .operation-skills h2 { margin: 12px 0 4px; font-size: 24px; line-height: 32px; overflow-wrap: anywhere; }
+          .operation-skills :is(.skill-description, .skill-message, .skill-command) { color: var(--ink2); }
+          .operation-skills .skill-message { margin: 12px 0; }
+          .operation-skills .skill-command { margin-top: 20px; }
+          .operation-skills .skill-content {
+            padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md);
+            background: var(--card); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;
+          }
+          .operation-skills .skill-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); }
+          .operation-skills .skill-tabs button { padding: 8px 0; border-bottom: 2px solid transparent; color: var(--ink2); }
+          .operation-skills .skill-tabs button[aria-pressed=true] { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+          .operation-skills :is(.skill-toolbar, .skill-search) { display: flex; align-items: center; gap: 8px; margin: 14px 0; }
+          .operation-skills .skill-toolbar { justify-content: space-between; }
+          .operation-skills .skill-search input {
+            flex: 1; min-width: 0; padding: 7px 12px; border: 1px solid var(--line-strong);
+            border-radius: var(--r-md); background: var(--card);
+          }
+          .operation-skills .skill-grid {
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 14px;
+          }
+          .operation-skills .skill-card {
+            display: flex; flex-direction: column; min-width: 0; overflow: hidden; padding: 0;
+            border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card);
+          }
+          .operation-skills button.skill-card:not(:disabled):hover { border-color: var(--line-strong); background: var(--hover); }
+          .operation-skills .skill-cover {
+            display: grid; place-items: center; width: 100%; aspect-ratio: 1.8; overflow: hidden; background: #171c2f;
+          }
+          .operation-skills .skill-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+          .operation-skills .skill-cover.is-icon { background: linear-gradient(135deg, #222b42, #131726); }
+          .operation-skills .skill-cover.is-icon img { width: 72px; height: 72px; max-width: 35%; max-height: 65%; object-fit: contain; border-radius: var(--r-md); }
+          .operation-skills .skill-cover-placeholder {
+            display: grid; place-items: center; width: 100%; height: 100%; color: #b3c6e2;
+            background: radial-gradient(circle at 76% 22%, #57759a 0%, transparent 35%), linear-gradient(135deg, #22324a, #101622);
+          }
+          .operation-skills .skill-cover-placeholder svg { width: 48px; height: 48px; opacity: .8; }
+          .operation-skills .skill-card-body {
+            display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 14px 16px 16px;
+          }
+          .operation-skills .skill-card-body :is(strong, span) { overflow-wrap: anywhere; }
+          .operation-skills .skill-card-body > span {
+            display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--ink2);
+          }
+          .operation-skills .skill-card-body small { margin-top: auto; color: var(--ink2); }
+          .operation-skills .skill-actions {
+            display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px;
+          }
+          .operation-skills .skill-actions a { color: var(--accent); text-decoration: none; }
+          .operation-skills .skill-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin: 20px 0; }
+        `),
+        detail
+          ? h(React.Fragment, null,
+              h('button', { type: 'button', className: 'md-btn is-small', onClick: () => setDetail(null) }, '关闭详情'),
+              h('h2', null, detail.name, help(detail.name, detail.description)),
+              h('p', { className: 'skill-command' }, '对话中使用：', h('code', null, `/${detail.name}`)),
+              h('pre', { className: 'skill-content' }, detail.content))
+          : h(React.Fragment, null,
+              h('div', { className: 'skill-tabs' },
+                h('button', { type: 'button', 'aria-pressed': tab === 'installed', onClick: () => { setTab('installed'); setError(''); setMessage(''); void load() } }, '已安装'),
+                h('button', { type: 'button', 'aria-pressed': tab === 'catalog', onClick: () => { setTab('catalog'); setError(''); setMessage(''); if (!catalog) void search('') } }, '技能广场')),
+              tab === 'installed'
+                ? h('div', { className: 'skill-toolbar' }, h('strong', null, '本地技能'), h('button', { type: 'button', className: 'md-btn is-small', disabled: busy, onClick: () => load() }, '刷新'))
+                : h(React.Fragment, null,
+                    h('form', { className: 'skill-search', onSubmit: event => { event.preventDefault(); void search(query) } },
+                      h('input', { value: query, onChange: event => setQuery(event.target.value), placeholder: '搜索技能', 'aria-label': '搜索技能' }),
+                      h('button', { type: 'submit', className: 'md-btn', disabled: busy }, '搜索'))),
+              error && h('p', { role: 'alert', className: 'skill-message' }, error),
+              message && h('p', { role: 'status', className: 'skill-message' }, message),
+              busy && h('p', { role: 'status', className: 'skill-message' }, '正在读取技能…'),
+              !busy && !error && tab === 'installed' && !items.length && h('p', { className: 'skill-message' }, '暂无技能。'),
+              !busy && !error && tab === 'catalog' && catalog && !catalog.items.length && h('p', { className: 'skill-message' }, !searched ? '官网暂未发布技能。' : '没有找到相关技能。'),
+              tab === 'installed' && h('div', { className: 'skill-grid' }, ...items.map(item =>
+                h('button', { type: 'button', key: item.name, className: 'skill-card', disabled: busy, onClick: () => view(item.name) },
+                  h(SkillPreview, { src: previewFor(item), icon: !!item.coverUrl && item.source === 'skillhub' }),
+                  h('div', { className: 'skill-card-body' }, h('strong', null, item.name))))),
+              tab === 'catalog' && catalog && h(React.Fragment, null,
+                h('div', { className: 'skill-grid' }, ...catalog.items.map(item =>
+                  h('article', { key: item.slug, className: 'skill-card' },
+                    h(SkillPreview, { src: previewFor(item) }),
+                    h('div', { className: 'skill-card-body' }, h('strong', null, item.name, help(item.name, item.description)), h('small', null, [item.owner, item.version].filter(Boolean).join(' · ')),
+                      h('div', { className: 'skill-actions' },
+                        h('a', { href: 'https://deepoperation.aikna.cn/skills/' + encodeURIComponent(item.slug), target: '_blank', rel: 'noopener noreferrer' }, '查看来源 ↗'),
+                        h('button', { type: 'button', className: 'md-btn is-small', disabled: !!installing || busy || !item.owner || !item.version || (item.installedVersion && !item.updateAvailable), onClick: () => install(item) }, installing === item.slug ? '下载中…' : item.installedVersion ? (item.updateAvailable ? '更新技能' : '已安装') : '下载技能')))))),
+                catalog.total > 0 && h('div', { className: 'skill-pages' },
+                  h('button', { type: 'button', className: 'md-btn is-small', disabled: busy || page <= 1, onClick: () => search(searched, page - 1) }, '上一页'),
+                  h('span', null, '第 ' + page + ' 页'),
+                  h('button', { type: 'button', className: 'md-btn is-small', disabled: busy || page * 12 >= catalog.total, onClick: () => search(searched, page + 1) }, '下一页')))))
+    }
+
+    function createDeskSkillManager(posters, platformImages = {}) {
+      const artwork = {
+        'deepoperation-content-plan': posters.gateway,
+        'deepoperation-visual': posters.workspace,
+        'deepoperation-xiaohongshu': platformImages.xiaohongshu,
+        'deepoperation-douyin': platformImages.douyin,
+      }
+      return function DeskSkillManager({ active = true, reveal } = {}) {
+        return h(SkillManager, { artwork, active, reveal })
+      }
+    }
+
+    const defaultMobileServerUrl = 'https://distance.aikna.cn'
+    const mobileAuthorizationTitle = '手机访问授权已失效'
+    const mobileAuthorizationMessage = '重新授权后即可恢复手机访问。如原配对失效，请在手机上重新扫码。'
+
+    function MobileBinding({ mediaForm, onLogin }) {
+      const remote = React.useSyncExternalStore(subscribeMobileRemote, () => mobileRemote, () => mobileRemote)
+      const [state, setState] = React.useState(null), [error, setError] = React.useState(null), [busy, setBusy] = React.useState(false)
+      const [statusError, setStatusError] = React.useState('')
+      const [pairing, setPairing] = React.useState(null)
+      const [retrySeconds, setRetrySeconds] = React.useState(0)
+      const retryAt = error?.retryAt
+      React.useEffect(() => {
+        if (!retryAt) return
+        const timer = setInterval(() => {
+          const seconds = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000))
+          setRetrySeconds(seconds)
+          if (seconds === 0) clearInterval(timer)
+        }, 1000)
+        return () => clearInterval(timer)
+      }, [retryAt])
+      const subscribe = React.useCallback(listener => mediaForm.subscribe(listener), [mediaForm])
+      const getSnapshot = React.useCallback(() => mediaForm.getSnapshot(), [mediaForm])
+      const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+      const account = snapshot.status === 'ready' ? snapshot.value?.newApiAccount : null
+      const userId = account?.id
+      const mounted = React.useRef(true), inflight = React.useRef(false), actionInFlight = React.useRef(false)
+      const call = async input => {
+        if (!remote?.deepOperationMobile) throw new Error('手机绑定服务尚未就绪，请稍后重试。')
+        const result = await remote.deepOperationMobile.request(input)
+        if (!result.ok) throw new Error(result.error?.message || '手机访问服务暂不可用。')
+        return result.value
+      }
+      const refresh = async () => {
+        if (inflight.current) return
+        inflight.current = true
+        try { const value = await call({ action: 'status' }); if (mounted.current) { setState(value); setStatusError('') } }
+        catch (e) { if (mounted.current) setStatusError(e.message || '请稍后重试。') }
+        finally { inflight.current = false }
+      }
+      React.useEffect(() => {
+        mounted.current = true; void refresh()
+        const timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, 5000)
+        return () => { mounted.current = false; clearInterval(timer) }
+      }, [remote])
+      const action = async input => {
+        const authAction = input.action === 'enable' || input.action === 'reauthorize'
+        if (actionInFlight.current || (authAction && retrySeconds > 0)) return
+        actionInFlight.current = true
+        setBusy(true); setError(null); setRetrySeconds(0)
+        try {
+          const result = await call(input)
+          if (!mounted.current) return
+          if (input.action === 'pair') setPairing(result)
+          else if (authAction || input.action === 'disable') {
+            setState(result); setStatusError('')
+            if (input.action !== 'enable') setPairing(null)
+            if (input.action === 'enable' && operationNotices.error?.title === '开启手机访问失败') setOperationNotice('error', null)
+            if (input.action === 'reauthorize') {
+              if (result.authorizationRequired) {
+                const message = '远程服务仍拒绝设备凭据，请稍后重试。'
+                setError({ message })
+                notifyOperationError('重新授权失败', message)
+              } else if (operationNotices.error?.title === '重新授权失败') setOperationNotice('error', null)
+            }
+          } else await refresh()
+        } catch (e) {
+          if (mounted.current) {
+            const failure = { enable: '开启手机访问失败', reauthorize: '重新授权失败', disable: '关闭手机访问失败', pair: '生成配对码失败', decision: '处理配对请求失败', revoke: '撤销手机访问失败' }[input.action]
+            const message = e.message || '请稍后重试。'
+            if (authAction && /HTTP 429\b/.test(message)) {
+              const seconds = Number(/(\d+)\s*秒后重试/.exec(message)?.[1] || 60)
+              setRetrySeconds(seconds)
+              setError({ message: '认证请求过于频繁。', retryAt: Date.now() + seconds * 1000 })
+              notifyOperationError(failure, '认证请求过于频繁。请等倒计时结束后重试。')
+              return
+            }
+            const loginRequired = authAction && (isExpiredNewApiSession(e) || /登录会话.*(?:重新登录|失效|无效)/.test(message))
+            setError({ message: `${failure}。${message}`, loginRequired })
+            if (loginRequired) notifyLoginRequired(input.userId, message)
+            else notifyOperationError(failure, message)
+          }
+        }
+        finally { actionInFlight.current = false; if (mounted.current) setBusy(false) }
+      }
+      const enabled = state?.enabled === true
+      const authorizationRequired = state?.authorizationRequired === true && state.userId === userId
+      const pending = enabled ? state.pending || [] : []
+      const clients = enabled ? state.clients || [] : []
+      const formUnavailable = snapshot.status !== 'ready' && snapshot.status !== 'loading'
+      const needsLogin = snapshot.status === 'ready' && (!userId || error?.loginRequired)
+      const reauthorize = () => action({ action: 'reauthorize', userId })
+      const recoveryAction = React.useRef(reauthorize)
+      recoveryAction.current = reauthorize
+      React.useEffect(() => {
+        if (!authorizationRequired || needsLogin) return
+        setPairing(null)
+        const notice = { title: mobileAuthorizationTitle, message: mobileAuthorizationMessage,
+          action: { label: '重新授权这台电脑', run: () => recoveryAction.current() } }
+        setOperationNotice('mobile', notice)
+        return () => { if (operationNotices.mobile === notice) setOperationNotice('mobile', null) }
+      }, [authorizationRequired, needsLogin, userId])
+      const computerOnline = enabled && state.host?.online && !statusError && !authorizationRequired
+      const computerStatus = authorizationRequired ? '授权已失效'
+        : statusError ? '状态待确认'
+        : snapshot.status === 'loading' || (userId && !state) ? '正在读取状态…'
+        : !enabled ? '手机访问未开启'
+        : computerOnline ? '已连接'
+        : state.host?.reconnecting ? '正在重连' : '未连接'
+      const button = (label, onClick, variant = '', disabled = false) =>
+        h('button', { type: 'button', className: `md-btn ${variant}`, disabled: busy || disabled, onClick }, label)
+      const deviceIcon = computer => h('span', { className: 'dop-mobile-device-icon', 'aria-hidden': true },
+        h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          computer
+            ? h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), h('path', { d: 'M12 17v3m-4 0h8' }))
+            : h(React.Fragment, null, h('rect', { x: 7, y: 3, width: 10, height: 18, rx: 2 }), h('path', { d: 'M11 17.5h2' }))))
+      const deviceRow = ({ key, name, status, tone, computer, controls }) =>
+        h('li', { key, className: 'dop-mobile-row' },
+          deviceIcon(computer),
+          h('div', { className: 'dop-mobile-device-name' },
+            h('strong', null, name),
+            h('span', { className: `dop-mobile-status ${tone || ''}`, role: computer ? 'status' : undefined }, status)),
+          controls && h('div', { className: 'dop-mobile-actions' }, ...controls))
+      return h('section', { className: 'dop-mobile', 'aria-label': '手机绑定' },
+        h('style', null, `
+          .dop-mobile{display:grid;gap:20px;padding:24px;color:var(--ink,var(--dsw-alias-label-primary))}
+          .dop-mobile :is(h2,h3,p,ul){margin:0}
+          .dop-mobile h2{font-size:24px;line-height:32px;font-weight:650}
+          .dop-mobile h3{font-size:14px;line-height:22px;font-weight:600}
+          .dop-mobile-head,.dop-mobile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+          .dop-mobile-head{justify-content:space-between;gap:12px}
+          .dop-mobile .md-btn:disabled{cursor:not-allowed}
+          .dop-mobile-devices,.dop-mobile-pairing{min-width:0;border:1px solid var(--line,var(--dsw-alias-border-l2));border-radius:var(--r-lg,16px);background:var(--card,var(--dsw-alias-bg-layer-2))}
+          .dop-mobile-devices h3{padding:14px 16px;border-bottom:1px solid var(--line,var(--dsw-alias-border-l2))}
+          .dop-mobile-devices ul{padding:0;list-style:none}
+          .dop-mobile-row{display:flex;align-items:center;gap:12px;min-width:0;padding:12px 16px}
+          .dop-mobile-row+.dop-mobile-row,.dop-mobile-empty{border-top:1px solid var(--line,var(--dsw-alias-border-l2))}
+          .dop-mobile-device-icon{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:var(--r-sm,8px);background:var(--hover,var(--dsw-alias-interactive-bg-hover));color:var(--ink2,var(--dsw-alias-label-secondary))}
+          .dop-mobile-device-name{display:grid;flex:1;min-width:0;gap:2px;overflow-wrap:anywhere}
+          .dop-mobile-device-name strong{font-weight:600}
+          .dop-mobile-status,.dop-mobile-empty,.dop-mobile-pairing p{color:var(--ink2,var(--dsw-alias-label-secondary));font-size:12px}
+          .dop-mobile-status{display:flex;align-items:center;gap:6px}
+          .dop-mobile-status::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink3,var(--dsw-alias-label-tertiary))}
+          .dop-mobile-status.is-online::before{background:#159764}
+          .dop-mobile-status.is-pending::before{background:#c4831b}
+          .dop-mobile .dop-mobile-empty{padding:12px 16px}
+          .dop-mobile-pairing{display:flex;align-items:center;flex-wrap:wrap;gap:16px;padding:16px}
+          .dop-mobile-pairing img{display:block;width:120px;max-width:100%;height:auto;border-radius:var(--r-sm,8px);background:#fff}
+          .dop-mobile-pairing-copy,.dop-mobile-feedback{display:grid;gap:6px;justify-items:start}
+          .dop-mobile [role=alert]{color:var(--dsw-alias-label-danger,#b43f3f);overflow-wrap:anywhere}
+          @media(max-width:520px){.dop-mobile{padding:16px}.dop-mobile-row{flex-wrap:wrap}.dop-mobile-row .dop-mobile-actions{flex-basis:100%;padding-left:48px}}
+        `),
+        h('header', { className: 'dop-mobile-head' },
+          h('h2', null, '手机绑定'),
+          h('div', { className: 'dop-mobile-actions' },
+            needsLogin ? button('登录账户', onLogin, 'is-primary')
+              : enabled ? h(React.Fragment, null,
+                button('关闭手机访问', () => action({ action: 'disable' })),
+                authorizationRequired
+                  ? button(busy ? '正在重新授权…' : retrySeconds > 0 ? `${retrySeconds} 秒后重试` : '重新授权这台电脑', reauthorize, 'is-primary', retrySeconds > 0)
+                  : button(pairing ? '更新配对码' : '配对手机', () => action({ action: 'pair' }), 'is-primary'))
+              : state && userId && button(busy ? '正在开启…' : retrySeconds > 0 ? `${retrySeconds} 秒后重试` : '开启手机访问', () => action({ action: 'enable', serverUrl: defaultMobileServerUrl, userId }), 'is-primary', retrySeconds > 0))),
+        (authorizationRequired || error || statusError || formUnavailable || (needsLogin && newApiNotice)) &&
+          h('div', { className: 'dop-mobile-feedback' },
+            authorizationRequired && h('p', null, mobileAuthorizationMessage),
+            error && h('p', { role: 'alert' }, error.message),
+            !error && needsLogin && newApiNotice && h('p', { role: 'alert' }, newApiNotice),
+            formUnavailable && h('p', { role: 'alert' }, '无法读取账户登录状态。'),
+            statusError && h('p', { role: 'alert' }, statusError),
+            statusError && !authorizationRequired && button('重试', refresh, 'is-small')),
+        enabled && !authorizationRequired && pairing && h('section', { className: 'dop-mobile-pairing', 'aria-label': '配对手机' },
+          h('img', { src: pairing.qr, alt: '手机配对二维码' }),
+          h('div', { className: 'dop-mobile-pairing-copy' },
+            h('h3', null, '使用手机 App 扫码'),
+            h('p', null, '用同一账号登录手机 App，扫码后在设备列表中确认。'),
+            h('p', null, '有效期至 ', new Date(pairing.expiresAt).toLocaleTimeString()),
+            button('复制配对码', () => navigator.clipboard.writeText(pairing.uri).catch(() => setError({ message: '复制失败，请使用二维码。' })), 'is-small'))),
+        h('section', { className: 'dop-mobile-devices', 'aria-label': '设备列表' },
+          h('h3', null, '设备列表'),
+          h('ul', { role: 'list' },
+            deviceRow({ key: 'computer', name: '这台电脑', status: computerStatus, tone: computerOnline ? 'is-online' : '', computer: true }),
+            ...pending.map(item => deviceRow({ key: `pending-${item.id}`, name: item.client.name, status: '待确认配对', tone: 'is-pending',
+              controls: [
+                button('拒绝', () => action({ action: 'decision', id: item.id, approve: false }), 'is-small'),
+                button('允许配对', () => action({ action: 'decision', id: item.id, approve: true }), 'is-small'),
+              ] })),
+            ...clients.map(item => deviceRow({ key: `client-${item.deviceId}`, name: item.name,
+              status: statusError ? '状态待确认' : item.online ? '在线' : '离线', tone: item.online && !statusError ? 'is-online' : '',
+              controls: [button('撤销访问', () => action({ action: 'revoke', id: item.deviceId }), 'is-small')] }))),
+          !pending.length && !clients.length && !statusError && !authorizationRequired && (state || needsLogin) &&
+            h('p', { className: 'dop-mobile-empty' }, needsLogin ? '登录后可配对手机' : enabled ? '暂无已配对手机' : '开启手机访问后可配对手机')))
+    }
+
+    function createIntegratedHome(posters) {
+      return function IntegratedHome(props) {
+        const [screen, setScreen] = React.useState('home')
+        const [visited, setVisited] = React.useState([])
+        const [returnToMobile, setReturnToMobile] = React.useState(false)
+        const open = (key, fromMobile = false) => { setVisited(old => old.includes(key) ? old : [...old, key]); setReturnToMobile(fromMobile); setScreen(key) }
+        React.useEffect(() => { if (props.openSettings && props.WorkbenchSettings) { open('workbench'); props.onSettingsOpened?.() } }, [props.openSettings, props.WorkbenchSettings])
+        const [loginRequest, setLoginRequest] = React.useState(null)
+        React.useEffect(() => {
+          if (!props.gatewayRequest) return
+          setLoginRequest(props.gatewayRequest)
+          open('gateway')
+          props.onGatewayOpened()
+        }, [props.gatewayRequest])
+        return h('div', { className: screen === 'gateway' ? 'operation-shell is-model-config' : 'operation-shell' },
+          h('style', null, `
+            .operation-shell{max-width:760px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/22px sans-serif)}
+            .operation-shell.is-model-config{height:100%;max-height:100dvh;display:flex;flex-direction:column}
+            .is-model-config > .operation-backbar{flex:none}
+            .operation-model-config:not([hidden]),.operation-model-config > .media-settings,.operation-model-config [role=tabpanel]:not([hidden]),.operation-model-config .media-section{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
+            .operation-model-config > .media-settings{overflow-y:auto}
+            .operation-model-config .media-settings > :not([role=tabpanel]),.operation-model-config .media-section > :not(.model-catalog-list,.media-card-list){flex:none}
+            .operation-model-config .media-section > :is(.model-catalog-list,.media-card-list){min-height:0;overflow-y:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable}
+            .operation-model-config [role=tabpanel]:has(.media-section){min-height:9rem}
+            .operation-model-config .media-card-list .media-model-list{max-height:none;overflow:visible}
+            @media(max-height:750px){
+              .is-model-config > .operation-backbar{padding-top:4px}
+              .is-model-config .operation-back{padding-block:3px}
+              .operation-model-config > .media-settings{padding-block:8px}
+              .operation-model-config .media-newapi{margin-top:8px;padding-block:10px}
+              .operation-model-config .media-tabs{margin-top:8px}
+              .operation-model-config .media-section{margin-top:12px}
+              .operation-model-config .media-heading{margin-bottom:6px}
+              .operation-model-config .model-catalog-filters{margin-block:6px}
+            }
+            .operation-landing{padding:24px}.operation-landing h2,.operation-landing p{margin:0}.operation-landing h2{font-size:24px;line-height:32px;letter-spacing:-.02em}
+            .operation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:28px}.operation-card{display:flex;flex-direction:column;min-width:0;padding:0;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:16px;overflow:hidden;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;text-align:left;font:inherit;cursor:pointer;transition:border-color .18s,transform .18s,box-shadow .18s}.operation-card:hover{border-color:var(--dsw-alias-label-secondary,#888);transform:translateY(-2px);box-shadow:0 10px 24px #00000016}.operation-card:active{transform:translateY(0)}.operation-card:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px}
+            .operation-poster{display:block;width:100%;aspect-ratio:1.35;object-fit:cover;background:#171c2f}.operation-copy{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px}.operation-copy strong{display:block;font-size:16px;line-height:24px}.operation-copy span{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px;line-height:19px}.operation-arrow{flex:none;font-size:18px;color:var(--dsw-alias-label-secondary,#6b7280)}
+            .operation-manage{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:18px 20px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:14px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;text-align:left;font:inherit;cursor:pointer}.operation-manage:hover{border-color:var(--dsw-alias-label-secondary,#888)}.operation-manage:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px}.operation-manage strong,.operation-manage small{display:block}.operation-manage strong{font-size:16px}.operation-manage small{margin-top:3px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}
+            .operation-backbar{padding:24px 24px 0}.operation-back{padding:6px 0;border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;cursor:pointer}.operation-back:hover{color:var(--dsw-alias-label-primary,inherit)}.operation-back:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px;border-radius:2px}
+            .operation-management{padding:24px}.operation-management h2{margin:0;font-size:24px;line-height:32px}.operation-management .media-update{margin-top:20px;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:12px}.operation-management .media-update-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.operation-management .media-update p{margin:6px 0 0;color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px;line-height:20px}.operation-management .media-form-button{flex-shrink:0;white-space:nowrap;padding:8px 14px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit}.operation-management .media-form-button:disabled{opacity:.5;cursor:not-allowed}.operation-management .media-form-primary{background:var(--dsw-alias-brand-primary,#4d6bfe);border-color:transparent;color:white}.operation-management .media-release-notes{margin-top:16px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l3,#ddd)}.operation-management .media-release-notes pre{font:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.operation-management .media-release-notes a{font-size:13px;color:var(--dsw-alias-brand-text,#4263d9)}.operation-management .media-update-message{overflow-wrap:anywhere;white-space:pre-wrap}
+            @media(max-width:520px){.operation-landing{padding:16px}.operation-backbar{padding:16px 16px 0}.operation-grid{grid-template-columns:1fr;gap:12px;margin-top:20px}.operation-poster{aspect-ratio:1.8}}
+            @media(max-width:360px){.operation-management{padding:16px}.operation-management .media-update-head{align-items:flex-start;flex-direction:column}}
+            @media(prefers-reduced-motion:reduce){.operation-card{transition:none}}
+          `),
+          h('section', { className: 'operation-landing', hidden: screen !== 'home' },
+            h('h2', null, '工具'),
+            h('div', { className: 'operation-grid' },
+              ...[['gateway', '模型配置', posters.gateway], ['mobile', '手机绑定', posters.mobile]].map(([key, title, image]) =>
+                h('button', { key, type: 'button', className: 'operation-card', onClick: () => open(key) },
+                  h('img', { className: 'operation-poster', src: image, alt: '', draggable: false }),
+                  h('div', { className: 'operation-copy' }, h('div', null, h('strong', null, title)), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗'))))),
+            props.WorkbenchSettings && h('button', { type: 'button', className: 'operation-manage', onClick: () => open('workbench') }, h('div', null, h('strong', null, '工作台设置')), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗')),
+            h('button', { type: 'button', className: 'operation-manage', onClick: () => open('management') }, h('div', null, h('strong', null, '插件管理')), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗'))),
+          screen !== 'home' && h('div', { className: 'operation-backbar' }, h('button', { type: 'button', className: 'operation-back', onClick: () => setScreen(screen === 'gateway' && returnToMobile ? 'mobile' : 'home') }, screen === 'gateway' && returnToMobile ? '← 返回手机绑定' : '← 返回 deepOperation')),
+          screen === 'mobile' && h(MobileBinding, { mediaForm: props.form, onLogin: () => open('gateway', true) }),
+          visited.includes('gateway') && h('div', { className: 'operation-model-config', hidden: screen !== 'gateway' }, h(MediaSettings, { ...props, title: '模型配置', showManagement: false, loginRequest })),
+          visited.includes('workbench') && props.WorkbenchSettings && h('div', { hidden: screen !== 'workbench' }, h(props.WorkbenchSettings, { DefaultModels: props.defaultModels, active: props.active && screen === 'workbench' })),
+          visited.includes('management') && h('div', { className: 'operation-management', hidden: screen !== 'management' }, h('h2', null, '插件管理'), h(UpdatePanel)))
+      }
+    }
+
+    function help(name, text) {
+      if (!text) return null
+      return h(Tooltip, { label: text, side: 'top', delayMs: 120, focusDelayMs: 0, openOnClick: true, portal: true },
+        h('button', { type: 'button', className: 'model-help-trigger', 'aria-label': name + '说明' }, '?'))
+    }
+    const catalogKinds = { chat: '对话', image: '图片生成', video: '视频生成', audio: '语音合成', asr: '语音识别', embedding: '向量化（Embedding）', rerank: '重排（Rerank）', ocr: '文字识别', other: '其他' }
+    const inputNames = { text: '文本', image: '图片', audio: '音频', video: '视频', file: '文件' }
+    function inputLabel(inputs) {
+      if (!inputs?.length) return '输入未声明'
+      return (inputs.length > 1 ? '多模态' : '单模态') + ' · ' + inputs.map(v => inputNames[v] || v).join(' / ')
+    }
+    function CatalogModels({ account }) {
+      const [query, setQuery] = React.useState('')
+      const [kind, setKind] = React.useState('')
+      const [modality, setModality] = React.useState('')
+      const rows = Object.entries(account?.modelDetails || {})
+      const visible = rows.filter(([id, entry]) => {
+        const count = entry.inputs?.length || 0
+        const mode = count > 1 ? 'multi' : count === 1 ? 'single' : 'unknown'
+        return (!kind || kind === entry.category) && (!modality || modality === mode) &&
+          (!query.trim() || [id, entry.description, catalogKinds[entry.category]].some(text => text?.toLowerCase().includes(query.trim().toLowerCase())))
+      })
+      return h('section', { className: 'media-section' },
+        h('div', { className: 'media-heading' }, h('h3', null, '模型目录', help('输入能力', '按中转站公布的输入、已知模型规格或视频接口支持的素材类型区分。缺少依据时显示“输入未声明”。'))),
+        h('div', { className: 'model-catalog-filters' },
+          h('input', { type: 'search', 'aria-label': '搜索模型目录', placeholder: '搜索型号或用途', value: query, onChange: e => setQuery(e.target.value) }),
+          h('select', { 'aria-label': '模型用途', value: kind, onChange: e => setKind(e.target.value) }, h('option', { value: '' }, '全部用途'), Object.entries(catalogKinds).map(([id, label]) => h('option', { key: id, value: id }, label))),
+          h('select', { 'aria-label': '输入模态', value: modality, onChange: e => setModality(e.target.value) }, [['', '全部输入'], ['multi', '多模态'], ['single', '单模态'], ['unknown', '输入未声明']].map(([value,label]) => h('option', { key: value, value }, label)))),
+        visible.length ? h('ul', { className: 'model-catalog-list', 'aria-label': '模型目录结果', tabIndex: 0 }, visible.map(([id, entry]) =>
+          h('li', { key: id }, h('img', { className: 'media-model-logo', alt: '', src: entry.iconUrl, loading: 'lazy' }),
+            h('div', null, h('strong', null, id), h('small', null, (catalogKinds[entry.category] || '其他') + ' · ' + inputLabel(entry.inputs))),
+            help(id, entry.description)))) : h('p', { className: 'media-empty' }, rows.length ? '没有匹配的模型。' : '登录并同步后可查看模型目录。'))
+    }
+
+    function managedFieldLabel(value) {
+      if (/^DEEPIMAGE_NEWAPI_\d+$/.test(value)) return '账户凭据'
+      if (/^(?:deepimage-newapi-\d+-|newapi:\d+:)/.test(value)) return '账户同步的服务商'
+      return ''
+    }
+    // The generated reference stays in the configuration unless the user enters a replacement.
+    function providerFieldValue(current, saved, required, onChange) {
+      const placeholder = managedFieldLabel(saved)
+      const useSaved = placeholder && current === saved
+      return { value: useSaved ? '' : current, placeholder: placeholder || undefined, required: required && !useSaved,
+        onChange: event => onChange(event.target.value || (placeholder ? saved : '')) }
+    }
+
+    function TextModelSettings({ modelForm, modelSnapshot, credentials, account, embedded = false }) {
+      const [editor, setEditor] = React.useState(null)
+      const [secret, setSecret] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [openMenu, setOpenMenu] = React.useState(null)
+      const providers = modelSnapshot.value?.providers || {}
+      const start = (id, data) => {
+        setEditor({ original: id || '', revision: modelSnapshot.revision, id: id || '', name: data?.displayName || '', endpoint: data?.baseURL || '', api: data?.api ?? '', ref: data?.apiKeyEnv || '', models: (data?.models || []).map(model => model.id).join('\n') })
+        setSecret(''); setError('')
+      }
+      const field = (key, label, options = {}) => {
+        const saved = key === 'ref' ? providers[editor.original]?.apiKeyEnv : key === 'id' ? editor.original : undefined
+        return h('label', { key }, label, h('input', { disabled: options.disabled, ...providerFieldValue(editor[key], saved, options.required, value => setEditor(old => ({ ...old, [key]: value }))) }))
+      }
+      const save = async event => {
+        event.preventDefault()
+        if (busy || !editor) return
+        setError('')
+        let saving = false
+        try {
+          const id = editor.id.trim(), ref = editor.ref.trim(), models = [...new Set(editor.models.split(/[\n,，]+/).map(x => x.trim()).filter(Boolean))]
+          if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) throw new Error('服务商 ID 只能包含字母、数字、点、下划线和连字符。')
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ref)) throw new Error('凭据引用只能包含字母、数字和下划线，且不能以数字开头。')
+          if (!models.length) throw new Error('请至少填写一个模型 ID。')
+          if (id !== editor.original && providers[id]) throw new Error('服务商 ID 已存在。')
+          const url = new URL(editor.endpoint)
+          if (url.username || url.password || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('模型地址需要使用 HTTPS 或本机 HTTP，且不能包含账户信息。')
+          if (account?.modelDetails && url.origin === newApiBase) {
+            const incompatible = models.filter(model => {
+              const category = account.modelDetails[model]?.category
+              return category && category !== 'chat'
+            })
+            if (incompatible.length) throw new Error('DeepSeek Harness 仅配置对话模型，请移除：' + incompatible.join('、'))
+          }
+          const old = providers[editor.original] || {}
+          const next = { ...old, displayName: editor.name.trim() || id, baseURL: editor.endpoint.trim().replace(/\/+$/, ''), apiKeyEnv: ref, defaultContextWindow: old.defaultContextWindow || 32768, defaultMaxTokens: old.defaultMaxTokens || 4096, models: models.map(model => (old.models || []).find(row => row.id === model) || { id: model }) }
+          if (editor.api) next.api = editor.api
+          else delete next.api
+          saving = true
+          setBusy(true)
+          if (secret) { const result = await credentials.set(ref, secret); if (!result.ok) throw new Error(result.error?.message || '密钥保存失败。') }
+          const ops = [{ op: 'set', path: ['providers', id], value: next }]
+          if (editor.original && editor.original !== id) ops.push({ op: 'unset', path: ['providers', editor.original] })
+          if (!await modelForm.mutate(ops, editor.revision)) throw new Error('配置未保存，请重新打开后再试。')
+          setEditor(null); setSecret('')
+        } catch (err) {
+          const message = err.message || String(err)
+          setError(message)
+          if (saving) notifyOperationError('保存文本模型失败', message)
+        } finally { setBusy(false) }
+      }
+      const remove = async id => {
+        if (busy) return
+        setBusy(true); setError('')
+        try { if (!await modelForm.mutate([{ op: 'unset', path: ['providers', id] }], modelSnapshot.revision)) throw new Error('删除未保存，请刷新后重试。') }
+        catch (err) { setError(err.message || String(err)) } finally { setBusy(false) }
+      }
+      if (modelSnapshot.status !== 'ready') return h('p', null, '文本模型配置暂不可用。')
+      if (editor) return h('form', { className: 'media-form', onSubmit: save },
+        h('h3', null, editor.original ? '编辑文本服务商' : '添加文本服务商'),
+        field('id', '服务商 ID', { required: true, disabled: Boolean(editor.original) }), field('name', '显示名称'), field('endpoint', 'API 基础地址（例如 https://example.com/v1）', { required: true }),
+        h('div', { className: 'md-field' }, h('span', null, '接口类型', help('接口类型', '原生配置使用宿主内置的协议。自定义服务商请按所用接口选择。')), h('select', { 'aria-label': '接口类型', value: editor.api, onChange: e => setEditor(old => ({ ...old, api: e.target.value })) }, h('option', { value: '' }, '跟随服务商原生配置'), h('option', { value: 'openai-completions' }, 'OpenAI Chat Completions'), h('option', { value: 'openai-responses' }, 'OpenAI Responses'), h('option', { value: 'anthropic-messages' }, 'Anthropic Messages'), (hostSupportsGoogle() || editor.api === 'google-generative-ai') && h('option', { value: 'google-generative-ai' }, 'Google Gemini'), editor.api && !chatRoutes.some(route => route.api === editor.api) && h('option', { value: editor.api }, `当前配置：${editor.api}`))),
+        field('ref', '凭据引用名称', { required: true }), h('label', null, 'API Key（留空使用已有凭据）', h('input', { type: 'password', autoComplete: 'new-password', value: secret, onChange: e => setSecret(e.target.value) })),
+        h('label', null, '模型 ID（每行一个）', h('textarea', { required: true, value: editor.models, onChange: e => setEditor(old => ({ ...old, models: e.target.value })) })),
+        error && h('p', { className: 'media-error', role: 'alert' }, error), h('div', { className: 'media-form-actions' }, h('button', { type: 'button', className: 'media-form-button', onClick: () => { setEditor(null); setSecret(''); setError('') } }, '取消'), h('button', { type: 'submit', className: 'media-form-button media-form-primary', disabled: busy || !modelSnapshot.writable }, busy ? '保存中…' : '保存')))
+      return h('section', { className: 'media-section' }, h('div', { className: 'media-heading' }, h('div', null, h('h3', null, '对话模型', help('接口协议', '同步时根据模型和中转站支持的接口选择协议。自建服务商可单独设置。'))), h('button', { type: 'button', className: 'media-add', disabled: !modelSnapshot.writable, onClick: () => start('', null) }, '+ 添加服务商')),
+        error && h('p', { className: 'media-error', role: 'alert' }, error),
+        Object.entries(providers).length ? h('div', { className: 'media-card-list', role: 'region', 'aria-label': '对话服务商列表', tabIndex: 0 }, Object.entries(providers).map(([id, provider]) => h('article', { className: 'media-card', key: id }, h('div', { className: 'media-card-body' }, h('div', { className: 'media-card-identity' }, h('strong', null, provider.displayName || managedFieldLabel(id) || id)), h('div', { className: 'media-card-meta' }, h('details', null, h('summary', null, `${(provider.models || []).length} 个模型`), h('ul', { className: 'media-model-list' }, (provider.models || []).map(model => {
+              const details = account && provider.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + account.id && account.modelDetails?.[model.id]
+              return h('li', { key: model.id }, h('img', { className: 'media-model-logo', src: details?.iconUrl || '/media-desk/assets/model-icon-generic.svg', loading: 'lazy', alt: '' }), h('div', null, model.name || model.id, help(model.name || model.id, details?.description), h('small', null, inputLabel(details?.inputs || model.input))))
+            }))))), h('div', { className: 'media-card-actions' }, h('button', { type: 'button', className: 'media-edit', disabled: busy || !modelSnapshot.writable, onClick: () => start(id, provider) }, '编辑'), h(Menu, { open: openMenu === id, onClose: () => setOpenMenu(null), align: 'end', portal: !embedded, autoFocus: true, anchor: h('button', { type: 'button', className: 'media-more', disabled: busy || !modelSnapshot.writable, 'aria-label': `${provider.displayName || managedFieldLabel(id) || id} 的更多操作`, 'aria-haspopup': 'menu', 'aria-expanded': openMenu === id, onClick: () => setOpenMenu(current => current === id ? null : id) }, '•••') }, h(MenuItemButton, { onSelect: () => { setOpenMenu(null); remove(id) } }, '删除服务商')))))) : h('div', { className: 'media-empty' }, '暂无文本服务商。'))
+    }
+
+    function DeskModelDefaults({ value, onChange, catalog, loading, translate = value => value }) {
+      const saved = value.text
+      const owner = /^deepimage-newapi-(\d+)-/.exec(saved?.provider)?.[1]
+      const currentRoute = owner && catalog?.providers?.find(row => row.provider.startsWith('deepimage-newapi-' + owner + '-') && row.models.some(model => model.id === saved.model))
+      const text = saved ? JSON.stringify([currentRoute?.provider || saved.provider, saved.model]) : ''
+      const textChoices = (catalog?.providers || []).flatMap(provider => provider.models.map(model => ({ inputs: model.inputs, description: model.description, iconUrl: model.iconUrl, value: JSON.stringify([provider.provider, model.id]), label: `${provider.name || provider.provider} · ${model.name}`, available: model.available })))
+      const currentText = value.text ? `${managedFieldLabel(value.text.provider) || value.text.provider} · ${value.text.model}` : ''
+      const mediaChoices = kind => (catalog?.media?.[kind] || []).map(model => ({ value: model.id, label: model.route ? model.label + ' · ' + model.route : model.label, description: model.description, iconUrl: model.iconUrl, inputs: model.inputs }))
+      const picker = (kind, label, choices, current, fallback) => {
+        const selected = choices.find(option => option.value === current)
+        const missing = current && !choices.some(option => option.value === current)
+        return h('div', { className: 'md-field', key: kind }, h('span', null, label, help(label, selected?.description)),
+          h('select', { 'aria-label': label, value: current, disabled: !catalog || loading, onChange: event => {
+            const next = event.target.value
+            onChange(kind, kind === 'text' ? (next ? (() => { const [provider, model] = JSON.parse(next); return { provider, model } })() : null) : next)
+          } }, h('option', { value: '' }, fallback),
+            missing && h('option', { value: current }, translate('已不可用：{model}', { model: kind === 'text' ? currentText : current.replace(/^newapi:\d+:(?:image|audio|video):/, '') })),
+            ...choices.map(option => h('option', { key: option.value, value: option.value, title: option.description, disabled: option.available === false }, option.available === false ? translate('已不可用：{model}', { model: option.label }) : option.label))),
+          selected && h('small', null, h('img', { className: 'md-model-logo', alt: '', src: selected.iconUrl || '/media-desk/assets/model-icon-generic.svg' }), ' ', inputLabel(selected.inputs)))
+      }
+      return h('div', { className: 'md-field' },
+        h('span', null, translate('工作台默认模型'), help(translate('工作台默认模型'), translate('对话模型会在当前对话中沿用。选择“跟随默认模型”时使用这里的设置。'))),
+        h('div', { className: 'md-field-row' }, picker('text', translate('文字'), textChoices, text, translate(loading ? '正在读取模型…' : '跟随对话默认模型')), picker('image', translate('图片'), mediaChoices('image'), value.image || '', translate('跟随 deepOperation 默认'))),
+        h('div', { className: 'md-field-row' }, picker('video', translate('视频'), mediaChoices('video'), value.video || '', translate('未设置')), picker('audio', translate('音频'), mediaChoices('audio'), value.audio || '', translate('未设置'))),
+        )
+    }
+
+    function MediaSettings({ form, credentials, modelForm, title = 'deepOperation', showManagement = true, embedded = false, loginRequest }) {
+      const snapshot = React.useSyncExternalStore(form.subscribe.bind(form), form.getSnapshot.bind(form), form.getSnapshot.bind(form))
+      const modelSnapshot = React.useSyncExternalStore(modelForm.subscribe.bind(modelForm), modelForm.getSnapshot.bind(modelForm), modelForm.getSnapshot.bind(modelForm))
+      const [editor, setEditor] = React.useState(null)
+      const [secret, setSecret] = React.useState('')
+      const [body, setBody] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [openMenu, setOpenMenu] = React.useState(null)
+      const [activeKind, setActiveKind] = React.useState('catalog')
+      const [accountBusy, setAccountBusy] = React.useState(false)
+      const value = snapshot.value || {}
+      const shownKind = activeKind
+      const open = (kind, provider, index) => {
+        setEditor({ kind, index, revision: snapshot.revision, data: { ...defaults(kind), ...(provider || {}) }, timeoutText: provider?.timeoutMs > 0 ? String(provider.timeoutMs / 1000) : '', statusText: { successStatuses: (provider?.successStatuses ?? ['succeeded', 'completed']).join(', '), failureStatuses: (provider?.failureStatuses ?? ['failed', 'error', 'cancelled', 'expired']).join(', ') } })
+        setBody(provider?.requestBody ? JSON.stringify(provider.requestBody, null, 2) : '')
+        setSecret(''); setError('')
+      }
+      const change = (key, next) => setEditor(old => ({ ...old, data: { ...old.data, [key]: next } }))
+      const save = async (event) => {
+        event.preventDefault()
+        if (busy || !editor) return
+        setError('')
+        let saving = false
+        const { kind, index, data, revision } = editor
+        const listKey = kind === 'image' ? 'imageProviders' : kind === 'audio' ? 'audioProviders' : 'videoProviders'
+        const list = value[listKey] || []
+        try {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(data.apiKeyEnv)) throw new Error('凭据引用只能包含字母、数字和下划线，且不能以数字开头。')
+          if (!data.id.trim() || !data.model.trim()) throw new Error('请填写服务商 ID 和模型 ID。')
+          if (list.some((item, i) => item.id === data.id && i !== index)) throw new Error('该类型下的服务商 ID 已存在。')
+          for (const address of [data.endpoint, ...(kind === 'video' ? [data.statusEndpointTemplate.replace('{taskId}', 'task')] : [])]) {
+            const parsed = new URL(address)
+            if (parsed.username || parsed.password || parsed.hash) throw new Error('API 地址不能包含用户名、密码或片段。')
+            if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (data.allowInsecureHttp || ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)))) throw new Error('API 地址需要使用 HTTPS；仅在临时调试时开启 HTTP 选项。')
+          }
+          if (kind === 'video' && !data.statusEndpointTemplate.includes('{taskId}')) throw new Error('查询任务地址需要包含 {taskId}。')
+          const next = { ...data }
+          const timeoutText = editor.timeoutText.trim()
+          if (timeoutText) {
+            const seconds = Number(timeoutText)
+            if (!/^\d+(?:\.\d{1,3})?$/.test(timeoutText) || !Number.isFinite(seconds) || seconds < 1 || seconds > 2147483.647) throw new Error('超时时间需为 1 至 2147483.647 秒，最多保留三位小数。')
+            next.timeoutMs = Math.round(seconds * 1000)
+          } else delete next.timeoutMs
+          if (kind === 'video') {
+            for (const key of ['successStatuses', 'failureStatuses']) next[key] = editor.statusText[key].split(',').map(x => x.trim()).filter(Boolean)
+          }
+          if (body.trim()) {
+            try { next.requestBody = JSON.parse(body) } catch { throw new Error('请求体不是有效的 JSON。') }
+          } else delete next.requestBody
+          saving = true
+          setBusy(true)
+          if (secret) {
+            const result = await credentials.set(data.apiKeyEnv, secret)
+            if (!result.ok) throw new Error(result.error?.message || '密钥保存失败。')
+          }
+          const updated = [...list]
+          if (index === null) updated.push(next); else updated[index] = next
+          const ops = [{ op: 'set', path: [listKey], value: updated }]
+          const defaultKey = kind === 'image' ? 'defaultImageProvider' : kind === 'audio' ? 'defaultAudioProvider' : ''
+          if (defaultKey && index !== null && list[index]?.id === value[defaultKey] && list[index].id !== next.id) ops.push({ op: 'set', path: [defaultKey], value: next.id })
+          const ok = await form.mutate(ops, revision)
+          if (!ok) throw new Error('配置未保存，可能已被其他页面修改。请重新打开后再试。')
+          setEditor(null); setSecret('')
+        } catch (err) {
+          const message = err.message || String(err)
+          setError(message)
+          if (saving) notifyOperationError('保存模型服务商失败', message)
+        } finally { setBusy(false) }
+      }
+      const remove = async (kind, index) => {
+        if (busy) return
+        setBusy(true); setError('')
+        try {
+          const key = kind === 'image' ? 'imageProviders' : kind === 'audio' ? 'audioProviders' : 'videoProviders'
+          const list = value[key] || []
+          const ops = [{ op: 'set', path: [key], value: list.filter((_, i) => i !== index) }]
+          const defaultKey = kind === 'image' ? 'defaultImageProvider' : kind === 'audio' ? 'defaultAudioProvider' : ''
+          if (defaultKey && list[index]?.id === value[defaultKey]) ops.push({ op: 'set', path: [defaultKey], value: '' })
+          const ok = await form.mutate(ops, snapshot.revision)
+          if (!ok) throw new Error('删除未保存，请刷新后重试。')
+        } catch (err) { setError(err.message || String(err)) } finally { setBusy(false) }
+      }
+      const setDefault = async (kind, id) => {
+        if (busy) return
+        setBusy(true); setError('')
+        try {
+          const ok = await form.mutate([{ op: 'set', path: [kind === 'audio' ? 'defaultAudioProvider' : 'defaultImageProvider'], value: id }], snapshot.revision)
+          if (!ok) throw new Error('默认服务商未保存，请刷新后重试。')
+        } catch (err) { setError(err.message || String(err)) } finally { setBusy(false) }
+      }
+      const section = (kind, title) => {
+        const modelInfo = p => value.newApiAccount && (p.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + value.newApiAccount.id || p.endpoint?.startsWith(newApiBase + '/v1/')) && value.newApiAccount.modelDetails?.[p.model]
+        const list = (value[kind === 'image' ? 'imageProviders' : kind === 'audio' ? 'audioProviders' : 'videoProviders'] || []).map((provider, index) => ({ provider, index })).filter(({ provider }) => { const idOwner = /^newapi:(\d+):/.exec(provider.id)?.[1]; const credentialOwner = /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(provider.apiKeyEnv)?.[1]; const activeId = String(value.newApiAccount?.id || ''); return (!idOwner || idOwner === activeId) && (!credentialOwner || credentialOwner === activeId) })
+        return h('section', { className: 'media-section', key: kind },
+          h('div', { className: 'media-heading' },
+            h('div', null, h('h3', null, title, kind === 'audio' && help('音频接口', '此处配置文字转语音服务。语音识别模型可在目录中查看。'))),
+            h('button', { type: 'button', className: 'media-add', disabled: !snapshot.writable || busy || accountBusy, onClick: () => open(kind, null, null) }, h('span', { 'aria-hidden': true }, '+'), '添加服务商')),
+          list.length ? h('div', { className: 'media-card-list', role: 'region', 'aria-label': title + '列表', tabIndex: 0 }, list.map(({ provider, index }) => h('article', { className: 'media-card', key: provider.id },
+            h('div', { className: 'media-card-body' },
+              h('div', { className: 'media-card-identity' }, h('img', { className: 'media-model-logo', loading: 'lazy', width: 22, height: 22, alt: '', src: modelInfo(provider)?.iconUrl || '/media-desk/assets/model-icon-generic.svg' }), h('strong', null, provider.model), help(provider.model, modelInfo(provider)?.description), (kind === 'image' ? value.defaultImageProvider : kind === 'audio' ? value.defaultAudioProvider : '') === provider.id && h('span', { className: 'media-badge' }, '默认')),
+              h('div', { className: 'media-card-meta' },
+                h('div', null, h('span', null, '凭据引用'), h('span', null, managedFieldLabel(provider.apiKeyEnv) || provider.apiKeyEnv)))),
+            h('div', { className: 'media-card-actions' },
+              h('button', { type: 'button', className: 'media-edit', disabled: busy || accountBusy || !snapshot.writable, onClick: () => open(kind, provider, index) }, '编辑'),
+              h(Menu, {
+                open: openMenu === `${kind}:${provider.id}`,
+                onClose: () => setOpenMenu(null), align: 'end', portal: !embedded, autoFocus: true,
+                anchor: h('button', { type: 'button', className: 'media-more', disabled: busy || accountBusy || !snapshot.writable, 'aria-label': `${provider.model}（${managedFieldLabel(provider.apiKeyEnv) || provider.apiKeyEnv}）的更多操作`, 'aria-haspopup': 'menu', 'aria-expanded': openMenu === `${kind}:${provider.id}`, onClick: () => setOpenMenu(current => current === `${kind}:${provider.id}` ? null : `${kind}:${provider.id}`) }, '•••'),
+              },
+              (kind === 'image' || kind === 'audio') && (kind === 'image' ? value.defaultImageProvider : value.defaultAudioProvider) !== provider.id && h(MenuItemButton, { onSelect: () => { setOpenMenu(null); setDefault(kind, provider.id) } }, '设为默认'),
+              h(MenuItemButton, { onSelect: () => { setOpenMenu(null); remove(kind, index) } }, '删除服务商')))))) : h('div', { className: 'media-empty' }, '暂无服务商，添加后即可使用。'))
+      }
+      return h('div', { className: `media-settings${embedded ? ' is-embedded' : ''}` },
+        h('style', null, `
+          .model-help-trigger{display:inline-grid;place-items:center;margin-inline-start:6px;padding:0;min-width:18px;height:18px;line-height:1;border-radius:50%;border:1px solid var(--dsw-alias-settings-card-stroke,#aaa);background:transparent;color:inherit;font:500 12px/1 system-ui;cursor:help;vertical-align:middle}
+          .model-catalog-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.model-catalog-filters :is(input,select){min-width:0;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,transparent);border:1px solid var(--dsw-alias-settings-card-stroke,#ccc);border-radius:8px;padding:6px 8px}.model-catalog-filters input{flex:1 1 12em}
+          .model-catalog-list{list-style:none;margin:0;padding:0}.model-catalog-list li{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--dsw-alias-settings-card-stroke,#ddd)}.model-catalog-list li div{flex:1;min-width:0;overflow-wrap:anywhere}.model-catalog-list small{display:block;font-size:12px;color:var(--dsw-alias-label-secondary,#747a82)}.model-catalog-list img{width:22px;height:22px}
+          .media-settings{max-width:720px;padding:24px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/22px sans-serif)}
+          .media-settings.is-embedded{max-width:none;padding:0}
+          .media-settings h2{margin:0;font:var(--dsw-font-xl-24,600 24px/32px sans-serif)}
+          .media-settings h3,.media-settings p{margin:0}
+          .media-settings button,.media-settings input,.media-settings textarea,.media-settings select,.media-settings summary{font:inherit;color:inherit}
+          .media-settings button{cursor:pointer}
+          .media-settings button:disabled{opacity:.45;cursor:not-allowed}
+          .media-settings button:focus-visible,.media-settings summary:focus-visible,.media-settings input:focus-visible,.media-settings textarea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px}
+          .media-update{margin-top:20px;padding:14px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-md,12px)}.media-update-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.media-update p{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px;line-height:20px}.media-update-message{margin-top:10px!important;overflow-wrap:anywhere}.media-release-notes{margin-top:16px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l4,#e2e5eb)}.media-release-notes pre{font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#6b7280)}.media-release-notes a{font-size:13px;color:var(--dsw-alias-brand-text,#4263d9)}.media-uninstall-message{white-space:pre-wrap}
+          .media-tabs{display:flex;gap:24px;margin-top:24px;border-bottom:1px solid var(--dsw-alias-border-l4,#e2e5eb)}
+          .media-tab{position:relative;padding:8px 2px 12px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280)!important}
+          .media-tab[aria-selected=true]{color:var(--dsw-alias-label-primary,inherit)!important;font-weight:600}
+          .media-tab[aria-selected=true]::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;border-radius:2px;background:var(--dsw-alias-brand-primary,#4d6bfe)}
+          .media-section{margin-top:24px}
+          .media-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px}
+          .media-heading h3{font:var(--dsw-font-base-strong-16,600 16px/24px sans-serif)}
+          .media-section-description{color:var(--dsw-alias-label-tertiary,#858b98);font-size:13px;line-height:20px;margin-top:2px!important}
+          .media-add,.media-form-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 12px;border:1px solid var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,transparent);white-space:nowrap}
+          .media-add span{font-size:18px;line-height:1}
+          .media-add:hover,.media-form-button:hover,.media-edit:hover,.media-more:hover{background:var(--dsw-alias-interactive-bg-hover,#e9ebf0)}
+          .media-card-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+          .media-card{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-settings-card-fill,#f7f8fa)}.media-card-body{flex:1;min-width:0;padding:16px 16px 18px}
+                    .media-card-identity{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;padding-top:4px}
+          .media-card-identity strong{font-weight:600;overflow-wrap:anywhere}
+          .media-badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;color:var(--dsw-alias-brand-text,#4263d9);background:var(--dsw-alias-interactive-bg-hover-accent,#e8edff);font-size:12px;line-height:20px;font-weight:500}
+          .media-card-actions{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-height:46px;padding:4px 10px;border-top:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb)}
+          .media-edit,.media-more{display:inline-flex;align-items:center;justify-content:center;min-height:30px;border:0;border-radius:var(--dsw-radius-xs,4px);background:transparent}
+          .media-edit{padding:0 9px;color:var(--dsw-alias-label-secondary,#5b6170)!important}
+          .media-more{width:32px;letter-spacing:1px}
+          .media-card-meta{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:14px}.media-card-meta div{display:grid;gap:2px;min-width:0}.media-card-meta span:first-child{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#858b98)}.media-card-meta span:last-child{font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#5b6170);overflow-wrap:anywhere}
+          .media-empty{padding:20px;border:1px dashed var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-md,12px);color:var(--dsw-alias-label-tertiary,#858b98)}
+          .media-form{display:grid;gap:16px;margin-top:24px}.media-form h3{font:var(--dsw-font-base-strong-16,600 16px/24px sans-serif)}.media-form label{display:grid;gap:6px;color:var(--dsw-alias-label-secondary,#5b6170)}
+          .media-form input:not([type=checkbox]),.media-form textarea{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,inherit)}.media-form textarea{min-height:100px;font-family:var(--ds-font-family-code,monospace)}
+          .media-form details{padding:12px;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-sm,8px)}.media-form details summary{cursor:pointer}.media-form details label{margin-top:12px}
+          .media-form-actions{display:flex;justify-content:flex-end;gap:8px}.media-form-primary{background:var(--dsw-alias-button-primary-fill,#4d6bfe);color:var(--dsw-alias-label-primary-inverted,#fff)!important;border-color:transparent}.media-form-primary:hover{opacity:.9}
+          .media-error{margin-top:16px!important;color:var(--dsw-alias-label-danger,#c44);white-space:pre-wrap}
+          .media-newapi{display:grid;gap:12px;margin-top:20px;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e2e5eb);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-settings-card-fill,#f7f8fa)}.media-newapi h3{font-weight:600}.media-newapi p{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.media-gateway-link{width:fit-content;color:var(--dsw-alias-brand-text,#4263d9);text-decoration:none}.media-gateway-link:hover{text-decoration:underline}.media-gateway-link:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:3px;border-radius:2px}.media-newapi label{display:grid;gap:4px;color:var(--dsw-alias-label-secondary,#6b7280)}.media-newapi input{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,transparent)}.media-newapi-actions{display:flex;gap:8px}.media-newapi .media-newapi-remember{display:flex;align-items:center;gap:8px}.media-newapi-remember input[type=checkbox]{appearance:auto;width:auto;margin:0;accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}
+          .media-newapi-account{container-type:inline-size}
+          .media-account-main{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px 24px}
+          .media-account-identity{display:flex;align-items:center;gap:10px;min-width:0}
+          .media-account-avatar{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover-accent,#e8edff);color:var(--dsw-alias-brand-text,inherit);font-size:16px;font-weight:600}
+          .media-account-name,.media-account-balance{display:grid;min-width:0;gap:2px;overflow-wrap:anywhere}
+          .media-account-name strong{font-size:16px}.media-account-status,.media-account-label,.media-account-updated{font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary,#6b7280)}
+          .media-account-status{display:flex;align-items:center;gap:5px}.media-account-indicator{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#858b98)}
+          .media-account-indicator.is-connected{background:var(--dsw-alias-label-success,#26845d)}.media-account-indicator.is-expired{background:var(--dsw-alias-label-warning,#b77524)}
+          .media-account-balance strong{font-size:18px;line-height:24px;font-variant-numeric:tabular-nums}
+          .media-account-actions{display:flex;align-items:center;gap:4px}.media-account-more{display:grid;place-items:center;width:32px;height:34px;border:0;border-radius:var(--dsw-radius-sm,8px);letter-spacing:1px;background:transparent}
+          .media-account-more:hover,.media-account-more[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover,#8882)}
+          @container(max-width:430px){.media-account-main{grid-template-columns:minmax(0,1fr) auto;gap:10px}.media-account-actions{grid-column:1/-1;justify-content:flex-end}}
+          @container(max-width:260px){.media-account-main{grid-template-columns:minmax(0,1fr)}.media-account-actions{justify-content:flex-start}}
+          @media(max-width:600px){.media-settings{padding:16px}.media-card-meta{grid-template-columns:1fr;gap:8px}.media-heading{align-items:flex-start}.media-section-description{max-width:28ch}}
+        `),
+        !embedded && h('h2', null, title),
+        !embedded && snapshot.status === 'ready' && h('div', { hidden: !!editor && !loginRequest }, h(NewApiLogin, { form, credentials, modelForm, modelReady: modelSnapshot.status === 'ready' && modelSnapshot.writable, account: value.newApiAccount, onBusyChange: setAccountBusy, loginRequest })),
+        !editor && snapshot.status === 'ready' && h('div', { className: 'media-tabs', role: 'tablist', 'aria-label': 'deepOperation 页面' },
+          ...[['catalog', '目录'], ['text', '对话'], ['image', '图片'], ['video', '视频'], ['audio', '音频'], ['workflow', '工作流'], ...(showManagement ? [['settings', '设置']] : [])].map(([kind, label]) => h('button', {
+            key: kind, id: `media-tab-${kind}`, type: 'button', className: 'media-tab', role: 'tab', 'aria-selected': shownKind === kind,
+            'aria-controls': kind === 'settings' ? 'media-settings-panel' : 'media-provider-panel', tabIndex: shownKind === kind ? 0 : -1,
+            onClick: () => { setOpenMenu(null); setError(''); setActiveKind(kind) },
+            onKeyDown: e => {
+              if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+              e.preventDefault()
+              const kinds = showManagement ? ['catalog', 'text', 'image', 'video', 'audio', 'workflow', 'settings'] : ['catalog', 'text', 'image', 'video', 'audio', 'workflow']
+              const next = kinds[(kinds.indexOf(kind) + (e.key === 'ArrowRight' ? 1 : -1) + kinds.length) % kinds.length]
+              setOpenMenu(null); setError(''); setActiveKind(next)
+              e.currentTarget.parentElement.querySelector(`[data-media-kind="${next}"]`)?.focus()
+            }, 'data-media-kind': kind,
+          }, label))),
+        snapshot.status !== 'ready' ? h('p', null, snapshot.status === 'loading' ? '正在加载配置…' : '配置暂不可用。') : !editor && shownKind !== 'settings' && h('div', { id: 'media-provider-panel', role: 'tabpanel', 'aria-labelledby': `media-tab-${shownKind}` }, shownKind === 'workflow' ? h(WorkflowList, { account: value.newApiAccount }) : shownKind === 'catalog' ? h(CatalogModels, { account: value.newApiAccount }) : shownKind === 'text' ? h(TextModelSettings, { modelForm, modelSnapshot, credentials, account: value.newApiAccount, embedded }) : section(shownKind, shownKind === 'image' ? '绘图服务商' : shownKind === 'audio' ? '音频服务商' : '视频服务商')),
+        showManagement && snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', role: 'tabpanel', 'aria-labelledby': 'media-tab-settings', hidden: !!editor || shownKind !== 'settings' }, h(UpdatePanel)),
+        error && h('p', { className: 'media-error', role: 'alert' }, error),
+        editor && h('form', { className: 'media-form', onSubmit: save },
+          h('h3', null, `${editor.index === null ? '添加' : '编辑'}${editor.kind === 'image' ? '绘图' : editor.kind === 'audio' ? '音频' : '视频'}服务商`),
+          ...fields.slice(0, 4).map(([key, label, required]) => h('label', { key }, key === 'endpoint' && editor.kind !== 'video' ? 'API 地址' : label, h('input', providerFieldValue(editor.data[key] ?? '', ['id', 'apiKeyEnv'].includes(key) ? value[editor.kind + 'Providers']?.[editor.index]?.[key] : undefined, required, next => change(key, next))))),
+          editor.kind === 'video' && h('label', null, '查询任务地址（包含 {taskId}）', h('input', { required: true, value: editor.data.statusEndpointTemplate ?? '', onChange: e => change('statusEndpointTemplate', e.target.value) })),
+          editor.kind === 'audio' && h('label', null, '音色（voice）', h('input', { value: editor.data.voice ?? '', onChange: e => change('voice', e.target.value) })),
+          editor.kind === 'audio' && h('label', null, '音频格式', h('select', { value: editor.data.format || 'mp3', onChange: e => change('format', e.target.value) }, ...['mp3', 'wav', 'opus', 'aac', 'flac', 'pcm'].map(format => h('option', { key: format, value: format }, format)))),
+          h('label', null, 'API Key（留空使用已有凭据）', h('input', { type: 'password', autoComplete: 'new-password', value: secret, onChange: e => setSecret(e.target.value) })),
+          h('label', null, '请求超时（秒）', h('input', { type: 'number', min: 1, max: 2147483.647, step: 0.001, inputMode: 'decimal', value: editor.timeoutText, placeholder: `留空使用默认值（${(!value.timeoutMs || Number(value.timeoutMs) === 60000 ? 300000 : Math.min(Number(value.timeoutMs), 2147483647)) / 1000} 秒）`, onChange: e => setEditor(old => ({ ...old, timeoutText: e.target.value })) })),
+          h('details', null, h('summary', null, '高级设置'),
+            h('label', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, h('input', { type: 'checkbox', style: { width: 'auto' }, checked: !!editor.data.allowInsecureHttp, onChange: e => change('allowInsecureHttp', e.target.checked) }), '允许外部 HTTP（仅限调试；密钥会明文传输）'),
+            ...[...fields.slice(4), ...(editor.kind === 'image' ? imageFields : editor.kind === 'video' ? videoFields.slice(1) : [])].map(([key, label, required]) => h('label', { key }, label, h('input', { value: editor.data[key] ?? '', required, onChange: e => change(key, e.target.value) }))),
+            ...(editor.kind === 'video' ? [['successStatuses', '成功状态（逗号分隔）'], ['failureStatuses', '失败状态（逗号分隔）']].map(([key, label]) => h('label', { key }, label, h('input', { value: editor.statusText[key], onChange: e => setEditor(old => ({ ...old, statusText: { ...old.statusText, [key]: e.target.value } })) }))) : []),
+            h('label', null, '请求体 JSON（留空使用默认格式）', h('textarea', { value: body, onChange: e => setBody(e.target.value), placeholder: '{ "model": "{{model}}", "prompt": "{{prompt}}" }' }))),
+          h('div', { className: 'media-form-actions' }, h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: () => { setEditor(null); setSecret(''); setError('') } }, '取消'), h('button', { type: 'submit', className: 'media-form-button media-form-primary', disabled: busy }, busy ? '保存中…' : '保存'))))
+    }
+    return {
+      inject: ['slots', 'configForms', 'remote', 'remote.credentials'],
+      apply(ctx) {
+        const form = ctx.configForms.get('tool-media-generation')
+        const modelForm = ctx.configForms.get('llm-pi-ai')
+        hostDefaultForm = ctx.configForms.get('agent-default-model')
+        ctx.inject(['settingsSchema'], child => {
+          hostSupportsGoogle = () => {
+            const ns = ctx.configForms.describe().getSnapshot().view?.namespaces.find(entry => entry.ns === 'llm-pi-ai')
+            if (!ns?.schema) return false
+            const schema = child.settingsSchema
+            const protocol = schema.nodeAtPath(schema.rehydrate(ns.schema), ['providers', 'example', 'api'])
+            return protocol?.list?.some(option => option.value === 'google-generative-ai') === true
+          }
+          return () => { hostSupportsGoogle = () => false }
+        })
+        const credentials = ctx.remote.credentials
+        ctx.inject(['remote.pluginManager'], child => { updateManager = child.remote.pluginManager; return () => { updateManager = undefined } })
+        ctx.remote.$mount({ package: 'dsh-media-generation-updater', descriptors: [updateDescriptor] }).then(() => {
+          ctx.inject(['remote.deepImageUpdate'], child => { updateRemote = child.remote; for (const listener of updateRemoteListeners) listener(); return () => { updateRemote = undefined } })
+        }, () => { updateRemote = undefined })
+        ctx.remote.$mount({ package: 'deepoperation-video-preview', descriptors: [videoPreviewDescriptor] }).then(() => {
+          ctx.inject(['remote.deepOperationVideoPreview'], child => { videoPreviewRemote = child.remote; videoPreviewMountFailed = false; for (const listener of videoPreviewListeners) listener(); return () => { videoPreviewRemote = undefined; for (const listener of videoPreviewListeners) listener() } })
+        }, () => { videoPreviewRemote = undefined; videoPreviewMountFailed = true; for (const listener of videoPreviewListeners) listener() })
+        ctx.remote.$mount({ package: 'deepoperation-skills', descriptors: [skillDescriptor] }).then(() => {
+          ctx.inject(['remote.deepOperationSkills'], child => { skillsRemote = child.remote; for (const listener of skillsRemoteListeners) listener(); return () => { skillsRemote = undefined } })
+        }, () => { skillsRemote = undefined })
+        ctx.remote.$mount({ package: 'dsh-media-generation-skills', descriptors: [officialSkillsDescriptor] }).then(() => {
+          ctx.inject(['remote.deepImageSkills'], child => { officialSkillsRemote = child.remote; for (const listener of officialSkillsRemoteListeners) listener(); return () => { officialSkillsRemote = undefined } })
+        }, () => { officialSkillsRemote = undefined })
+        ctx.remote.$mount({ package: 'dsh-media-generation-mobile', descriptors: [mobileDescriptor] }).then(() => {
+          ctx.inject(['remote.deepOperationMobile'], child => {
+            mobileRemote = child.remote
+            for (const listener of mobileRemoteListeners) listener()
+            return () => { mobileRemote = undefined; for (const listener of mobileRemoteListeners) listener() }
+          })
+        }, () => {})
+        ctx.remote.$mount({ package: 'dsh-media-generation-newapi', descriptors: [newApiDescriptor] }).then(() => {
+          ctx.inject(['remote.deepImageNewApi'], child => {
+            newApiRemote = child.remote
+            for (const listener of newApiRemoteListeners) listener()
+            return () => { newApiRemote = undefined; for (const listener of newApiRemoteListeners) listener() }
+          })
+        }, () => { newApiRemote = undefined })
+        // The current Harness settings shell chooses icons by its own hard-coded
+        // section IDs. Mark this plugin's row until the shell exposes an icon slot.
+        ctx.effect(() => {
+          const style = document.createElement('style')
+          style.textContent = `[data-deepimage-settings-nav] > svg{display:none}
+            [data-deepimage-settings-nav]::before{content:'';flex:none;width:16px;height:16px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m14.5 6.5 3-3a2.12 2.12 0 0 1 3 3l-9 9-3.5.5.5-3.5 6-6Z'/%3E%3Cpath d='M8.5 14.5c-2.5 0-3 1.5-3 3 0 1-.6 1.7-1.5 2 2.5 1 6 .5 6-2.5'/%3E%3C/svg%3E") center / contain no-repeat}`
+          document.head.appendChild(style)
+          const markRow = () => {
+            for (const button of document.querySelectorAll('[data-shortcut-modal="settings"] nav button')) {
+              if (button.lastElementChild?.textContent === 'deepOperation') button.setAttribute('data-deepimage-settings-nav', '')
+            }
+          }
+          const observer = new MutationObserver(markRow)
+          observer.observe(document.body, { childList: true, subtree: true })
+          markRow()
+          return () => {
+            observer.disconnect()
+            document.querySelectorAll('[data-deepimage-settings-nav]').forEach(button => button.removeAttribute('data-deepimage-settings-nav'))
+            style.remove()
+          }
+        })
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: 'media-generation', order: 15,
+          label: () => 'deepOperation', inject: () => ({ form, credentials, modelForm }),
+        }, MediaSettings))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'deepimage-newapi-session',
+          inject: () => ({ form, credentials, modelForm }),
+        }, NewApiSessionMonitor))
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview', key: 'generate_image',
+        }, ImageToolView))
+        for (const key of ['generate_video', 'check_video_task']) ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview', key,
+        }, VideoToolView))
+        ctx.inject(['uiConversation'], child => {
+          child.slots.inject('conversation.chat.turnTail', () => child.slots.register({
+            name: 'conversation.chat.turnTail', id: 'deepimage-generated-images',
+            inject: () => ({ uiConversation: child.uiConversation }),
+          }, TurnGeneratedImages))
+          child.slots.inject('conversation.chat.turnTail', () => child.slots.register({
+            name: 'conversation.chat.turnTail', id: 'deepimage-generated-videos',
+          }, TurnGeneratedVideos))
+        })
+      },
+    }
+  },
+})

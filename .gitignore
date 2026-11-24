@@ -1,7 +1,15 @@
 node_modules/
-.dsh-dev/
 dist/
+!/dist/
+/dist/*
+!/dist/media-desk-integration/
 *.tgz
 .DS_Store
 .env
 .env.*
+
+# Keep the dev profiles outside the root plugin's Node package scope on hot reload.
+.dsh-dev/*
+!.dsh-dev/profiles/
+.dsh-dev/profiles/*
+!.dsh-dev/profiles/package.json
