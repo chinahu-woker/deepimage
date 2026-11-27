@@ -30,6 +30,7 @@ export function projectMedia(item) {
   for (const row of [...(item.materials || []), ...(item.creativeReferences || [])]) add(row?.kind === 'link' ? { ...row, kind: directMediaKind(row.src) } : row, 'references')
   for (const run of item.workflowRuns || []) for (const output of run.outputs || []) add(output, 'artwork')
   for (const row of productionArtwork(item)) add({ ...row, kind: 'image' }, 'artwork')
+  for (const [index, shot] of (item.videoProject?.shots || []).entries()) add({ kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` }, 'artwork')
   return assets
 }
 
@@ -101,7 +102,9 @@ export function projectBoard(item, graph) {
     const source = graph.shots?.[index]
     if (source) {
       targets['shot-video:' + index] = source
-      place({ key: 'shot-image-' + index, source, title: title + ' · 分镜图', kind: 'image', prompt: shot.visual || shot.prompt }, x + 350, y)
+      if (!shot.src || !graph.shotImages?.[index] || graph.shotImages[index] !== graph.imageNodes?.[shot.src]) {
+        place({ key: 'shot-image-' + index, source, title: title + ' · 分镜图', kind: 'image', prompt: shot.visual || shot.prompt }, x + 350, y)
+      }
       place({ native: source, legacy: { x: 440, y: index * 380 }, title: title + ' · 视频', kind: 'video', ratio: project.ratio, seconds: shot.seconds }, x + 810, y)
     }
     const oldOutput = graph.videoNodes?.[index]

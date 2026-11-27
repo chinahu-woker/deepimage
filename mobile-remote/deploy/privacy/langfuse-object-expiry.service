@@ -1,0 +1,16 @@
+[Unit]
+Description=Expire Langfuse event and media copies after 72 hours
+ConditionPathExists=/var/lib/newapi-observability/oss-retention-ready
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/newapi-observability/expire-langfuse-objects.py
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/newapi-observability
+ReadWritePaths=/var/lib/newapi-observability
+PrivateTmp=true

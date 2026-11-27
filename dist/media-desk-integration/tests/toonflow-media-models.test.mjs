@@ -18,6 +18,7 @@ test('canvas image ratios reach the gateway on the default and explicit routes',
   let imageAdapter
   apply({
     credentials: { resolve: async () => ({ value: 'test-key' }) }, tools: { register() {} },
+    on() {},
     inject(deps, callback) {
       if (deps.includes('tools')) callback({ plugin(_plugin, options) { if (options?.imageAdapter) imageAdapter = options.imageAdapter } })
     },

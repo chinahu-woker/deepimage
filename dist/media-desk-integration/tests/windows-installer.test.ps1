@@ -74,31 +74,45 @@ if (mode === 'warning') {
     catch { $failedToStart = $true }
     Assert-Equal $failedToStart $true 'An executable that cannot start must remain a failure'
 
-    if ($env:OS -eq 'Windows_NT') {
-        $cli = Join-Path $directory 'mock dsh.cmd'
-        $package = Join-Path $directory 'plugin package.tgz'
-        [System.IO.File]::WriteAllText($cli, (@'
-@echo off
-if not "%~1"=="plugin" exit /b 9
-if not "%~2"=="--profile" exit /b 9
-if not "%~3"=="desktop" exit /b 9
-if not "%~4"=="add" exit /b 9
-if not "%~5"=="%DEEPIMAGE_INSTALL_PACKAGE%" exit /b 9
-echo warning from cmd 1>&2
-exit /b %DEEPIMAGE_TEST_EXIT_CODE%
-'@).Replace("`n", "`r`n"))
-        # Exercise the exact cmd argument string shipped in the installer.
-        $installer = Get-Content -Raw (Join-Path $InstallerDirectory 'install.ps1')
-        $command = [regex]::Match($installer, '-FilePath \$env:ComSpec -Arguments ''([^'']+)''').Groups[1].Value
-        if (-not $command) { throw 'Cannot locate installer cmd arguments' }
-        foreach ($code in @(0, 7)) {
-            $result = Invoke-InstallerProcess -FilePath $env:ComSpec -Arguments $command -Environment @{ DEEPIMAGE_INSTALL_CLI = $cli; DEEPIMAGE_INSTALL_PACKAGE = $package; DEEPIMAGE_TEST_EXIT_CODE = [string]$code }
-            Assert-Equal $result.ExitCode $code 'cmd paths and argument quoting must preserve exit codes'
-            if (-not $result.Output.Contains('warning from cmd')) { throw 'cmd stderr must be retained' }
+    $payload = Join-Path $directory 'expected.tgz'
+    [IO.File]::WriteAllText($payload, 'signed archive fixture')
+    $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $payload).Hash.ToLowerInvariant()
+    $destination = Join-Path $directory 'download.tgz'
+    $originalProcess = ${function:Invoke-InstallerProcess}
+    try {
+        $script:downloadTest = @{ Requests = @(); Mode = 'healthy' }
+        function Invoke-InstallerProcess {
+            param($FilePath, $Arguments, $OnWait)
+            $url = [regex]::Match($Arguments, 'https://[^" ]+').Value
+            $target = [regex]::Match($Arguments, '--output "([^"]+)"').Groups[1].Value
+            $script:downloadTest.Requests += $url
+            $cdn = $url.StartsWith('https://download.deepoperation.aikna.cn/')
+            if ($script:downloadTest.Mode -eq 'failure' -or ($cdn -and $script:downloadTest.Mode -eq 'fallback')) { return [pscustomobject]@{ ExitCode = 28; Output = 'connection timed out' } }
+            if ($cdn -and $script:downloadTest.Mode -eq 'corrupt') { [IO.File]::WriteAllText($target, 'corrupt archive') }
+            else { [IO.File]::WriteAllText($target, 'signed archive fixture') }
+            return [pscustomobject]@{ ExitCode = 0; Output = '' }
         }
-    } else {
-        Write-Output 'Windows cmd.exe invocation requires a Windows run.'
-    }
+        $fileName = 'deepoperation-integrated-0.2.29.tgz'
+        foreach ($mode in @('healthy', 'fallback', 'corrupt')) {
+            $script:downloadTest = @{ Requests = @(); Mode = $mode }
+            Save-PluginDownload -FileName $fileName -Destination $destination -ExpectedHash $expected -CurlPath 'curl'
+            Assert-Equal $script:downloadTest.Requests[0] ('https://download.deepoperation.aikna.cn/api/packages/file/' + $fileName) 'CDN must be used first'
+            Assert-Equal $script:downloadTest.Requests.Count $(if ($mode -eq 'healthy') { 1 } else { 2 }) 'Origin is used only after CDN failure'
+            Assert-Equal (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant() $expected 'Only a complete matching archive may be accepted'
+            if ($mode -ne 'healthy') { Assert-Equal $script:downloadTest.Requests[1] ('https://deepoperation.aikna.cn/api/packages/file/' + $fileName) 'Fallback must use the trusted origin' }
+        }
+        $script:downloadTest = @{ Requests = @(); Mode = 'failure' }
+        $failure = $null
+        try { Save-PluginDownload -FileName $fileName -Destination $destination -ExpectedHash $expected -CurlPath 'curl' } catch { $failure = $_ }
+        if (-not $failure -or -not $failure.Exception.Message.Contains('connection timed out')) { throw 'Download failure must retain useful diagnostics' }
+        Assert-Equal (Test-Path -LiteralPath $destination) $false 'A failed download must not leave an installable partial file'
+        $script:downloadTest.Requests = @()
+        $failure = $null
+        try { Save-PluginDownload -FileName '../untrusted.tgz' -Destination $destination -ExpectedHash $expected -CurlPath 'curl' } catch { $failure = $_ }
+        if (-not $failure) { throw 'Untrusted archive paths must be rejected' }
+        Assert-Equal $script:downloadTest.Requests.Count 0 'Invalid metadata must never reach the network'
+    } finally { ${function:Invoke-InstallerProcess} = $originalProcess }
+    Write-Output 'Windows GUI and full Harness installation require a Windows run.'
     Write-Output 'Windows installer process checks passed.'
 } finally {
     Remove-Item -LiteralPath $directory -Recurse -Force

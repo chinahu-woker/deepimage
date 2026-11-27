@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-client-ui-settings-web-search/lib/client.js": [
+  [
+   "const ref=this.savingRef;await this.ctx.remote.credentials.set(ref,value);return",
+   "const ref=this.savingRef;const result=await this.ctx.remote.credentials.set(ref,value);if(!result.ok)return false;return"
+  ]
+ ]
+}

@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-session/lib/index.js": [
+  [
+   "\tappend(type, data, ...opts) {\n\t\tif (typeof type !== \"string\") return this.#appendEvents(type);\n\t\tthis.publicationEntry();\n\t\tconst snapshot = snapshotAppend(type, data, opts[0], `session event \"${type}\"`);\n\t\tconst entry = this.publicationEntry();\n\t\tconst event = createAppendEvent(snapshot, SessionSeq(this.log.length));\n",
+   "\tappend(type, data, ...opts) {\n\t\tif (typeof type !== \"string\") return this.#appendEvents(type);\n\t\tthis.publicationEntry();\n\t\tif (!KNOWN_SESSION_EVENT_TYPES.has(type)) {\n\t\t\tthrow new TypeError(\"session.append only accepts known core event types; use appendPluginRecord for plugin records\");\n\t\t}\n\t\tconst snapshot = snapshotAppend(type, data, opts[0], `session event \"${type}\"`);\n\t\tconst entry = this.publicationEntry();\n\t\tconst event = createAppendEvent(snapshot, SessionSeq(this.log.length));\n"
+  ]
+ ]
+}

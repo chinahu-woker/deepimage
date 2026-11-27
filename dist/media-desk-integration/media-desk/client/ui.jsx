@@ -116,7 +116,7 @@ export function Dialog({ title, onClose, children, width = 440, sectioned = fals
   close.current = onClose
   React.useEffect(() => {
     const onKey = (event) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && ref.current?.getClientRects().length) {
         event.stopPropagation()
         close.current()
       }

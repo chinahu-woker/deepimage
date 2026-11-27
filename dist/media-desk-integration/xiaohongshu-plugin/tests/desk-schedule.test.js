@@ -6,6 +6,67 @@ import path from 'node:path'
 import { Store } from '../../media-desk/src/store.js'
 import { XiaohongshuService } from '../src/publisher.js'
 
+test('删除发布账号会原子清理草稿和任务，定时执行跳过正在删除的账号', async t => {
+  const account = { id: 'brand', name: '测试账号' }
+  const linked = (id, status, accountId = 'brand') => ({ id, status, accountId })
+  let revision = 0
+  let value = {
+    accounts: [account, { id: 'other' }],
+    posts: [
+      linked('draft', 'draft'), { ...linked('schedule', 'scheduled'), scheduledAt: new Date(Date.now() - 1000).toISOString() },
+      linked('stale', 'publishing'), linked('unknown', 'unknown'), linked('history', 'published'), linked('other-post', 'draft', 'other'),
+    ],
+    douyinAccounts: [account],
+    douyinPosts: [linked('dy-draft', 'draft')],
+  }
+  const settings = {
+    writable: true,
+    describe: () => [{ ns: 'xiaohongshu-workspace', value, revision }],
+    async mutate(_ns, ops, expected) {
+      assert.equal(expected, revision)
+      value = { ...value, ...Object.fromEntries(ops.map(op => [op.path[0], op.value])) }
+      revision++
+    },
+  }
+  let cleanup
+  const service = new XiaohongshuService({
+    settings, reflect: { provide() {} }, effect(fn) { cleanup = fn() },
+    invocation: { peer: { principal: { kind: 'owner' } } },
+    get: () => ({ dir: tmpdir() }),
+  })
+  t.after(() => cleanup())
+  const clear = Promise.withResolvers()
+  service.clearXiaohongshuSession = () => clear.promise
+  service.upstream.call = () => assert.fail('删除过程中不应提交排期')
+  service.douyin.forget = async id => assert.equal(id, 'brand')
+  const relatedPostIds = ['draft', 'schedule', 'stale', 'unknown']
+  const deletion = service.request({ action: 'deleteAccount', platform: 'xiaohongshu', accountId: 'brand', relatedPostIds })
+  await service.tick()
+  assert.equal(value.posts.find(post => post.id === 'schedule').status, 'scheduled')
+  value = { ...value, posts: [...value.posts, linked('added-after-review', 'draft')] }
+  revision++
+  clear.resolve()
+  await assert.rejects(deletion, /已有变化/)
+  assert.equal(value.accounts[0].id, 'brand')
+  const reviewed = [...relatedPostIds, 'added-after-review']
+  const result = await service.request({ action: 'deleteAccount', platform: 'xiaohongshu', accountId: 'brand', relatedPostIds: reviewed })
+  assert.deepEqual(result.removedPostIds, reviewed)
+  assert.deepEqual(value.accounts.map(item => item.id), ['other'])
+  assert.deepEqual(value.posts.map(post => post.id), ['history', 'other-post'])
+  assert.equal(revision, 2)
+  assert.deepEqual(value.douyinPosts.map(post => post.id), ['dy-draft'])
+  const status = Promise.withResolvers()
+  service.douyin.status = () => status.promise
+  const polling = service.request({ action: 'douyinStatus', accountId: 'brand' })
+  const removeDouyin = { action: 'deleteAccount', platform: 'douyin', accountId: 'brand', relatedPostIds: ['dy-draft'] }
+  await assert.rejects(service.request(removeDouyin), /正在执行/)
+  status.resolve({ loggedIn: false })
+  await polling
+  await service.request(removeDouyin)
+  assert.deepEqual(value.douyinAccounts, [])
+  assert.deepEqual(value.douyinPosts, [])
+})
+
 test('工作台内容创建定时发布，取消和到期执行不会重复提交', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'desk-publish-'))
   const previous = process.env.DSH_HOME
@@ -29,6 +90,8 @@ test('工作台内容创建定时发布，取消和到期执行不会重复提�
   assert.equal(value.posts.length, 1)
   assert.equal(value.posts[0].deskItemId, 'real-item')
   assert.equal(value.posts[0].status, 'scheduled')
+  await service.request({ action: 'cancel', postId: value.posts[0].id })
+  // A retry must still finish clearing the desk time if the first clear failed.
   await service.request({ action: 'cancel', postId: value.posts[0].id })
   await service.tick()
   assert.equal(value.posts[0].status, 'draft')
@@ -57,6 +120,11 @@ test('工作台内容创建定时发布，取消和到期执行不会重复提�
   assert.equal(calls, 3)
   await service.request({ action: 'scheduleDesk', itemId: 'real-item', platform: 'douyin', accountId: 'dy', scheduledAt: when })
   assert.equal(value.douyinPosts[0].status, 'scheduled')
+  await service.request({ action: 'douyinCancel', postId: value.douyinPosts[0].id })
+  await service.request({ action: 'douyinCancel', postId: value.douyinPosts[0].id })
+  assert.equal(value.douyinPosts[0].status, 'draft')
+  assert.equal(value.douyinPosts[0].scheduledAt, '')
+  await service.request({ action: 'scheduleDesk', itemId: 'real-item', platform: 'douyin', accountId: 'dy', scheduledAt: when })
   value.douyinPosts[0].scheduledAt = new Date(Date.now() - 1000).toISOString()
   let submissions = 0
   service.douyin.publish = async (_account, _post, _files, submit) => { submissions++; await submit(); return { message: '请在创作中心核对' } }

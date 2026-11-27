@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 import React from 'react'
 import { workflowQuote } from '../../src/comfyui.js'
 import { request, setDesk, uploadFileType } from './desk.js'
@@ -194,7 +195,7 @@ export function WorkflowPanel({ id, onResult }) {
       <button type="button" className="md-btn is-small" disabled={pending || uploading} onClick={() => selectWorkflow('')}>返回工作流列表</button>
       {spec ? <><strong>{spec.name}</strong>{Object.entries(spec.fields).map(([name, rule]) => <Field key={name} id={id} lock={lock} busy={pending || uploading} name={name} rule={rule} value={values[name]} change={v => { edit(old => ({ ...old, [name]: v })); requestId.current = null }} />)}
       <Price spec={spec} values={values} />
-      <button type="submit" className="md-btn is-primary" disabled={pending || uploading}>{pending ? '正在提交…' : '运行工作流'}</button></> : !error && <p role="status">正在读取参数…</p>}
+      <button type="submit" className="md-btn is-primary" disabled={pending || uploading}>{pending ? '正在提交…' : '运行工作流'}</button></> : !error && <Loading label="正在读取参数…" />}
     </form>}
     {runs.length > 0 && <section><h3>项目任务</h3>{runs.map(run => <div key={run.requestId} className="md-workflow-result"><strong>{run.name}</strong><span>{states[run.status] || run.status}</span>
       {run.error && <small>{run.error}</small>}{run.outputs?.map(row => <button className="md-btn is-small" type="button" key={row.id} onClick={() => onResult(row.src)}>定位{({ image:'图片', video:'视频', audio:'音频' })[row.kind]}</button>)}</div>)}</section>}

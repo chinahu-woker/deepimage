@@ -1,6 +1,6 @@
 {
   "name": "dsh-media-generation",
-  "version": "0.2.24",
+  "version": "0.2.30",
   "description": "AI creation and social publishing workspace for DeepSeek Harness",
   "type": "module",
   "main": "./src/index.js",
@@ -27,6 +27,7 @@
     "client.integrated.js",
     "xiaohongshu-plugin",
     "scripts",
+    "shared",
     "media-desk"
   ],
   "license": "MIT",

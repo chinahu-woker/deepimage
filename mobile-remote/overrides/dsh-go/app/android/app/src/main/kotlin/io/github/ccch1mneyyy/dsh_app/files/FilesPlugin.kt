@@ -8,12 +8,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -26,6 +29,9 @@ import io.flutter.plugin.common.PluginRegistry
 import app.deepoperation.mobile.runtime.PhoneStorage
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
@@ -34,8 +40,9 @@ import kotlin.concurrent.thread
  * MethodChannel `dsh/files`.
  *
  * - `resolveGuest {path}` → host path of a local-engine file, or null.
- * - `listOutputs {depth}` → `[{path, bytes, modified}]` under `/sdcard/Download/DSH-Go`, then
- *   the old `/sdcard/Download/DSH` (guest paths; empty without phone storage).
+ * - `listOutputs {depth}` → up to 500 most recently modified `[{path, bytes, modified}]` from
+ *   `/sdcard/Download/DSH-Go` and the old `/sdcard/Download/DSH`
+ *   (guest paths; empty without phone storage).
  * - `open {path, mime, name, chooser}` → ACTION_VIEW through this app's FileProvider.
  * - `saveToDownloads {path, name, mime}` → shown location (`Download/DSH-Go/x.pdf`):
  *   MediaStore Downloads on API 29+, the public Downloads directory before
@@ -48,13 +55,14 @@ import kotlin.concurrent.thread
  * type), `permission` (storage write refused), `failed`.
  */
 class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler,
-    PluginRegistry.RequestPermissionsResultListener {
+    PluginRegistry.RequestPermissionsResultListener, PluginRegistry.ActivityResultListener {
 
     private lateinit var methods: MethodChannel
     private lateinit var context: Context
     private var activity: ActivityPluginBinding? = null
     private var pendingSave: (() -> Unit)? = null
     private var pendingDenied: (() -> Unit)? = null
+    private var pendingFolder: MethodChannel.Result? = null
     private val main = Handler(Looper.getMainLooper())
     private val pdfPages = PdfPages()
 
@@ -72,10 +80,12 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding
         binding.addRequestPermissionsResultListener(this)
+        binding.addActivityResultListener(this)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
         activity?.removeRequestPermissionsResultListener(this)
+        activity?.removeActivityResultListener(this)
         activity = null
     }
 
@@ -84,6 +94,8 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onDetachedFromActivity() {
         onDetachedFromActivityForConfigChanges()
         finishPermission(granted = false)
+        pendingFolder?.success(null)
+        pendingFolder = null
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -99,7 +111,118 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 render(call.argument<String>("path") ?: "", call.argument<Int>("page") ?: 0, call.argument<Int>("width") ?: 1080)
             }
             "pdfClose" -> pdf(result) { close() }
+            "knowledgePdfText" -> background(result) { knowledgePdfText(call.argument<String>("path") ?: "") }
+            "pickKnowledgeFolder" -> pickKnowledgeFolder(result)
             else -> result.notImplemented()
+        }
+    }
+
+    private fun pickKnowledgeFolder(result: MethodChannel.Result) {
+        val host = activity?.activity ?: return result.error("unavailable", "No active activity", null)
+        if (pendingFolder != null) return result.error("busy", "Folder picker already open", null)
+        pendingFolder = result
+        try {
+            host.startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                KNOWLEDGE_FOLDER_REQUEST,
+            )
+        } catch (error: ActivityNotFoundException) {
+            pendingFolder = null
+            result.error("unavailable", "No folder picker is available", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != KNOWLEDGE_FOLDER_REQUEST) return false
+        val result = pendingFolder ?: return false
+        pendingFolder = null
+        val tree = data?.data
+        if (resultCode != Activity.RESULT_OK || tree == null) result.success(null)
+        else background(result) { copyKnowledgeFolder(tree) }
+        return true
+    }
+
+    private fun copyKnowledgeFolder(tree: Uri): Map<String, Any> {
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val resolver = context.contentResolver
+        val document = DocumentsContract.Document.COLUMN_DOCUMENT_ID
+        val display = DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        val mime = DocumentsContract.Document.COLUMN_MIME_TYPE
+        val directory = DocumentsContract.Document.MIME_TYPE_DIR
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        val name = resolver.query(rootUri, arrayOf(display), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: throw IOException("Cannot read the selected folder")
+        val cache = Files.createTempDirectory(context.cacheDir.toPath(), "knowledge-folder-").toFile()
+        val folders = mutableListOf<List<String>>()
+        val files = mutableListOf<Map<String, Any>>()
+        val visited = mutableSetOf<String>()
+        var total = 0L
+        try {
+            fun walk(id: String, path: List<String>) {
+                require(path.size <= 24 && folders.size <= 256 && visited.add(id)) { "Folder tree is too large" }
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+                val entries = resolver.query(children, arrayOf(document, display, mime), null, null, null)?.use { cursor ->
+                    buildList<Triple<String, String, String>> {
+                        while (cursor.moveToNext()) {
+                            require(size < 356) { "Folder contains too many entries" }
+                            add(Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2)))
+                        }
+                    }
+                } ?: throw IOException("Cannot read a folder")
+                for ((child, label, type) in entries) {
+                    if (type == directory) {
+                        val relative = path + label
+                        folders.add(relative)
+                        walk(child, relative)
+                    } else {
+                        require(files.size < 100) { "Folder contains more than 100 files" }
+                        val file = File(cache, files.size.toString())
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, child)
+                        val stream = resolver.openInputStream(uri) ?: throw IOException("Cannot read a file")
+                        stream.use { input ->
+                            file.outputStream().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                var size = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count <= 0) break
+                                    size += count
+                                    total += count
+                                    require(size <= 16L * 1024 * 1024 && total <= 32L * 1024 * 1024) { "Folder files are too large" }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        files.add(mapOf("name" to label, "folder" to path, "path" to file.path))
+                    }
+                }
+            }
+            walk(rootId, emptyList())
+            return mapOf("name" to name, "folders" to folders, "files" to files, "cache" to cache.path)
+        } catch (error: Exception) {
+            cache.deleteRecursively()
+            throw error
+        }
+    }
+
+    private fun knowledgePdfText(path: String): List<String> {
+        if (Build.VERSION.SDK_INT < 35) return emptyList()
+        val file = File(path).canonicalFile
+        require(file.toPath().startsWith(context.cacheDir.canonicalFile.toPath()) && file.isFile && file.length() <= 16 * 1024 * 1024)
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (failure: Exception) { descriptor.close(); throw failure }
+        return renderer.use { pdf ->
+            require(pdf.pageCount <= 500)
+            var size = 0
+            List(pdf.pageCount) { index ->
+                pdf.openPage(index).use { page ->
+                    page.textContents.joinToString("\n") { it.text }.also { text ->
+                        size += text.length
+                        require(size <= 2_000_000)
+                    }
+                }
+            }
         }
     }
 
@@ -252,7 +375,9 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         try {
             resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
                 ?: throw IOException("cannot write $uri")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            if (resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) <= 0) {
+                throw IOException("cannot publish file")
+            }
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
@@ -281,7 +406,6 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         fun walk(dir: File, level: Int) {
             val children = dir.listFiles() ?: return
             for (child in children.sortedBy { it.name }) {
-                if (out.size >= MAX_OUTPUTS) return
                 if (child.name.startsWith(".")) continue
                 if (child.isDirectory) {
                     if (level < depth) walk(child, level + 1)
@@ -296,7 +420,7 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         }
         // The old folder too: earlier chats' files, and a user's own AGENTS.md that still names it.
         for (folder in listOf(SUBDIR, LEGACY_SUBDIR)) walk(File(hostRoot, "${Environment.DIRECTORY_DOWNLOADS}/$folder"), 1)
-        return out
+        return out.sortedByDescending { it["modified"] as Long }.take(MAX_OUTPUTS)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -333,10 +457,11 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
 
     companion object {
         const val CHANNEL = "dsh/files"
-        /** `Download/DSH-Go`: saved files, and the local engine's output folder (GuestSetup). No
+        private const val KNOWLEDGE_FOLDER_REQUEST = 0x4B46
+        /** `Download/deepOperation`: saved files, and the local engine's output folder (GuestSetup). No
          *  space: the agent types this path into shell commands. */
-        private const val SUBDIR = "DSH-Go"
-        /** The folder before the app was called DSH Go; nothing is written there any more. */
+        private const val SUBDIR = "deepOperation"
+        /** The folder before the app was called deepOperation; nothing is written there any more. */
         private const val LEGACY_SUBDIR = "DSH"
         private const val STORAGE_REQUEST = 0x5d6
         private const val MAX_OUTPUTS = 500
@@ -355,12 +480,27 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         }
 
         /** Stable per-source copies: another source cannot replace an already shared URI. */
-        internal fun copyForOpen(file: File, root: File, name: String): File {
+        internal fun copyForOpen(
+            file: File,
+            root: File,
+            name: String,
+            copy: (File, File) -> Unit = { from, to -> from.copyTo(to, overwrite = true) },
+        ): File {
             val source = file.canonicalFile
             val key = MessageDigest.getInstance("SHA-256")
                 .digest(source.path.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
             val target = File(File(root, key), safeName(name))
-            return source.copyTo(target, overwrite = true)
+            val directory = target.parentFile!!
+            directory.mkdirs()
+            val temporary = File.createTempFile(".open-", ".part", directory)
+            try {
+                copy(source, temporary)
+                // An older URI stays readable until its complete replacement is ready.
+                Files.move(temporary.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                return target
+            } finally {
+                temporary.delete()
+            }
         }
 
         /** [name] in [dir], or `name (2).ext`, `name (3).ext`… when taken. */

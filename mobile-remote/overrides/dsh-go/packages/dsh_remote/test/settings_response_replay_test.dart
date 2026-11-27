@@ -33,11 +33,42 @@ void main() {
   test('mobile settings mutations are refused without changing the computer', () async {
     final client = await connect();
     var calls = 0;
-    host.handlers['settings/mutate'] = (_) { calls++; return {'ok': true, 'value': {}}; };
+    host.handlers['settings/mutate'] = (_) {
+      calls++;
+      return {'ok': true, 'value': {}};
+    };
     for (final value in ['small', 'x' * (3 * 1024 * 1024)]) {
-      await expectLater(client.mutateSettings('fixture', [SettingsOp.set(['payload'], value)]), throwsA(isA<DshRemoteException>()));
+      await expectLater(
+        client.mutateSettings('fixture', [
+          SettingsOp.set(['payload'], value),
+        ]),
+        throwsA(isA<DshRemoteException>()),
+      );
     }
     expect(calls, 0);
     expect(host.rpcMethods.where((m) => m.startsWith('harness.remote.transfer.')), isEmpty);
   });
+
+  for (final endpoint in ['settings/update', 'settings/replace']) {
+    test('$endpoint is refused before dispatch or transfer', () async {
+      final client = await connect();
+      var calls = 0;
+      host.handlers[endpoint] = (_) {
+        calls++;
+        return {'ok': true, 'value': {}};
+      };
+      for (final payload in ['small', 'x' * (3 * 1024 * 1024)]) {
+        await expectLater(
+          client.rpc.call(endpoint, {
+            'ns': 'fixture',
+            if (endpoint == 'settings/update') 'patch': {'mode': payload} else 'section': {'mode': payload},
+            'expectedRevision': 0,
+          }),
+          throwsA(isA<DshRemoteException>()),
+        );
+      }
+      expect(calls, 0);
+      expect(host.rpcMethods.where((m) => m.startsWith('harness.remote.transfer.')), isEmpty);
+    });
+  }
 }

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Pool, type PoolClient } from 'pg'
 import type { AccountDeviceDescriptor } from '@dsh-remote/protocol'
 
@@ -8,11 +8,13 @@ export class ApiError extends Error {
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('base64url')
 export const equal = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
-export type Device = { descriptor: AccountDeviceDescriptor; owner: string; revoked: boolean; lastSeenAt: number }
+export type Device = { descriptor: AccountDeviceDescriptor; owner: string; revoked: boolean; lastSeenAt: number; rotation?: { requestHash: string; salt: string; accessExpires: number } }
 type Token = { kind: 'account' | 'access' | 'refresh'; owner: string; deviceId?: string; expires: number }
-type Pairing = { id: string; hostId: string; owner: string; digest: string; expiresAt: number; clientId?: string; approved: boolean }
+type Pairing = { id: string; hostId: string; owner: string; digest: string; expiresAt: number; clientId?: string; approved: boolean; renewedFrom?: string }
 type State = { version: 1; devices: Record<string, Device>; tokens: Record<string, Token>; pairs: Record<string, Pairing>; grants: string[] }
 type Save = (state: State) => Promise<void>
+const pairingLifetime = 5 * 60_000
+const pairingRetentionUntil = (pairing: Pairing) => pairing.expiresAt + (pairing.approved ? pairingLifetime : 0)
 
 /** Single-process authorization cache. Mutating HTTP responses wait for flush().
  * Only public device identities and token digests are persisted. A dedicated
@@ -64,12 +66,13 @@ export class Store {
   async close() { try { await this.pending } finally { await this.release() } }
   private prune() {
     for (const [id, token] of Object.entries(this.state.tokens)) if (token.expires <= Date.now()) delete this.state.tokens[id]
-    for (const [id, pairing] of Object.entries(this.state.pairs)) if (pairing.expiresAt <= Date.now()) delete this.state.pairs[id]
+    for (const [id, pairing] of Object.entries(this.state.pairs)) {
+      if (pairingRetentionUntil(pairing) <= Date.now()) delete this.state.pairs[id]
+    }
   }
-  private token(kind: Token['kind'], owner: string, expires: number, deviceId?: string) {
+  private token(kind: Token['kind'], owner: string, expires: number, deviceId?: string, raw = secret()) {
     this.prune()
     if (Object.keys(this.state.tokens).length >= 32768) throw new ApiError('RATE_LIMITED', 429)
-    const raw = secret()
     this.state.tokens[hash(raw)] = { kind, owner, expires, ...(deviceId ? { deviceId } : {}) }
     return raw
   }
@@ -82,6 +85,16 @@ export class Store {
   owner(raw: string) {
     const token = this.readToken(raw, 'account')
     return token.owner
+  }
+  credentialOwner(raw: string): string | undefined {
+    const token = this.state.tokens[hash(raw)]
+    return token && token.expires > Date.now() && token.kind !== 'refresh' ? token.owner : undefined
+  }
+  revokeOwner(owner: string) {
+    // Invalidating all devices closes existing links through onInvalidate.
+    for (const device of this.list(owner)) this.revoke(device.descriptor.deviceId, owner)
+    for (const [key, token] of Object.entries(this.state.tokens)) if (token.owner === owner) delete this.state.tokens[key]
+    this.commit()
   }
   private readToken(raw: string, kind: Token['kind']) {
     if (this.failed) throw new ApiError('STORAGE_UNAVAILABLE', 503)
@@ -98,6 +111,17 @@ export class Store {
     return device
   }
   list(owner: string) { return Object.values(this.state.devices).filter(d => d.owner === owner && !d.revoked) }
+  renameDevice(hostId: string, deviceId: string, name: string) {
+    const host = this.get(hostId)
+    if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+    const target = this.state.devices[deviceId]
+    if (!target || target.revoked || target.owner !== host.owner || (target.descriptor.role === 'client' && !this.paired(deviceId, hostId))) {
+      throw new ApiError('DEVICE_NOT_FOUND', 404)
+    }
+    target.descriptor.name = name
+    this.commit()
+    return target
+  }
   register(descriptor: AccountDeviceDescriptor, owner: string) {
     this.prune()
     const old = this.state.devices[descriptor.deviceId]
@@ -112,27 +136,50 @@ export class Store {
     this.invalidate(descriptor.deviceId)
     return this.issue(descriptor.deviceId)
   }
-  private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000) {
+  private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000,
+    rotation?: { access: string; refresh: string; requestHash: string; salt: string }) {
     const { owner } = this.get(deviceId)
     this.prune()
     if (Object.keys(this.state.tokens).length > 32766) throw new ApiError('RATE_LIMITED', 429)
     const accessTokenExpiresAt = Date.now() + 15 * 60_000
-    const accessToken = this.token('access', owner, accessTokenExpiresAt, deviceId)
-    const refreshToken = this.token('refresh', owner, refreshTokenExpiresAt, deviceId)
+    const accessToken = this.token('access', owner, accessTokenExpiresAt, deviceId, rotation?.access)
+    const refreshToken = this.token('refresh', owner, refreshTokenExpiresAt, deviceId, rotation?.refresh)
+    const device = this.get(deviceId)
+    if (rotation) device.rotation = { requestHash: rotation.requestHash, salt: rotation.salt, accessExpires: accessTokenExpiresAt }
+    else delete device.rotation
     this.commit()
     return { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt }
   }
   authenticate(raw: string) { return this.get(this.readToken(raw, 'access').deviceId!) }
-  refresh(id: string, raw: string) {
+  refresh(id: string, raw: string, requestKey?: string) {
+    if (requestKey !== undefined && !/^[a-f0-9]{64}$/.test(requestKey)) throw new ApiError('INVALID_MESSAGE')
+    const requestHash = requestKey && hash(raw + ':' + requestKey)
+    const previous = this.state.devices[id]?.rotation
+    const derive = (salt: string, kind: string) =>
+      createHmac('sha256', raw).update([id, requestKey, salt, kind].join(':')).digest('base64url')
+    // Only the last successful rotation can be recovered. The server salt and
+    // request digest are persisted, while both bearer tokens stay hash-only.
+    if (previous && previous.requestHash === requestHash) {
+      this.get(id)
+      const refreshToken = derive(previous.salt, 'refresh')
+      const current = this.readToken(refreshToken, 'refresh')
+      return { accessToken: derive(previous.salt, 'access'), refreshToken,
+        accessTokenExpiresAt: previous.accessExpires, refreshTokenExpiresAt: current.expires }
+    }
     const token = this.readToken(raw, 'refresh')
     if (token.deviceId !== id) throw new ApiError('AUTH_INVALID', 401)
     this.get(id)
     this.prune()
     if (Object.keys(this.state.tokens).length >= 32768) throw new ApiError('RATE_LIMITED', 429)
     delete this.state.tokens[hash(raw)]
-    return this.issue(id, token.expires)
+    if (!requestHash) return this.issue(id, token.expires)
+    const salt = secret()
+    return this.issue(id, token.expires, {
+      requestHash, salt, access: derive(salt, 'access'), refresh: derive(salt, 'refresh'),
+    })
   }
   invalidate(id: string) {
+    if (this.state.devices[id]) delete this.state.devices[id].rotation
     for (const [key, token] of Object.entries(this.state.tokens)) if (token.deviceId === id) delete this.state.tokens[key]
     this.onInvalidate(id)
     this.commit()
@@ -142,6 +189,9 @@ export class Store {
     if (device.owner !== owner) throw new ApiError('DEVICE_NOT_FOUND', 404)
     device.revoked = true
     for (const key of this.grants) if (key.split(':').includes(id)) this.grants.delete(key)
+    for (const [pairId, pairing] of Object.entries(this.state.pairs)) {
+      if (pairing.hostId === id || pairing.clientId === id) delete this.state.pairs[pairId]
+    }
     this.invalidate(id)
   }
   touch(id: string, clientVersion?: string, harnessVersion?: string) {
@@ -157,23 +207,44 @@ export class Store {
     if (!this.grants.has(`${hostId}:${clientId}`)) throw new ApiError('PAIRING_REQUIRED', 403)
   }
   paired(clientId: string, hostId: string) { try { this.authorize(clientId, hostId); return true } catch { return false } }
-  createPairing(hostId: string) {
+  createPairing(hostId: string, renewedFrom?: string) {
     const host = this.get(hostId)
     if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
     this.prune()
-    for (const [id, p] of Object.entries(this.state.pairs)) if (p.hostId === hostId) delete this.state.pairs[id]
-    const code = secret(), id = randomUUID(), expiresAt = Date.now() + 5 * 60_000
-    this.state.pairs[id] = { id, hostId, owner: host.owner, digest: hash(code), expiresAt, approved: false }
+    for (const [id, p] of Object.entries(this.state.pairs)) if (p.hostId === hostId && !p.approved) delete this.state.pairs[id]
+    const code = secret(), id = randomUUID(), expiresAt = Date.now() + pairingLifetime
+    this.state.pairs[id] = { id, hostId, owner: host.owner, digest: hash(code), expiresAt, approved: false, renewedFrom }
     this.commit()
     return { id, code, expiresAt, host: host.descriptor }
   }
+  pairingPhase(hostId: string, id: string) {
+    const pairing = this.state.pairs[id]
+    if (pairing?.hostId === hostId && pairing.approved && pairingRetentionUntil(pairing) > Date.now()) return 'approved'
+    if (pairing?.hostId === hostId && pairing.expiresAt > Date.now()) return 'active'
+    const current = Object.values(this.state.pairs).find(p => p.hostId === hostId && !p.approved && p.expiresAt > Date.now())
+    // A retry may replace its own unclaimed renewal if the response was lost.
+    if (current && (current.renewedFrom !== id || current.clientId)) return 'replaced'
+    return 'expired'
+  }
+  renewPairing(hostId: string, id: string) {
+    const phase = this.pairingPhase(hostId, id)
+    if (phase === 'active') return { phase, expiresAt: this.state.pairs[id].expiresAt }
+    if (phase !== 'expired') return { phase }
+    return this.createPairing(hostId, id)
+  }
   claimPairing(id: string, code: string, clientId: string) {
     const client = this.get(clientId), p = this.state.pairs[id]
-    if (!p || p.expiresAt <= Date.now() || !equal(p.digest, hash(code)) || p.owner !== client.owner || client.descriptor.role !== 'client') throw new ApiError('PAIRING_INVALID', 403)
+    if (!p || pairingRetentionUntil(p) <= Date.now() || !equal(p.digest, hash(code)) || p.owner !== client.owner || client.descriptor.role !== 'client') throw new ApiError('PAIRING_INVALID', 403)
     if (p.clientId && p.clientId !== clientId) throw new ApiError('PAIRING_INVALID', 403)
+    const host = this.get(p.hostId).descriptor
+    // The claiming phone may receive the existing approval after the QR expires.
+    if (p.approved) {
+      this.authorize(clientId, p.hostId)
+      return { id, expiresAt: p.expiresAt, approved: true, host }
+    }
     p.clientId = clientId
     this.commit()
-    return { id, expiresAt: p.expiresAt, approved: p.approved, host: this.get(p.hostId).descriptor }
+    return { id, expiresAt: p.expiresAt, approved: false, host }
   }
   pairings(hostId: string) {
     this.get(hostId)

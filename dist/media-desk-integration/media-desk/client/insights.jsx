@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 // 数据复盘。
 import React from 'react'
 import { dispatchOps, fetchInsights, getDesk, request, learnSkills, openItem, openToonflowView, setDesk, toast, useDesk } from './desk.js'
@@ -161,7 +162,7 @@ function CommunityExplore() {
   }, [attempt])
   if (error) return <div role="alert">{error} <button type="button" className="md-btn" onClick={retry}>{t('重试')}</button></div>
   return url ? <iframe className="md-explore-frame" title={t('探索作品')} src={url} allow="clipboard-write; fullscreen" referrerPolicy="no-referrer" />
-    : <p role="status">{t('正在加载作品…')}</p>
+    : <Loading label={t('正在加载作品…')} />
 }
 
 export function InsightsView() {
@@ -210,6 +211,8 @@ function InsightsMetrics() {
   const [error, setError] = React.useState('')
   const [syncError, setSyncError] = React.useState('')
   const [starting, setStarting] = React.useState(false)
+  const [analyzing, setAnalyzing] = React.useState(false)
+  const analyzingRef = React.useRef(false)
   const [attempt, refresh] = React.useReducer(n => n + 1, 0)
   React.useEffect(() => {
     let alive = true
@@ -242,7 +245,14 @@ function InsightsMetrics() {
     catch (cause) { setSyncError(cause.message) }
     finally { setStarting(false) }
   }
-  if (!data) return <div className="md-board-page"><div className="md-tile md-i-hero" role="status">{error ? <p>{error} <button type="button" className="md-btn" onClick={refresh}>{t('重试')}</button></p> : t('正在读取运营数据…')}</div></div>
+  async function analyze() {
+    if (analyzingRef.current) return
+    analyzingRef.current = true
+    setAnalyzing(true)
+    try { await learnSkills() }
+    finally { analyzingRef.current = false; setAnalyzing(false) }
+  }
+  if (!data) return <div className="md-board-page"><div className="md-tile md-i-hero" role="status">{error ? <p>{error} <button type="button" className="md-btn" onClick={refresh}>{t('重试')}</button></p> : <Loading label={t('正在读取运营数据…')} />}</div></div>
   // 有真实数据后，不再把示例规则当建议
   const proposed = skills.filter(s => s.status === 'proposed' && !s.reviewOutdated && (data.hasSample || !s.sample))
   // 有的平台公开接口读不到播放量，这时统一按互动来比
@@ -353,13 +363,14 @@ function InsightsMetrics() {
           <header className="md-tile-head">
             <h2>{t('给你的建议')}</h2>
             <span className="md-grow" />
-            <button type="button" className="md-pill is-small" onClick={learnSkills}><Icon name="spark" size={13} />{t('重新分析')}</button>
+            <button type="button" className="md-pill is-small" disabled={analyzing} onClick={analyze}><Icon name="spark" size={13} />{t(analyzing ? '正在分析…' : '重新分析')}</button>
           </header>
           <div className="md-i-advice-list">
             {proposed.length ? proposed.slice(0, 4).map(skill => (
               <div key={skill.id} className="md-i-tip">
                 <strong>{skill.name}</strong>
-                <p>{skill.evidence ?? skill.rule}</p>
+                <p>{skill.rule}</p>
+                {skill.evidence ? <p className="md-muted">{skill.evidence}</p> : null}
                 <button type="button" className="md-pill is-small" onClick={() => dispatchOps([{ op: 'update_skill', id: skill.id, status: 'active' }], { label: t('启用规则「{name}」', { name: skill.name }) })}>{t('写进规则')}</button>
               </div>
             )) : <p className="md-muted">{t('点「重新分析」，从现有数据里找出值得坚持的做法。')}</p>}

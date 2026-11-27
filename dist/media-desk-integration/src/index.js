@@ -1,6 +1,7 @@
 import { syncWorkflowAccount } from './comfyui.js'
 import desktopRuntime from './desktop-runtime.cjs'
 import { startEnvironmentCheck } from './startup-environment.js'
+import { installLoadingBrand } from './loading-brand.js'
 import MediaDesk from '../media-desk/src/host.js'
 import { assertPublicUrl } from '../media-desk/src/harvest.js'
 import * as MobileRemote from './mobile-remote.js'
@@ -407,6 +408,7 @@ const toolOutputSchema = {
 }
 
 export function apply(ctx, config) {
+  installLoadingBrand(ctx)
   if (desktopRuntime.packaged) ctx.inject(['profileContext'], child => {
     child.effect(() => startEnvironmentCheck(child.get('profileContext').dir, child.logger('deepoperation:environment')))
   })

@@ -38,6 +38,16 @@ export function videoScriptLink(message) {
   return link && requestsVideoScript((message.slice(0, link.start) + ' ' + message.slice(link.end)).trim()) ? link.url : null
 }
 
+export function requestsProjectVideo(message) {
+  const instruction = message.trim().replace(REQUEST_PREFIX, '')
+  if (requestsVideoScript(message) || /https?:\/\//i.test(message) ||
+      /(?:了解|咨询|讨论|解释|说明|介绍|查询|比较|教我|学习)[^。！？\n]{0,48}(?:生成|制作|渲染|视频)|等我|确认后|之后再|如果|\b(?:explain|tell me|show me how|learn|understand)\b/i.test(instruction) ||
+      /[？?]\s*$|怎么|如何|怎样|为什么|是否|能否|不行了|行不行|支持什么|要多少钱|需要哪些|需要多久|要多久|多长时间|具体步骤|什么流程/i.test(instruction)) return false
+  return message.split(/[，,。！？；;!\n]/).some(clause =>
+    !/(?:不要|不用|不必|不需要|无需|不想|不可以|不允许|禁止|先别|暂不|别|do not|don't|never)/i.test(clause) &&
+    /(?:生成|制作|渲染|合成|做成|做一[段条个]|拍成|拍一[段条个]|generate|create|render|make|produce)[^。！？\n]{0,48}(?:视频(?!脚本)|成片|\bvideo\b|\bclip\b)/i.test(clause))
+}
+
 export function resolveProjectInput(value, { skill, catalog = [], materials = [], models } = {}) {
   let body = value.trim()
   const instruction = body.replace(REQUEST_PREFIX, '')

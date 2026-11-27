@@ -70,6 +70,16 @@ export class Store {
     this.mtimeMs = 0
     this.undo = []
     this.queue = Promise.resolve()
+    this.listeners = new Set()
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  async notifySaved() {
+    for (const listener of this.listeners) await listener()
   }
 
   async refresh(ensure = () => {}) {
@@ -150,7 +160,7 @@ export class Store {
       await this.persist(ensure)
       if (entry) { this.undo.push(entry); if (this.undo.length > MAX_UNDO) this.undo.shift() }
       return result
-    })
+    }).then(async result => { await this.notifySaved(); return result })
   }
 
   undoLast() {
@@ -162,6 +172,6 @@ export class Store {
       await this.persist(ensure)
       this.undo.pop()
       return entry.label
-    })
+    }).then(async result => { await this.notifySaved(); return result })
   }
 }

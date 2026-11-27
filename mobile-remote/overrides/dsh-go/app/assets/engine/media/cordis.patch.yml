@@ -1,0 +1,3 @@
+- insert:
+    - id: deepoperation-media
+      name: ./src/index.mjs

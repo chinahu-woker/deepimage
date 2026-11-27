@@ -17,7 +17,7 @@ const source = fs.readFileSync(path.join(__dirname, '../src/updater.js'), 'utf8'
 const archive = Buffer.from('verified test archive')
 const digest = createHash('sha256').update(archive).digest('hex')
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'deepimage-updater-test-'))
-let edition = 'newapi', linked = false, incorrectDigest = false, badRedirect = false, incomplete = false, rateLimited = false, wrongEdition = false, websiteConflict = false
+let edition = 'newapi', linked = false, incorrectDigest = false, badRedirect = false, incomplete = false, rateLimited = false, wrongEdition = false, websiteConflict = false, cdnFailure = false
 const requests = []
 let downloadResponse
 const credentials = { async resolve() { throw new Error('The public updater must not read saved credentials') } }
@@ -28,12 +28,13 @@ const pluginManager = {
 }
 class Service { constructor(ctx, name) { this.ctx = ctx; this.name = name } }
 const context = {
+  updateState: require('../src/update-state.cjs'),
   releaseVerification: { async verifyReleaseArchive(bytes, options) { assert.deepEqual(bytes, archive); assert.equal(options.currentVersion, '0.1.1'); if (context.rejectSignature) throw new Error('发布签名验证失败'); context.verifiedVersion = options.expectedVersion } },
   Service, createHash, homedir: () => temporary, join: path.join,
   mkdir: fsp.mkdir, rename: fsp.rename, writeFile: fsp.writeFile,
   readFile: async () => JSON.stringify({ version: '0.1.1', deepImageEdition: edition }),
-  Buffer, URL, Set, Map, Number, Object, Array, String, JSON, Error, AbortSignal, Math,
-  process: { env: { DSH_HOME: temporary }, pid: 123 },
+  Buffer, URL, Set, Map, Number, Object, Array, String, JSON, Error, AbortSignal, AbortController, Math, setTimeout, clearTimeout,
+  process: { env: { DSH_HOME: temporary }, pid: 123, kill: process.kill },
   fetch: async (url, options) => {
     const target = String(url)
     requests.push({ url: target, headers: options.headers })
@@ -42,7 +43,8 @@ const context = {
       const item = (version, overrides = {}) => ({ title: 'deepOperation 整合版插件包', version, kind: 'plugin', edition: 'both', platform: 'all', published: true, filename: `deepoperation-integrated-${version}.tgz`, filesize: archive.length, sha256: incorrectDigest ? '0'.repeat(64) : digest, url: `/api/packages/file/deepoperation-integrated-${version}.tgz`, notes: '官网更新说明', ...overrides })
       return new Response(JSON.stringify(p === '1' ? { docs: [item('0.1.2'), item('9.0.0', { title: '其他版本' })], hasNextPage: true } : { docs: [item('0.1.3'), ...(websiteConflict ? [item('0.1.3', { sha256: '1'.repeat(64) })] : []), item('5.0.0', { url: 'https://evil.example/file', title: '其他版本' })], hasNextPage: false }), { status: 200 })
     }
-    if (target === 'https://deepoperation.aikna.cn/api/packages/file/deepoperation-integrated-0.1.3.tgz') return badRedirect ? new Response(null, { status: 302, headers: { location: 'https://evil.example/file' } }) : new Response(archive, { status: 200 })
+    if (target === 'https://download.deepoperation.aikna.cn/api/packages/file/deepoperation-integrated-0.1.3.tgz' && cdnFailure) throw new Error('CDN connection reset')
+    if (/^https:\/\/(?:download\.)?deepoperation.aikna.cn\/api\/packages\/file\/deepoperation-integrated-0.1.3.tgz$/.test(target)) return badRedirect ? new Response(null, { status: 302, headers: { location: 'https://evil.example/file' } }) : new Response(archive, { status: 200 })
     if (target === 'https://updates.example/manifest.json') return new Response(JSON.stringify({ edition: wrongEdition ? 'newapi' : 'integrated', version: '0.1.2', archive: '/deepoperation-integrated-0.1.2.tgz', size: archive.length, sha256: incorrectDigest ? '0'.repeat(64) : digest, notes: '整合版更新说明', releaseUrl: '/releases/0.1.2' }), { status: 200 })
     if (target === 'https://updates.example/deepoperation-integrated-0.1.2.tgz') return badRedirect ? new Response(null, { status: 302, headers: { location: 'https://evil.example/file' } }) : new Response(archive, { status: 200 })
     if (target.includes('api.github.com') && target.includes('/releases?')) {
@@ -71,12 +73,20 @@ const context = {
 vm.runInNewContext(source, context)
 
 ;(async () => {
-  const ctx = { credentials, pluginManager, invocation: { peer: { principal: { kind: 'owner' } } } }
+  const ctx = { credentials, pluginManager, get: name => name === 'profileContext' && { dir: temporary, home: temporary, name: 'desktop' }, invocation: { peer: { principal: { kind: 'owner' } } } }
   const updater = new context.DeepImageUpdater(ctx)
   const check = await updater.request({ action: 'check' })
   assert.equal(check.latest, '0.1.2')
   assert.equal(check.notes, '封装版更新说明')
   assert.equal(check.releaseUrl, 'https://github.com/chinahu-woker/deepimage/releases/tag/newapi-v0.1.2')
+  const claim = (service, version) => service.request({ action: 'claimNotice', version }).then(result => result.claimed)
+  const secondWindow = new context.DeepImageUpdater(ctx)
+  await secondWindow.request({ action: 'check' })
+  assert.equal(await claim(updater, '9.0.0'), false)
+  assert.deepEqual((await Promise.all([claim(updater, check.latest), claim(secondWindow, check.latest)])).sort(), [false, true])
+  const restarted = new context.DeepImageUpdater(ctx)
+  await restarted.request({ action: 'check' })
+  assert.equal(await claim(restarted, check.latest), false)
   let controller
   downloadResponse = new Response(new ReadableStream({ start(value) { controller = value } }))
   const download = updater.request({ action: 'prepare', version: '0.1.2' })
@@ -112,11 +122,13 @@ vm.runInNewContext(source, context)
   rateLimited = true
   const fallback = await updater.request({ action: 'check' })
   assert.equal(fallback.latest, '0.1.3')
+  assert.equal(await claim(updater, fallback.latest), true)
   assert.match(fallback.notes, /更新 & 修复[\s\S]*模型更新/)
   assert.doesNotMatch(fallback.notes, /bad\(\)/)
   assert.deepEqual(fs.readFileSync((await updater.request({ action: 'prepare', version: '0.1.3' })).path), archive)
   linked = true
   assert.equal((await updater.request({ action: 'check' })).available, false)
+  assert.equal(await claim(updater, fallback.latest), false)
   await assert.rejects(() => updater.request({ action: 'prepare', version: '0.1.3' }), /本地开发链接/)
   edition = 'integrated'
   assert.equal((await updater.request({ action: 'status' })).edition, 'integrated')
@@ -125,9 +137,17 @@ vm.runInNewContext(source, context)
   linked = false
   const website = await updater.request({ action: 'check' })
   assert.equal(website.available, true)
+  assert.equal(await claim(updater, website.latest), true)
   assert.equal(website.notes, '官网更新说明')
   assert.equal(website.releaseUrl, 'https://deepoperation.aikna.cn/downloads')
   assert.deepEqual(fs.readFileSync((await updater.request({ action: 'prepare', version: '0.1.3' })).path), archive)
+  assert.ok(requests.some(request => request.url.startsWith('https://download.deepoperation.aikna.cn/api/packages/file/')))
+  assert.ok(!requests.some(request => request.url.startsWith('https://deepoperation.aikna.cn/api/packages/file/')), 'Healthy CDN downloads must not hit the origin')
+  cdnFailure = true
+  const fallbackStart = requests.length
+  assert.deepEqual(fs.readFileSync((await updater.request({ action: 'prepare', version: '0.1.3' })).path), archive)
+  assert.deepEqual(requests.slice(fallbackStart).filter(request => request.url.includes('/file/')).map(request => new URL(request.url).hostname), ['download.deepoperation.aikna.cn', 'deepoperation.aikna.cn'])
+  cdnFailure = false
   assert.equal(context.verifiedVersion, '0.1.3')
   context.rejectSignature = true
   await assert.rejects(() => updater.request({ action: 'prepare', version: '0.1.3' }), /发布签名验证失败/)
@@ -160,9 +180,26 @@ vm.runInNewContext(source, context)
   wrongEdition = true
   await assert.rejects(() => updater.request({ action: 'check' }), /不完整/)
   wrongEdition = false
+  const profile = ctx.get('profileContext')
+  await context.updateState.writeUpdateState({ ...profile, version: '0.1.2', id: 'existing-helper' }, 'waiting-exit', '等待 Harness 退出。')
+  context.process.platform = 'win32'
+  const requestCount = requests.length
+  const resumed = await updater.request({ action: 'prepare', version: '0.1.2' })
+  assert.equal(resumed.scheduled, true)
+  assert.equal(resumed.id, 'existing-helper')
+  assert.equal(requests.length, requestCount, 'Restarting the host must reuse the live helper instead of starting a second update')
+  await assert.rejects(() => updater.request({ action: 'uninstall' }), /先完成更新/)
+  const statePath = path.join(temporary, 'deepoperation-updates/desktop/state.json')
+  const state = JSON.parse(await fsp.readFile(statePath, 'utf8'))
+  await fsp.writeFile(statePath, JSON.stringify({ ...state, helperPid: 2147483646 }))
+  const failed = await updater.request({ action: 'status' })
+  assert.equal(failed.updateState.stage, 'failed')
+  assert.match(failed.updateState.message, /助手意外退出/)
+  await fsp.rm(statePath)
   ctx.invocation.peer.principal.kind = 'guest'
   await assert.rejects(() => updater.request({ action: 'status' }), /本机用户/)
   await assert.rejects(() => updater.request({ action: 'progress' }), /本机用户/)
+  await assert.rejects(() => claim(updater, website.latest), /本机用户/)
   console.log('Updater checks passed: anonymous API, public-page fallback, version, integrity and access.')
 })().catch(error => { console.error(error); process.exitCode = 1 })
   .finally(() => fs.rmSync(temporary, { recursive: true, force: true }))

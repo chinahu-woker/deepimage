@@ -1,0 +1,1 @@
+The llama.cpp sources in llama-src.tar.gz come from android/src/main/cpp/llama.cpp in the published llama_flutter_android 0.2.6 source archive. They are distributed under the included MIT license. The mobile build compiles the CPU backend from these sources.

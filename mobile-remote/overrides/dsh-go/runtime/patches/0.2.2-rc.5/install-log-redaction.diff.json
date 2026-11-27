@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js": [
+  [
+   "\t\t/** Run one pnpm command in the profile, streaming its output as install-log chunks; `expected` is the package an `add` must install. */\n\t\tasync runPnpm(args, signal, requestId, expected) {\n\t\t\tconst jobId = randomUUID();\n\t\t\tconst argv = [\"pnpm\", ...args];\n\t\t\tconst cwd = this.profile.dir;\n\t\t\tconst identity = requestId === void 0 ? {} : { requestId };\n\t\t\tconst task = runProfilePnpm({\n",
+   "\t\t/** Run one pnpm command in the profile, streaming its output as install-log chunks; `expected` is the package an `add` must install. */\n\t\tasync runPnpm(args, signal, requestId, expected) {\n\t\t\tconst jobId = randomUUID();\n\t\t\t// Log arguments are separate from execution arguments. Restrict userinfo\n\t\t\t// matching to URL authority; support aliases and --registry=URL too.\n\t\t\tconst argv = [\"pnpm\", ...args.map((arg) => arg.replace(/((?:git\\+)?https?:\\/\\/)[^/?#\\s]*@/gi, \"$1\"))];\n\t\t\tconst cwd = this.profile.dir;\n\t\t\tconst identity = requestId === void 0 ? {} : { requestId };\n\t\t\tconst task = runProfilePnpm({\n"
+  ]
+ ]
+}

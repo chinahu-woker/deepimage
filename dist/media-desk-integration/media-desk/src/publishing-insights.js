@@ -165,7 +165,7 @@ export class PublishingInsights {
         for (const skill of pending) {
           const rule = rules.find(row => row.name === skill.name)
           skill.reviewOutdated = !rule
-          if (rule) Object.assign(skill, { evidence: rule.evidence, confidence: rule.confidence })
+          if (rule) Object.assign(skill, { rule: rule.rule, evidence: rule.evidence, confidence: rule.confidence })
         }
         applyOps(draft, rules.filter(rule => !pending.some(skill => skill.name === rule.name))
           .map(rule => ({ op: 'add_skill', ...rule, status: 'proposed' })))

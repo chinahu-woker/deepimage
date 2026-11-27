@@ -2,6 +2,7 @@
 const STATUS = { scheduled: 'ready', preparing: 'ready', publishing: 'ready', unknown: 'ready', published: 'published', draft: 'draft', failed: 'draft' }
 
 export function mergeContent(items, tasks) {
+  items = items.filter(item => !item.imported)
   const byId = new Map(items.map(item => [item.id, []]))
   const standalone = []
   for (const task of tasks) {

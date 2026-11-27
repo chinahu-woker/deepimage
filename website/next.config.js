@@ -31,6 +31,14 @@ const nextConfig = {
   },
   reactStrictMode: true,
   redirects,
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: '/share', destination: '/share/index.html' },
+        { source: '/c/:id([A-Za-z0-9]{10})', destination: '/share/c.html' },
+      ],
+    }
+  },
 }
 
 export default withPayload(nextConfig, { devBundleServerPackages: false })

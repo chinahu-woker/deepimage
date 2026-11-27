@@ -9,7 +9,7 @@ import { explicitHarness } from './harness-delegate.js'
 import { join } from 'node:path'
 import { harvestText } from './harvest.js'
 import { isVideoMaterialUrl, readVideoMaterial } from './video-material.js'
-import { requestsVideoScript, resolveProjectInput, videoScriptLink } from './project-input.js'
+import { requestsVideoScript, requestsProjectVideo, resolveProjectInput, videoScriptLink } from './project-input.js'
 import { douyinVideoUrl } from './douyin-video-material.js'
 import { readModelAction, modelInfo } from './ai.js'
 import { creativeMaterialContext, loadCreativeReferenceImage, turnMaterials } from './creative-materials.js'
@@ -22,7 +22,7 @@ import { analyzeLocalVideo, projectVideoMaterials } from './local-video.js'
 import { referenceScript } from './reference-script.js'
 import { scriptSourceUrl } from './video-source-url.js'
 import { VIDEO_EVIDENCE_RULES } from './video-evidence.js'
-import { checkStoryboardScope, patchStoryboard, shotReceipt, storyboardEditor, storyboardRevision, storyboardScope } from './storyboard-editor.js'
+import { checkStoryboardScope, patchStoryboard, projectStoryboard, shotReceipt, storyboardEditor, storyboardRevision, storyboardScope } from './storyboard-editor.js'
 
 const VIDEO_INTENT = /生成|重做|重拍|再拍|再来一版|重新做|重新出|渲染|render|generat|regenerat|redo|remake/i
 const VIDEO_NODE = /视频(?:生成)?的?节点|\bvideo(?: generation)? node\b/i
@@ -89,17 +89,37 @@ function storyboardParameters(direction) {
   const ratio = direction.match(/(?:^|[^\d])(9\s*[:：]\s*16|16\s*[:：]\s*9)(?!\d)/)?.[1]?.replace(/\s/g, '').replace('：', ':')
     || (/横屏|landscape/i.test(direction) ? '16:9' : /竖屏|portrait/i.test(direction) ? '9:16' : undefined)
   const seconds = Number(direction.match(/每(?:个)?镜(?:头)?\s*(\d{1,2})\s*秒|(?:each|per) shot\s*(\d{1,2})\s*(?:s\b|seconds?)/i)?.slice(1).find(Boolean))
-  return { ratio, seconds:seconds >= 1 && seconds <= 60 ? seconds : 5 }
+  return { ratio, seconds:seconds >= 1 && seconds <= 60 ? seconds : 5, preserveTiming: !(seconds >= 1 && seconds <= 60) }
 }
 
 export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, message, shotReference, turn, workflow, turnId, canvasId, materialIds, mentionOffsets, signal, guidance, resumeFrom, inputTurn }, { harness, planStoryboard, loadCreativeSkill, createVideoNode, canvasAgent, readVideo = readVideoMaterial, readPage = harvestText, draftReference = referenceScript }) {
   if (message.length > 12000) throw requestError('消息太长，请分成几条发送。')
-  const state = await store.read()
-  const storedItem = state.items.find(row => row.id === focusId)
+  let state = await store.read()
+  let storedItem = state.items.find(row => row.id === focusId)
   if (!storedItem) throw requestError('找不到当前项目。', 404)
+  if (!workflow && !resumeFrom && !explicitHarness(message) && !storedItem.videoProject?.shots?.length && requestsProjectVideo(message) &&
+      (storedItem.production?.shots?.length || storedItem.production?.article?.trim() || storedItem.drafts?.script?.text?.trim())) {
+    checkCanvasIntent(message, 'nodeTools', { name: 'node:generateVideo' })
+    if (storedItem.production?.status === 'running') throw requestError('稿件仍在生成，请等稿件和画稿完成后继续生成视频。', 409)
+    if (storedItem.production?.shots?.some(shot => ['pending', 'running'].includes(shot.status))) throw requestError('分镜画稿仍在生成或重画，请等当前画稿完成后继续生成视频。', 409)
+    const main = storedItem.videoProject?.toonflow?.canvasId
+    if (canvasId && main && canvasId !== main) throw requestError('请回到项目主画布，沿用当前稿件生成视频。')
+    if (!planStoryboard) throw requestError('当前环境无法准备视频分镜。')
+    const parameters = storyboardParameters(message)
+    const redesign = message.split(/[，,。！？；;!\n]/).some(clause => !/不要|不用|先别|暂不|别|don't|do not/i.test(clause) && /(?:重新|重做|重排|新的?).{0,8}分镜/.test(clause))
+    await planStoryboard({ id: focusId, source: storedItem.production?.shots?.length && !redesign ? 'production' : 'draft',
+      ratio: parameters.ratio || storedItem.videoProject?.ratio || '9:16', seconds: parameters.seconds,
+      preserveTiming: parameters.preserveTiming, style: storedItem.videoProject?.style || '',
+      direction: message, grouping: 'per-shot', syncCanvas: true }, turn,
+    materialIds === undefined ? storedItem.creativeReferences : await turnMaterials(store, state, focusId, materialIds))
+    signal?.throwIfAborted()
+    state = await store.read()
+    storedItem = state.items.find(row => row.id === focusId)
+    if (!storedItem) throw requestError('找不到当前项目。', 404)
+  }
   const item = materialIds === undefined ? storedItem : { ...storedItem, creativeReferences: await turnMaterials(store, state, focusId, materialIds) }
   const reference = selectReference(item, shotReference)
-  const project = item.videoProject
+  const project = projectStoryboard(item)
   const shots = project?.shots || []
   const revisionAtSend = shots.length ? storyboardRevision(project) : undefined
   const projectChat = state.chat.filter(row => inConversation(row, focusId, threadId))

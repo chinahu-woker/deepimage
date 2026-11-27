@@ -1,0 +1,10 @@
+{
+  "studioAccountServices": "账号与服务",
+  "studioSearchManaged": "服务器统一配置",
+  "studioSearchReady": "联网搜索已就绪",
+  "studioSearchDisabled": "管理员尚未启用联网搜索",
+  "studioSearchManagedHint": "联网搜索由中转服务器统一提供，无需填写密钥。配置更新后会自动同步。",
+  "studioSearchFailed": "搜索配置同步失败，请重试",
+  "studioPaymentLaunchFailed": "未能打开支付页面，请确认已安装浏览器、支付宝或微信后重试。",
+  "studioPaymentRefreshed": "已刷新余额和订阅，请以到账记录为准。"
+}

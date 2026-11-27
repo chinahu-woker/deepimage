@@ -23,8 +23,12 @@ services:
       DATABASE_URL: postgresql://remote:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@database:5432/remote
       REMOTE_PUBLIC_URL: https://distance.aikna.cn
       NEWAPI_BASE_URL: https://token.aikna.cn
+      NEWAPI_ACCOUNT_STATUS_DATABASE_URL: ${NEWAPI_ACCOUNT_STATUS_DATABASE_URL:?Set the restricted account-status database URL}
+      ADMIN_CONFIG_ENCRYPTION_KEY: ${ADMIN_CONFIG_ENCRYPTION_KEY:-}
+      CLOUD_CHAT_MODEL: ${CLOUD_CHAT_MODEL:-deepseek-v4.1-flash}
       TRUSTED_PROXY_IP: ${TRUSTED_PROXY_IP:-}
     ports: ['127.0.0.1:7777:8080']
+    networks: [default, account_status]
     depends_on:
       database:
         condition: service_healthy
@@ -42,3 +46,8 @@ services:
     restart: unless-stopped
 volumes:
   database:
+
+networks:
+  account_status:
+    external: true
+    name: deepoperation-account-status

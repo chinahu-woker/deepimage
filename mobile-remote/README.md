@@ -1,5 +1,9 @@
 当前 PC 源码以 `pc-source.json` 为准，使用本仓库的 `../dist/media-desk-integration`。开发工作台的启动方式见仓库根目录 README。Relay 已部署在 https://distance.aikna.cn。
 
+2026-11-26：转发管理台位于 `https://distance.aikna.cn/admin/`，使用 New API 管理员账号登录，提供转发日志、App 报错和 EMAS 配置。原生 App 账号控制台、公告推送及部署配置见 [中文说明](docs/ADMIN-CONSOLE.md) / [English guide](docs/ADMIN-CONSOLE.en.md)。EMAS 默认关闭，离线送达需完成云端及手机厂商/APNs 配置。
+
+The relay console at `https://distance.aikna.cn/admin/` uses New API administrator sign-in and provides request logs, App diagnostics and EMAS settings. See the guides above for native account management, encrypted configuration and push setup. EMAS remains disabled until provisioned.
+
 # deepOperation 手机远程版 · 本地开发交付
 
 本项目位于独立的 `mobile-remote/` 目录，包含多用户 Relay、电脑内置连接模块和 DSH Go Android 修改版。
@@ -70,13 +74,15 @@ dsh plugin --profile web add /absolute/path/dsh-media-generation-0.2.5.tgz
 
 ## Android 构建与源码
 
-本次构建使用 Flutter 3.47.7 / Dart 3.13.5、Java 21、Android API 36、NDK 28.2.13676358、CMake 3.22.1。SDK 下载在 `.cache/` 中，未改动原有 Flutter 安装。
+本次构建使用 Flutter 3.47.7 / Dart 3.13.5、Java 21、Android API 36、NDK 28.2.13676358。SDK 下载在 `.cache/` 中，未改动原有 Flutter 安装。Android 打开后进入登录页。登录成功后默认打开「手机对话」，可以切换到「连接电脑」配对或使用已有电脑。
 
 ```sh
 # 仅为本地试用生成独立签名；已有正式签名时不要生成新密钥。
 node scripts/init-dev-signing.mjs
 DEEP_REMOTE_URL=https://your-relay.example scripts/build-android.sh
 ```
+
+这套 Android 构建将 Harness 任务交给已配对电脑。手机对话使用 Relay 配置的云端模型，登录时申请云端聊天授权。
 
 `signing/deepoperation-development.jks` 与 Android `key.properties` 必须自行备份，均不会进入 Git、源码包或插件包。生产发布请改用自己的正式签名并持续复用。App 默认连接 `https://distance.aikna.cn`，登录界面可填写其他自建服务。
 

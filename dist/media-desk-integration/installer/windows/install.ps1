@@ -4,6 +4,7 @@ Add-Type -AssemblyName System.Drawing
 $ErrorActionPreference = 'Stop'
 $title = '安装 deepOperation'
 $installationCompleted = $false
+$temporaryPackage = $null
 function Show-Message([string]$message, [System.Windows.Forms.MessageBoxIcon]$icon = 'Information') {
     [void][System.Windows.Forms.MessageBox]::Show($message, $title, 'OK', $icon)
 }
@@ -69,8 +70,18 @@ try {
     $working.Show()
     [System.Windows.Forms.Application]::DoEvents()
     $package = Join-Path $PSScriptRoot 'deepoperation-plugin.tgz'
-    if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw '安装包不完整：缺少插件文件。' }
     $expected = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'plugin.sha256') -Raw).Trim().ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
+        $downloadManifest = Join-Path $PSScriptRoot 'plugin.download'
+        if (-not (Test-Path -LiteralPath $downloadManifest -PathType Leaf)) { throw '安装包不完整：缺少插件文件。' }
+        $filename = (Get-Content -LiteralPath $downloadManifest -Raw).Trim()
+        if ($filename -cnotmatch '^deepoperation-integrated-[0-9]+\.[0-9]+\.[0-9]+\.tgz$') { throw '插件下载清单无效。' }
+        $temporaryPackage = Join-Path ([IO.Path]::GetTempPath()) ('deepoperation-' + [guid]::NewGuid() + '.tgz')
+        $workingLabel.Text = '正在通过下载加速网络获取签名插件…'
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        Save-PluginDownload -FileName $filename -Destination $temporaryPackage -ExpectedHash $expected -CurlPath $curl -OnWait { [System.Windows.Forms.Application]::DoEvents() }
+        $package = $temporaryPackage
+    }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
     if ($hash -ne $expected) { throw '插件包校验失败，请重新下载安装器。' }
     $verifier = Join-Path $PSScriptRoot 'verify-package.cjs'
@@ -86,11 +97,15 @@ try {
     $runtimeScript = Join-Path $PSScriptRoot 'desktop-runtime.cjs'
     $canvas = Join-Path $PSScriptRoot 'canvas.tgz'
     $workingLabel.Text = '正在准备视频画布、媒体工具和浏览器…'
-    $runtime = Invoke-InstallerProcess -FilePath $app -Arguments ('"{0}" "{1}"' -f $runtimeScript, $canvas) -Environment @{ ELECTRON_RUN_AS_NODE = '1' } -OnWait { [System.Windows.Forms.Application]::DoEvents() }
+    $runtimeArguments = '"{0}"' -f $runtimeScript
+    if (Test-Path -LiteralPath $canvas -PathType Leaf) { $runtimeArguments += ' "{0}"' -f $canvas }
+    $runtime = Invoke-InstallerProcess -FilePath $app -Arguments $runtimeArguments -Environment @{ ELECTRON_RUN_AS_NODE = '1' } -OnWait { [System.Windows.Forms.Application]::DoEvents() }
     if ($runtime.ExitCode -ne 0) { throw ("准备桌面运行环境失败。请检查网络并重新运行安装器。`r`n" + $runtime.Output) }
     $cacheScript = Join-Path $PSScriptRoot 'cache-account-browser.cjs'
     $browserArchive = Join-Path $PSScriptRoot 'windows-x64.zip'
-    $cache = Invoke-InstallerProcess -FilePath $app -Arguments ('"{0}" "{1}"' -f $cacheScript, $browserArchive) -Environment @{ ELECTRON_RUN_AS_NODE = '1' } -OnWait { [System.Windows.Forms.Application]::DoEvents() }
+    $cacheArguments = '"{0}"' -f $cacheScript
+    if (Test-Path -LiteralPath $browserArchive -PathType Leaf) { $cacheArguments += ' "{0}"' -f $browserArchive }
+    $cache = Invoke-InstallerProcess -FilePath $app -Arguments $cacheArguments -Environment @{ ELECTRON_RUN_AS_NODE = '1' } -OnWait { [System.Windows.Forms.Application]::DoEvents() }
     if ($cache.ExitCode -ne 0) { throw ("准备小红书浏览器失败。`r`n" + $cache.Output) }
     $updateScript = Join-Path $PSScriptRoot 'update-runtime.cjs'
     $install = Invoke-InstallerProcess -FilePath $app -Arguments ('"{0}" "{1}"' -f $updateScript, $permanent) -Environment @{ ELECTRON_RUN_AS_NODE = '1' } -OnWait { [System.Windows.Forms.Application]::DoEvents() }
@@ -137,5 +152,6 @@ try {
         Show-Message ("安装器遇到问题：`r`n" + $_.Exception.Message) 'Error'
     }
 } finally {
+    if ($temporaryPackage) { Remove-Item -LiteralPath $temporaryPackage -Force -ErrorAction SilentlyContinue }
     if ($working) { $working.Dispose() }
 }

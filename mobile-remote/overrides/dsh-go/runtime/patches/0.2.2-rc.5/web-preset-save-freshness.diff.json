@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js": [
+  [
+   "const error=await write();await this.load();if(error!==void 0)throw new Error(error);const selected=",
+   "const error=await write();await this.loading;await this.load();if(error!==void 0)throw new Error(error);if(this.store.getSnapshot().status!==`ready`)return;const selected="
+  ]
+ ]
+}

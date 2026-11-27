@@ -1,0 +1,10 @@
+name: deepoperation_inference
+description: On-device GGUF chat for deepOperation.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  hooks: ^2.2.0
+  code_assets: ^2.1.0
+  ffi: ^2.2.0

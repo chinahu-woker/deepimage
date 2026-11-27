@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 import { ChatDivider } from './chat-divider.jsx'
 // 创作项目共用同一份简报、素材、分镜与对话。
 import React from 'react'
@@ -52,6 +53,7 @@ function Plate({ asset, paper = false, mark = null, alt = '', onOpen, onRetry })
   return (
     <div className={`md-plate ${paper ? 'is-paper' : 'is-wash'} ${clickable ? 'is-clickable' : ''}`} data-status={status} onClick={clickable ? onOpen : undefined} role={clickable ? 'button' : undefined} tabIndex={clickable ? 0 : undefined} onKeyDown={clickable ? (event) => { if (event.key === 'Enter') onOpen(event) } : undefined} aria-label={clickable ? t('查看 {name}', { name: alt }).trim() : undefined}>
       {asset?.src ? <img key={asset.src} src={asset.src} alt={alt} draggable={false} /> : mark ? <span className="md-plate-mark" aria-hidden="true">{mark}</span> : null}
+      {['pending', 'running'].includes(status) ? <span className="md-asset-loading"><Loading label={t(status === 'pending' ? '等待生成' : '正在生成…')} /></span> : null}
       {retry ? <button type="button" className="md-plate-failed" title={asset?.error} onClick={(event) => { event.stopPropagation(); onRetry() }}><Icon name="refresh" size={12} />{status === 'failed' ? t('没画成，重画') : t('画这张')}</button>
         : status === 'failed' ? <span className="md-plate-failed" title={asset.error}><Icon name="refresh" size={12} />{t('没画成')}</span> : null}
     </div>
@@ -81,7 +83,7 @@ function ProgressCard({ production, live, settings }) {
       {steps.map((step, index) => (
         <div key={index} className={`md-progress-step ${step.done ? 'is-done' : step.active && running ? 'is-active' : ''}`}>
           <i>{step.done ? <Icon name="check" size={10} stroke={2.6} /> : null}</i>
-          <span>{step.active && running ? <span className="md-shimmer">{step.label}</span> : step.label}</span>
+          <span>{step.active && running ? <Loading label={step.label} /> : step.label}</span>
         </div>
       ))}
       {running ? <button type="button" className="md-link-btn" onClick={() => cancelProduce(production.id)}>{t('取消')}</button> : null}
@@ -109,6 +111,7 @@ function Poster({ production, item, onOpen, onRetry }) {
   const status = production?.cover?.status ?? 'idle'
   return (
     <div className={`md-poster ${src ? '' : 'is-type'}`} data-status={status} onClick={production?.cover?.src ? onOpen : undefined} role={production?.cover?.src ? 'button' : undefined}>
+      {['pending', 'running'].includes(status) ? <span className="md-asset-loading"><Loading label={t(status === 'pending' ? '等待生成' : '正在生成…')} /></span> : null}
       {src ? <img key={src} src={src} alt={t(production?.format === 'post' ? '图文封面' : '视频封面')} draggable={false} /> : null}
       {text ? <b>{text}</b> : null}
       {onRetry && ['failed', 'skipped'].includes(status) ? <button type="button" className="md-plate-failed" title={production?.cover?.error} onClick={(event) => { event.stopPropagation(); onRetry() }}><Icon name="refresh" size={12} />{status === 'failed' ? t('封面没画成，重画') : t('画封面')}</button> : null}
@@ -389,7 +392,7 @@ function Viewer({ item, target, onChange, onClose }) {
       <div className="md-viewer-card" ref={ref}>
         <div className={`md-viewer-image ${current.paper ? 'is-paper' : ''}`}>
           {current.asset.src ? <img key={current.asset.src} src={current.asset.src} alt={current.label} /> : null}
-          {isBusy(current.asset) ? <span className="md-viewer-busy"><span className="md-shimmer">{t('正在重画…')}</span></span> : null}
+          {isBusy(current.asset) ? <span className="md-viewer-busy"><Loading label={t('正在重画…')} /></span> : null}
         </div>
         <footer>
           <div className="md-viewer-text"><b>{current.label}</b>{current.note ? <span>{current.note}</span> : null}</div>

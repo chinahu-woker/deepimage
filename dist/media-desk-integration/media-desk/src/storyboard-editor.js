@@ -77,8 +77,13 @@ export function storyboardRevision(project) {
     (project?.shots || []).map(shot => [editable(shot), shot.referenceRange])])).digest('hex').slice(0, 24)
 }
 
+export function projectStoryboard(item) {
+  if (item?.videoProject?.shots?.length || !item?.production?.shots?.length) return item?.videoProject
+  return { ...item.videoProject, characters: item.production.characters, shots: item.production.shots, source: 'production' }
+}
+
 function projectOf(state, itemId) {
-  const project = state.items.find(row => row.id === itemId)?.videoProject
+  const project = projectStoryboard(state.items.find(row => row.id === itemId))
   if (!project?.shots?.length) throw new Error('当前项目还没有分镜。')
   return project
 }
@@ -94,6 +99,7 @@ export async function patchStoryboard(store, itemId, revision, edits) {
       const shot = Number.isInteger(number) && number > 0 && project.shots[number - 1]
       if (!shot || seen.has(number)) throw new Error('镜号不存在或重复。')
       seen.add(number)
+      if (project.source === 'production' && ['pending', 'running'].includes(shot.status)) throw conflict('第 ' + number + ' 镜画稿正在生成，请等任务结束后再编辑。')
       if (['queued', 'submitting', 'processing', 'waiting', 'unknown'].includes(getShotVideoTask(shot)?.status)) throw conflict('第 ' + number + ' 镜正在生成，请等任务结束后再编辑。')
       if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length) throw new Error('没有收到可保存的分镜修改。')
       const changes = []
@@ -130,7 +136,7 @@ export function storyboardEditor(store, itemId) {
       const project = projectOf(await store.read(), itemId)
       const total = project.shots.length
       if (view === 'outline') {
-        return { total, shots: project.shots.map((shot, index) => ({ number: index + 1, shot: shot.shot, seconds: shot.seconds,
+        return { total, ...(project.source && { source: project.source }), shots: project.shots.map((shot, index) => ({ number: index + 1, shot: shot.shot, seconds: shot.seconds,
           visual: (shot.visual || shot.prompt || '').slice(0, 120), voice: shot.voice?.slice(0, 100) })) }
       }
       if (view !== 'detail') throw new Error('请选择分镜总览或分镜详情。')
@@ -147,7 +153,7 @@ export function storyboardEditor(store, itemId) {
         const shot = project.shots[number - 1]
         return { number, ...editable(shot), referenceRange: shot.referenceRange, videoStatus: getShotVideoTask(shot)?.status || shot.video?.status }
       })
-      return { revision, total, shots }
+      return { revision, total, ...(project.source && { source: project.source }), shots }
     },
     async patch({ revision, edits }) {
       if (!readRevision || revision !== readRevision || !Array.isArray(edits) || edits.some(edit => !readNumbers.has(edit?.number))) throw conflict('请先读取本次要修改的每一镜，并使用返回的同一分镜版本。')

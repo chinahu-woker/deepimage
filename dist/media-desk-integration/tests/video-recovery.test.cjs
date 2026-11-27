@@ -7,7 +7,7 @@ async function fixture(t) {
   const { apply, waitForVideoTask } = await import('../src/index.js')
   const providers = ['minimax-h3-full-1080p', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-260128', 'fourth'].map(model => ({ id: model, model, protocol: 'newapi-video', endpoint: 'https://example.com/v1/videos', statusEndpointTemplate: 'https://example.com/v1/videos/{taskId}', apiKeyEnv: 'TEST', authHeader: 'Authorization', authPrefix: 'Bearer ', taskIdPath: 'id', statusPath: 'status', videoUrlPath: 'url', errorPath: 'error.message', successStatuses: ['completed'], failureStatuses: ['failed', 'cancelled'] }))
   const tools = new Map(), get = value => ({ get: () => value })
-  const ctx = { inject() {}, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'secret-test-key' } } }, get() { return { async saveFileStream({ data }) { for await (const _ of data) {} return { attachmentId: 'video', name: 'video.mp4' } } } } }
+  const ctx = { on() {}, inject() {}, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'secret-test-key' } } }, get() { return { async saveFileStream({ data }) { for await (const _ of data) {} return { attachmentId: 'video', name: 'video.mp4' } } } } }
   const config = { imageProviders: get([]), videoProviders: get(providers), defaultImageProvider: get(''), newApiAccount: get(null), timeoutMs: get(300000), videoWaitTimeoutMs: get(100) }
   apply(ctx, config)
   const original = global.fetch; t.after(() => { global.fetch = original })

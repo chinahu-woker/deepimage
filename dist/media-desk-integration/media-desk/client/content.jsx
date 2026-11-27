@@ -243,5 +243,5 @@ function ConnectedContent({ publishing, items, PlatformPost }) {
 export function ContentView({ publishing, PlatformPost }) {
   useLang()
   const items = useDesk(s => s.state.items)
-  return publishing ? <ConnectedContent publishing={publishing} items={items} PlatformPost={PlatformPost} /> : <ContentBody records={items} PlatformPost={PlatformPost} />
+  return publishing ? <ConnectedContent publishing={publishing} items={items} PlatformPost={PlatformPost} /> : <ContentBody records={mergeContent(items, [])} PlatformPost={PlatformPost} />
 }

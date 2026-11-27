@@ -1,5 +1,6 @@
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -19,8 +20,37 @@ val hasWholeReleaseKey = listOf("storeFile", "keyAlias").all { !keyProps.getProp
     listOf("storePassword", "keyPassword").all { !keyProps.getProperty(it).isNullOrEmpty() } &&
     file(keyProps.getProperty("storeFile")).exists()
 
+// Side-by-side test builds (tooling/build-apk.sh --side): their own package and launcher
+// name, so they install next to the released app instead of over it. Same signing key.
+val sideBuild = providers.environmentVariable("DSH_SIDE_BUILD").orNull == "1"
+val sideSuffix = ".test"
+// Static shortcuts name their target package literally; a side build's release
+// resources get a copy naming its own (registered further down).
+abstract class SideShortcuts : DefaultTask() {
+    @get:InputFile abstract val source: RegularFileProperty
+    @get:Input abstract val suffix: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val main = "android:targetPackage=\"app.deepoperation.mobile\""
+        val text = source.get().asFile.readText()
+        check(main in text) { "shortcuts.xml no longer names the package as $main" }
+        val out = outputDir.get().asFile.resolve("xml")
+        out.mkdirs()
+        out.resolve("shortcuts.xml").writeText(
+            text.replace(main, "android:targetPackage=\"app.deepoperation.mobile${suffix.get()}\""))
+    }
+}
+
 // Per-ABI runtime bundles produced by runtime/build-runtime.sh.
 val runtimeOut = rootProject.file("../../runtime/out")
+// libtawcroot.so for the opt-in tawcroot launch method (runtime/tawcroot/build.py; missing = unavailable).
+val tawcrootOut = rootProject.file("../../runtime/out-tawcroot")
+val remoteOnlyDefine = Base64.getEncoder().encodeToString("DEEP_REMOTE_ONLY=true".toByteArray(Charsets.UTF_8))
+val studioRuntimeDefine = Base64.getEncoder().encodeToString("DEEP_STUDIO_LOCAL_RUNTIME=true".toByteArray(Charsets.UTF_8))
+val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty().split(',')
+val bundleLocalRuntime = remoteOnlyDefine !in dartDefines || studioRuntimeDefine in dartDefines
 
 // versionCode is the build minute, same encoding as tooling/build_number.py:
 // (year - 2026) * 10^8 + MMDDhhmm at UTC+8. tooling/build-apk.sh passes it as
@@ -32,9 +62,44 @@ fun buildMinuteVersionCode(): Int {
     return (t.year - 2026) * 100_000_000 + t.monthValue * 1_000_000 + t.dayOfMonth * 10_000 + t.hour * 100 + t.minute
 }
 
+// tools:node is parsed before manifest placeholders. Resolve only these build-time
+// operations in a generated manifest so unconfigured OEM SDKs see no credentials.
+abstract class PushManifest : DefaultTask() {
+    @get:InputFile abstract val source: RegularFileProperty
+    @get:Input abstract val operations: MapProperty<String, String>
+    @get:OutputFile abstract val output: RegularFileProperty
+    @TaskAction fun write() {
+        var text = source.get().asFile.readText()
+        operations.get().forEach { (name, operation) ->
+            text = text.replace("\${" + name + "Node}", operation)
+        }
+        output.get().asFile.apply { parentFile.mkdirs(); writeText(text) }
+    }
+}
+val pushVendors = mapOf("pushXiaomiId" to "ALIYUN_PUSH_XIAOMI_APP_ID", "pushXiaomiKey" to "ALIYUN_PUSH_XIAOMI_APP_KEY",
+            "pushHuaweiId" to "ALIYUN_PUSH_HUAWEI_APP_ID", "pushHonorId" to "ALIYUN_PUSH_HONOR_APP_ID",
+            "pushVivoId" to "ALIYUN_PUSH_VIVO_APP_ID", "pushVivoKey" to "ALIYUN_PUSH_VIVO_APP_KEY",
+            "pushOppoKey" to "ALIYUN_PUSH_OPPO_APP_KEY", "pushOppoSecret" to "ALIYUN_PUSH_OPPO_APP_SECRET",
+            "pushMeizuId" to "ALIYUN_PUSH_MEIZU_APP_ID", "pushMeizuKey" to "ALIYUN_PUSH_MEIZU_APP_KEY")
+val pushManifest = tasks.register<PushManifest>("generatePushManifest") {
+    source.set(layout.projectDirectory.file("src/main/AndroidManifest.xml"))
+    operations.set(pushVendors.mapValues { (_, env) ->
+        if (providers.environmentVariable(env).orNull.isNullOrEmpty()) "remove" else "merge"
+    })
+    output.set(layout.buildDirectory.file("generated/push/AndroidManifest.xml"))
+}
+tasks.configureEach {
+    if (name.startsWith("process") && name.endsWith("MainManifest")) dependsOn(pushManifest)
+}
+
 android {
+    sourceSets.getByName("main").manifest.srcFile(pushManifest.flatMap { it.output })
     namespace = "app.deepoperation.mobile"
     compileSdk = flutter.compileSdkVersion
+    // The device tests under src/androidTest are AndroidTestCase tests; these platform libraries
+    // carry that API (no longer in android.jar). Device-test classpath only.
+    useLibrary("android.test.base")
+    useLibrary("android.test.runner")
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -42,8 +107,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "app.deepoperation.mobile"
+        buildConfigField("boolean", "STUDIO_LOCAL_RUNTIME", (studioRuntimeDefine in dartDefines).toString())
+        if (sideBuild) applicationIdSuffix = sideSuffix
+        manifestPlaceholders["appLabel"] = if (sideBuild) "DSH Go 测试" else "DSH Go"
+        pushVendors.forEach { (name, env) ->
+            manifestPlaceholders[name] = providers.environmentVariable(env).orNull.orEmpty()
+        }
         // java.nio.file (symlinks while unpacking the rootfs) needs API 26.
         minSdk = 26
         // Target 28 like Termux, so the API 29+ exec restriction on app-private
@@ -65,14 +140,19 @@ android {
         }
     }
 
-    sourceSets {
-        getByName("arm64") {
-            assets.srcDir(File(runtimeOut, "arm64-v8a/assets"))
-            jniLibs.srcDir(File(runtimeOut, "arm64-v8a/jniLibs"))
-        }
-        getByName("x64") {
-            assets.srcDir(File(runtimeOut, "x86_64/assets"))
-            jniLibs.srcDir(File(runtimeOut, "x86_64/jniLibs"))
+    if (bundleLocalRuntime) {
+        sourceSets {
+            getByName("main") {
+                jniLibs.srcDir(File(tawcrootOut, "jniLibs"))
+            }
+            getByName("arm64") {
+                assets.srcDir(File(runtimeOut, "arm64-v8a/assets"))
+                jniLibs.srcDir(File(runtimeOut, "arm64-v8a/jniLibs"))
+            }
+            getByName("x64") {
+                assets.srcDir(File(runtimeOut, "x86_64/assets"))
+                jniLibs.srcDir(File(runtimeOut, "x86_64/jniLibs"))
+            }
         }
     }
 
@@ -81,9 +161,20 @@ android {
         // nativeLibraryDir so they can be executed.
         jniLibs {
             useLegacyPackaging = true
+            // sherpa_onnx_android_* 1.13.4 and ORT Android 1.27.0 each ship an ORT 1.27.0
+            // (sherpa's own build): either serves both, with the same exports.
+            pickFirsts += "**/libonnxruntime.so"
+            // Dart uses the Sherpa C API; the C++ wrapper has no app consumer.
+            excludes += "lib/*/libsherpa-onnx-cxx-api.so"
             // Keep the Termux binaries byte-identical to runtime/out (their hashes are in the manifest).
-            keepDebugSymbols += listOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so")
+            keepDebugSymbols += listOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so", "**/libtawcroot.so")
         }
+        // BouncyCastle's Picnic signature tables (1.2 MB compressed): nothing here registers the PQC provider.
+        resources.excludes += listOf(
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+        )
     }
 
     lint {
@@ -137,8 +228,21 @@ flutter {
     source = "../.."
 }
 
+// Local JVM tests need the desktop JNI library, not Android's classes.jar.
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "com.microsoft.onnxruntime", module = "onnxruntime-android")
+}
+
 dependencies {
+    // MIT. 1.27.0 exactly: sherpa-onnx 1.13.4 (pubspec.yaml) links ORT 1.27.0's symbols.
+    // 1.23.2 crashed on Snapdragon 8 Elite with Android 16 (SME, onnxruntime#27884).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.27.0")
+    // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     testImplementation("junit:junit:4.13.2")
+    // Android stubs do not implement JSONObject in local JVM upgrade tests.
+    testImplementation("org.json:json:20240303")
 
     // .tar.xz support for the rootfs bundle.
     implementation("org.tukaani:xz:1.10")
@@ -152,4 +256,16 @@ dependencies {
     // pulls in (bcprov-jdk15to18:1.81); adding jdk18on next to it duplicates every class.
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     implementation("androidx.webkit:webkit:1.15.0") // Apache-2.0: web islands' force dark (webview_flutter's own version)
+}
+
+if (sideBuild) {
+    val sideShortcuts = tasks.register<SideShortcuts>("sideShortcuts") {
+        source.set(file("src/main/res/xml/shortcuts.xml"))
+        suffix.set(sideSuffix)
+        outputDir.set(layout.buildDirectory.dir("generated/side-res"))
+    }
+    // Generated resources sit above main's; only release builds may be side builds.
+    androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(sideShortcuts, SideShortcuts::outputDir)
+    }
 }

@@ -20,13 +20,15 @@ export function usePublicationTasks(publishing) {
 
 export async function unschedulePublication(item, publishing, sourceItems) {
   try {
-    const result = await publishing.request({ action: item.taskPlatform === 'douyin' ? 'douyinCancel' : 'cancel', postId: item.taskId })
-    const source = sourceItems.find(row => row.id === item.sourceItemId)
+    const result = item.publication
+      ? await publishing.request({ action: item.taskPlatform === 'douyin' ? 'douyinCancel' : 'cancel', postId: item.taskId })
+      : null
+    const source = sourceItems.find(row => row.id === (item.sourceItemId || item.id))
     if (source?.scheduledAt) {
       const cleared = await dispatchOps([{ op: 'schedule_item', id: source.id, scheduledAt: null }], { label: t('取消排期'), undoable: false, silent: true })
-      if (!cleared || cleared.errors?.length) throw new Error('自动发布已取消，但原排期未能清除，请重试。')
+      if (!cleared || cleared.errors?.length) throw new Error(item.publication ? '自动发布已取消，但原排期未能清除，请重试。' : '排期未能清除，请重试。')
     }
-    toast(result.message || t('已取消定时发布'))
+    toast(result?.message || t('已取消排期'))
     return true
   } catch (error) {
     toast(error.message || t('取消失败'), { error: true })
@@ -115,7 +117,7 @@ export function ScheduleDialog({ item, date, publishing, data, onClose, onCancel
       </> : <p className="md-muted">{t('仅保存排期，不会自动发布。')}</p>}
       {error ? <p role="alert">{error}</p> : null}
       <div className="md-form-foot">
-        {item.publication ? <button type="button" className="md-btn" disabled={busy} onClick={cancel}>{t('退回待排期')}</button> : null}
+        {item.scheduledAt ? <button type="button" className="md-btn" disabled={busy} onClick={cancel}>{t('取消排期')}</button> : null}
         {publishing && !item.sample ? <button type="button" className="md-btn" disabled={busy || (mode === 'auto' && !accounts.length)} onClick={publishNow}>{t('立即发布')}</button> : null}
         <span className="md-grow" /><button type="button" className="md-btn" disabled={busy} onClick={close}>{t('取消')}</button><button className="md-btn is-primary" disabled={busy || (mode === 'auto' && !accounts.length)} type="submit">{busy ? t('保存中…') : mode === 'auto' ? t('确认定时发布') : t('保存排期')}</button>
       </div>

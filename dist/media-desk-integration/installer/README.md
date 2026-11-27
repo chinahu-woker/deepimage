@@ -6,6 +6,14 @@
 2. macOS：解压 `deepOperation-installer-macOS.zip`，打开「安装 deepOperation.app」。Windows：解压 `deepOperation-installer-Windows.zip`，运行 `Install deepOperation.cmd`。
 3. 安装完成后重新打开 Harness，在「设置 → deepOperation」中选择代理网关或创作工作台。
 
+从 0.2.26 起，两种安装器还携带对应平台的 Bun、FFmpeg、FFprobe 和 Monid 原始组件包，放在 `runtime-assets` 目录。安装时会校验固定 SHA-256 并缓存到用户目录，后续缺少媒体工具时可从缓存恢复。完整解压安装包后再启动安装器。缺少本地组件包时会尝试官网镜像及原始来源。首次安装的画布和插件依赖仍需联网下载。
+
+在线安装器在安装时下载并校验画布、媒体工具和浏览器。Windows 在线安装器优先通过官网下载 CDN 获取固定版本的签名插件，失败时回退官网源站，并校验 SHA-256 和发布签名。构建在线版时设置 `DEEPOPERATION_ONLINE_INSTALLER=1`。完整安装器仍可随包附带这些组件。
+
+从 0.2.30 起，插件更新器和 Windows 在线安装器优先使用下载 CDN，保留 SHA-256 和发布签名校验。更新结果跨重启保存；Windows 插件内更新会等待 Harness 从系统托盘完全退出，完成后显示结果。旧版更新失败时请重新下载本版安装器更新，原账号和草稿会保留。
+
+从 0.2.28 起，可以在「手机绑定 → 微信同步」选择已导出的 JSON 聊天记录或其他微信文件，再到已配对手机的「本地知识库 → 微信同步」导入。
+
 安装器不会删除账号或草稿。如果已单独安装旧创作工作台，安装器会停止以防重复加载；请先备份 profile，按照项目 README 的旧版迁移说明处理。插件包保存在用户目录，供 Harness 管理。
 
 macOS 安装器尚未使用 Apple 开发者证书签名或公证，Gatekeeper 可能阻止打开。可在系统设置「隐私与安全性」中查看并按系统提示允许打开；无法保证双击即可绕过。Windows 安装器未签名，系统或企业策略可能提示或阻止运行。Windows 版本尚需真机验证。

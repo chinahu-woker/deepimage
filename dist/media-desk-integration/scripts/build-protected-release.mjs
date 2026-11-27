@@ -79,6 +79,7 @@ const runtimeLock = await build({ entryPoints: [path.join(root, 'src/runtime-loc
 await emit('src/runtime-lock.cjs', Buffer.from(runtimeLock.outputFiles[0].contents))
 const updateRuntime = await build({ entryPoints: [path.join(root, 'src/update-runtime.cjs')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', minify: true, write: false, metafile: true, legalComments: 'inline' })
 await emit('src/update-runtime.cjs', Buffer.from(updateRuntime.outputFiles[0].contents))
+await protect('src/update-state.cjs')
 await emit('src/cache-account-browser.cjs', await readFile(path.join(root, 'src/cache-account-browser.cjs')))
 await emit('src/desktop-runtime.cjs', await readFile(path.join(root, 'src/desktop-runtime.cjs')))
 const runtimeDir = process.env.DEEPOPERATION_CANVAS_RUNTIME_DIR || path.join(out, 'runtime')

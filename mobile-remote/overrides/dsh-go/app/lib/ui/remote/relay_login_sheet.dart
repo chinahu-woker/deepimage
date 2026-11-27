@@ -2,38 +2,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
-import '../../remote/relay/dsh_remote_backend.dart';
+import '../../state/app_info.dart';
+import 'deepoperation_login_sheet.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/theme.dart';
 
-/// Advanced: sign in to a self-hosted DSH Remote server (ds-harness-remote
-/// `apps/server`) with email + password. The hosted server keeps using the
-/// browser sign-in.
-Future<void> showSelfHostedLogin(BuildContext context) {
-  return showAppSheet<void>(
+/// Select a self-hosted DSH Remote server or sign in with email and password.
+/// Returns true only after password sign-in, not after selecting a server.
+Future<bool?> showSelfHostedLogin(BuildContext context, {String? initialServer, bool cloudAuthorization = false}) {
+  if (AppInfo.deepOperationRelay) return showDeepOperationLogin(context, cloudAuthorization: cloudAuthorization);
+  return showAppSheet<bool>(
     context,
     dismissal: SheetDismissal.button,
     isScrollControlled: true,
-    builder: (_) => const SelfHostedLoginSheet(),
+    builder: (_) => SelfHostedLoginSheet(initialServer: initialServer),
   );
 }
 
 class SelfHostedLoginSheet extends ConsumerStatefulWidget {
-  const SelfHostedLoginSheet({super.key});
+  const SelfHostedLoginSheet({super.key, this.initialServer});
+
+  final String? initialServer;
 
   @override
   ConsumerState<SelfHostedLoginSheet> createState() => _SelfHostedLoginSheetState();
 }
 
 class _SelfHostedLoginSheetState extends ConsumerState<SelfHostedLoginSheet> {
-  late final _server = TextEditingController(text: ref.read(relayServerProvider) ?? defaultRelayServer);
+  late final _server = TextEditingController(text: widget.initialServer ?? ref.read(relayServerProvider) ?? '');
   final _email = TextEditingController();
   final _password = TextEditingController();
-  final _code = TextEditingController();
-  String? _challenge;
-  String? _challengeServer;
   bool _busy = false;
   String? _error;
 
@@ -42,13 +42,13 @@ class _SelfHostedLoginSheetState extends ConsumerState<SelfHostedLoginSheet> {
     _server.dispose();
     _email.dispose();
     _password.dispose();
-    _code.dispose();
     super.dispose();
   }
 
-  Future<void> _login() async {
+  Future<void> _login({bool withPassword = true}) async {
+    if (_busy) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_server.text.trim().isEmpty || _email.text.trim().isEmpty || (_challenge == null ? _password.text.isEmpty : _code.text.trim().isEmpty)) {
+    if (withPassword && (_server.text.trim().isEmpty || _email.text.trim().isEmpty || _password.text.isEmpty)) {
       setState(() => _error = context.l10n.remoteRelayLoginRequired);
       return;
     }
@@ -57,30 +57,17 @@ class _SelfHostedLoginSheetState extends ConsumerState<SelfHostedLoginSheet> {
       _error = null;
     });
     try {
-      if (_challenge == null) {
-        await ref.read(relayServerProvider.notifier).selectNewApiServer(_server.text.trim());
-      } else if (_challengeServer != _server.text.trim()) {
-        throw StateError('Server changed during verification.');
+      final server = ref.read(relayServerProvider.notifier);
+      if (withPassword) {
+        await server.loginWithPassword(server: _server.text, email: _email.text, password: _password.text);
+      } else {
+        await server.useServer(_server.text);
       }
-      final backend = ref.read(relayBackendProvider);
-      if (backend is! DshRemoteRelayBackend) throw StateError('New API backend unavailable.');
-      final result = _challenge == null
-          ? await backend.account.api.newApiLogin(_email.text, _password.text)
-          : await backend.account.api.newApiVerify(_challenge!, _code.text.trim());
-      if (!mounted) return;
-      if (result['requireVerification'] == true && result['challengeId'] is String) {
-        setState(() { _challenge = result['challengeId'] as String; _challengeServer = _server.text.trim(); });
-        _password.clear();
-        return;
-      }
-      if (result['token'] is! String || result['account'] is! String) throw StateError('Invalid login response.');
-      await backend.account.authorizeAccountToken(result['token'] as String, result['account'] as String);
-      ref.invalidate(relayAccountProvider);
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(withPassword);
     } on HostLinkError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {
-      if (mounted) setState(() { _challenge = null; _error = context.l10n.remoteErrSignIn; });
+      if (mounted) setState(() => _error = context.l10n.remoteErrSignIn);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -118,28 +105,25 @@ class _SelfHostedLoginSheetState extends ConsumerState<SelfHostedLoginSheet> {
                   children: [
                     TextField(
                       controller: _server,
-                      enabled: !_busy && _challenge == null,
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       textInputAction: TextInputAction.next,
                       style: AppType.mono(size: 14, color: theme.colorScheme.onSurface, height: 1.4),
                       decoration: InputDecoration(
                         labelText: l10n.remoteServerAddress,
-                        hintText: defaultRelayServer,
+                        hintText: 'https://remote.example.com',
                       ),
                     ),
                     TextField(
                       controller: _email,
-                      enabled: !_busy && _challenge == null,
-                      keyboardType: TextInputType.text,
+                      keyboardType: TextInputType.emailAddress,
                       autocorrect: false,
                       textInputAction: TextInputAction.next,
-                      autofillHints: const [AutofillHints.username],
-                      decoration: InputDecoration(labelText: l10n.deepOperationUsername),
+                      autofillHints: const [AutofillHints.email],
+                      decoration: InputDecoration(labelText: l10n.remoteEmail),
                     ),
                     TextField(
                       controller: _password,
-                      enabled: !_busy && _challenge == null,
                       obscureText: true,
                       obscuringCharacter: '•',
                       autocorrect: false,
@@ -148,20 +132,16 @@ class _SelfHostedLoginSheetState extends ConsumerState<SelfHostedLoginSheet> {
                       onSubmitted: (_) => _login(),
                       decoration: InputDecoration(labelText: l10n.remotePassword),
                     ),
-                    if (_challenge != null)
-                      TextField(
-                        controller: _code,
-                        keyboardType: TextInputType.number,
-                        maxLength: 6,
-                        decoration: InputDecoration(labelText: l10n.deepOperationVerificationCode),
-                        onSubmitted: (_) => _login(),
-                      ),
                     if (_error case final e?) Text(e, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
                     FilledButton(
                       onPressed: _busy ? null : _login,
                       child: _busy
                           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                           : Text(l10n.commonSignIn),
+                    ),
+                    TextButton(
+                      onPressed: _busy ? null : () => _login(withPassword: false),
+                      child: Text(l10n.remoteUseServer),
                     ),
                     if (custom != null)
                       TextButton(

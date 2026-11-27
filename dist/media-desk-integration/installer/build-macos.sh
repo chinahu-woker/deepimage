@@ -16,6 +16,7 @@ if [ ! -f "$runtime_dir/runtime.json" ]; then
   python3 "$root/scripts/build-canvas-runtime.py" "$runtime_dir"
 fi
 export DEEPOPERATION_CANVAS_RUNTIME_DIR="$runtime_dir"
+online=${DEEPOPERATION_ONLINE_INSTALLER:-0}
 version=$(node -p "require(process.argv[1]).version" "$root/package.json")
 release_dir=${DEEPOPERATION_PROTECTED_RELEASE_DIR:-"$build_dir/protected"}
 if [ ! -f "$release_dir/deepoperation-integrated-$version.tgz" ]; then
@@ -42,7 +43,6 @@ stage_browser() {
     /usr/bin/curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 360 -o "$source" "${base%/}/$browser_version/$asset"
   fi
   node "$browser_cache" "$source" "$destination"
-  /usr/bin/tar -xOf "$package" package/src/cache-account-browser.cjs > "$destination/cache-account-browser.cjs"
 }
 stage_environment() {
   destination=$1
@@ -51,9 +51,10 @@ stage_environment() {
   /usr/bin/tar -xOf "$package" package/src/desktop-runtime.cjs > "$destination/desktop-runtime.cjs"
   /usr/bin/tar -xOf "$package" package/src/runtime-lock.cjs > "$destination/runtime-lock.cjs"
   /usr/bin/tar -xOf "$package" package/src/update-runtime.cjs > "$destination/update-runtime.cjs"
+  /usr/bin/tar -xOf "$package" package/src/cache-account-browser.cjs > "$destination/cache-account-browser.cjs"
   canvas=$(node -p 'require(process.argv[1]).canvas' "$destination/desktop-runtime.json")
   test "$(shasum -a 256 "$runtime_dir/$canvas" | cut -d ' ' -f 1)" = "$(node -p 'require(process.argv[1]).sha256' "$destination/desktop-runtime.json")"
-  cp "$runtime_dir/$canvas" "$destination/canvas.tgz"
+  if [ "$online" != 1 ]; then cp "$runtime_dir/$canvas" "$destination/canvas.tgz"; fi
 }
 app="$build_dir/安装 deepOperation.app"
 /usr/bin/osacompile -o "$app" "$root/installer/macos/installer.applescript"
@@ -64,7 +65,10 @@ cp "$package" "$app/Contents/Resources/deepoperation-plugin.tgz"
 cp "$release_dir/verify-package.cjs" "$app/Contents/Resources/verify-package.cjs"
 printf '%s\n' "$hash" > "$app/Contents/Resources/plugin.sha256"
 stage_environment "$app/Contents/Resources"
-stage_browser macos-arm64.dmg "$app/Contents/Resources"
+if [ "$online" != 1 ]; then
+  node "$root/src/desktop-runtime.cjs" --stage-assets "$app/Contents/Resources/runtime-assets" darwin-arm64
+  stage_browser macos-arm64.dmg "$app/Contents/Resources"
+fi
 /usr/bin/codesign --force --deep --sign - "$app" >/dev/null
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$artifacts/deepOperation-installer-macOS.zip"
 win_dir="$build_dir/windows/deepOperation Installer"
@@ -73,11 +77,16 @@ cp "$root/installer/windows/install.cmd" "$win_dir/Install deepOperation.cmd"
 cp "$root/installer/windows/install.ps1" "$win_dir/install.ps1"
 cp "$root/installer/windows/check-profile.ps1" "$win_dir/check-profile.ps1"
 cp "$root/installer/windows/process.ps1" "$win_dir/process.ps1"
-cp "$package" "$win_dir/deepoperation-plugin.tgz"
 cp "$release_dir/verify-package.cjs" "$win_dir/verify-package.cjs"
 printf '%s\n' "$hash" > "$win_dir/plugin.sha256"
 stage_environment "$win_dir"
-stage_browser windows-x64.zip "$win_dir"
+if [ "$online" = 1 ]; then
+  printf '%s\n' "deepoperation-integrated-$version.tgz" > "$win_dir/plugin.download"
+else
+  cp "$package" "$win_dir/deepoperation-plugin.tgz"
+  node "$root/src/desktop-runtime.cjs" --stage-assets "$win_dir/runtime-assets" win32-x64
+  stage_browser windows-x64.zip "$win_dir"
+fi
 (cd "$build_dir/windows" && COPYFILE_DISABLE=1 /usr/bin/zip -qr "$artifacts/deepOperation-installer-Windows.zip" "deepOperation Installer")
 (cd "$artifacts" && /usr/bin/shasum -a 256 deepOperation-plugin.tgz deepOperation-installer-macOS.zip deepOperation-installer-Windows.zip > SHA256SUMS.txt)
 # Expose only complete, verified builds so a failed download can be retried.

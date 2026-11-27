@@ -1,0 +1,32 @@
+{
+ "node_modules/@deepseek-ai/dsh-terminal-bash/lib/index.js": [
+  [
+   "import { ENCODING_PREAMBLE, resolvePwshPath } from \"@deepseek-ai/dsh-pwsh-local\";\nimport z from \"@deepseek-ai/schemastery\";\nimport { Buffer } from \"node:buffer\";\nimport { createLazyRequire } from \"@deepseek-ai/dsh-lazy-require\";\n//#region lib/types/config.js\n/** Validated configuration for the local PTY backend. */\n",
+   "import { ENCODING_PREAMBLE, resolvePwshPath } from \"@deepseek-ai/dsh-pwsh-local\";\nimport z from \"@deepseek-ai/schemastery\";\nimport { Buffer } from \"node:buffer\";\nimport { performance } from \"node:perf_hooks\";\nimport { createLazyRequire } from \"@deepseek-ai/dsh-lazy-require\";\n//#region lib/types/config.js\n/** Validated configuration for the local PTY backend. */\n"
+  ],
+  [
+   "\tpromptTail = \"\";\n\tshellPgid;\n\tinitializing = false;\n\tlastOutputAt = Date.now();\n\tclosing = false;\n\tclosePromise;\n\ttransportFailure;\n",
+   "\tpromptTail = \"\";\n\tshellPgid;\n\tinitializing = false;\n\tlastOutputAt = performance.now();\n\tclosing = false;\n\tclosePromise;\n\ttransportFailure;\n"
+  ],
+  [
+   "\t\t\taborted.name = \"AbortError\";\n\t\t\tthrow aborted;\n\t\t}\n\t\tconst operation = new LocalSendOperation(this.config.maxReadBytes, Date.now(), () => {\n\t\t\tthis.interrupt(operation);\n\t\t});\n\t\tthis.active = operation;\n",
+   "\t\t\taborted.name = \"AbortError\";\n\t\t\tthrow aborted;\n\t\t}\n\t\tconst operation = new LocalSendOperation(this.config.maxReadBytes, performance.now(), () => {\n\t\t\tthis.interrupt(operation);\n\t\t});\n\t\tthis.active = operation;\n"
+  ],
+  [
+   "\t\t}\n\t}\n\tresetReadinessEvidence() {\n\t\tthis.lastOutputAt = Date.now();\n\t\tthis.promptSeen = false;\n\t\tthis.promptTextSeen = false;\n\t\tthis.promptTail = \"\";\n",
+   "\t\t}\n\t}\n\tresetReadinessEvidence() {\n\t\tthis.lastOutputAt = performance.now();\n\t\tthis.promptSeen = false;\n\t\tthis.promptTextSeen = false;\n\t\tthis.promptTail = \"\";\n"
+  ],
+  [
+   "\t\tif (sanitized.prompt) {\n\t\t\tthis.promptSeen = true;\n\t\t\tthis.promptTail = \"\";\n\t\t\tthis.lastOutputAt = Date.now();\n\t\t}\n\t\tif (this.promptSeen && sanitized.promptTail !== void 0) {\n\t\t\tconst remaining = Math.max(0, 6 - this.promptTail.length);\n",
+   "\t\tif (sanitized.prompt) {\n\t\t\tthis.promptSeen = true;\n\t\t\tthis.promptTail = \"\";\n\t\t\tthis.lastOutputAt = performance.now();\n\t\t}\n\t\tif (this.promptSeen && sanitized.promptTail !== void 0) {\n\t\t\tconst remaining = Math.max(0, 6 - this.promptTail.length);\n"
+  ],
+  [
+   "\t}\n\tappendOutput(text) {\n\t\tif (text.length === 0) return;\n\t\tthis.lastOutputAt = Date.now();\n\t\tthis.scrollback.append(text);\n\t\tthis.active?.append(text);\n\t}\n",
+   "\t}\n\tappendOutput(text) {\n\t\tif (text.length === 0) return;\n\t\tthis.lastOutputAt = performance.now();\n\t\tthis.scrollback.append(text);\n\t\tthis.active?.append(text);\n\t}\n"
+  ],
+  [
+   "\t\t\tlet foreground = await this.terminal.inspectForeground();\n\t\t\tif (this.protocolStateChanged(emulatorWrites, responseWrites)) foreground = await this.inspectForegroundAfterProtocol();\n\t\t\tif (this.active !== operation || this.closing || this.interrupting === operation) return;\n\t\t\tconst idleFor = Date.now() - this.lastOutputAt;\n\t\t\tif (this.promptSeen && foreground !== void 0 && this.shellPgid === void 0) this.shellPgid = foreground.processGroupId;\n\t\t\tif (this.promptSeen && this.promptTextSeen && idleFor >= this.config.pollIntervalMs && foreground?.processGroupId === this.shellPgid) {\n\t\t\t\tthis.settleActive(\"stdin_read\");\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tconst elapsed = Date.now() - operation.startedAt;\n\t\t\tconst startupHasOutput = !this.initializing || !this.scrollback.isEmpty;\n\t\t\tconst acceptsStdinWait = startupHasOutput && foreground !== void 0 && operation.acceptsStdinWait(foreground.processGroupId, foreground.inputWaiting);\n\t\t\tif (elapsed >= this.config.exactProbeAfterMs && acceptsStdinWait) {\n",
+   "\t\t\tlet foreground = await this.terminal.inspectForeground();\n\t\t\tif (this.protocolStateChanged(emulatorWrites, responseWrites)) foreground = await this.inspectForegroundAfterProtocol();\n\t\t\tif (this.active !== operation || this.closing || this.interrupting === operation) return;\n\t\t\tconst idleFor = performance.now() - this.lastOutputAt;\n\t\t\tif (this.promptSeen && foreground !== void 0 && this.shellPgid === void 0) this.shellPgid = foreground.processGroupId;\n\t\t\tif (this.promptSeen && this.promptTextSeen && idleFor >= this.config.pollIntervalMs && foreground?.processGroupId === this.shellPgid) {\n\t\t\t\tthis.settleActive(\"stdin_read\");\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tconst elapsed = performance.now() - operation.startedAt;\n\t\t\tconst startupHasOutput = !this.initializing || !this.scrollback.isEmpty;\n\t\t\tconst acceptsStdinWait = startupHasOutput && foreground !== void 0 && operation.acceptsStdinWait(foreground.processGroupId, foreground.inputWaiting);\n\t\t\tif (elapsed >= this.config.exactProbeAfterMs && acceptsStdinWait) {\n"
+  ]
+ ]
+}

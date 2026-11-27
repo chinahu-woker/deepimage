@@ -1,4 +1,6 @@
-// Structure derived from PiPilot (https://github.com/CikeSeven/pi_pilot), MIT, Copyright (c) 2026 CikeSeven. See THIRD_PARTY_NOTICES.md.
+// SPDX-FileCopyrightText: 2026 CikeSeven
+// SPDX-License-Identifier: MIT
+// See THIRD_PARTY_NOTICES.md.
 
 import 'dart:async';
 
@@ -25,8 +27,11 @@ import '../../state/sessions_state.dart';
 import '../../state/read_list_identity.dart';
 import '../../state/workspaces_state.dart';
 import '../bots/bots_page.dart' show BotsPage, UnreadBadge;
+import '../media/generated_media_page.dart';
 import '../chat/media/media_format.dart' show chatTitleShown;
-import '../common/app_dialog.dart';
+import '../companion/companion_drawer_row.dart';
+import '../companion/companion_page.dart';
+import '../common/do_page_loading.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/pressable.dart';
@@ -34,6 +39,7 @@ import '../common/smooth_size.dart';
 import '../common/read_list_status.dart';
 import '../common/status_dot.dart';
 import '../onboarding/local_install.dart';
+import '../modes/mode_switch.dart';
 import '../remote/host_status.dart';
 import '../remote/host_switcher.dart' show showHostSheet;
 import '../remote/network_details_sheet.dart' show showRemoteNetworkDetails;
@@ -43,10 +49,13 @@ import '../share/share_entry.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/mode_home.dart';
+import '../workspace/text_prompt.dart';
 import '../workspace/workspace_switcher.dart';
 import '../workspace/workspaces_page.dart';
 import 'adaptive/adaptive_layout.dart' show WindowClass;
 import 'brand_mark.dart';
+import 'studio_drawer_mark.dart';
+import '../chat/chat_header.dart' show ChatHeader;
 import 'drawer/drawer_actions.dart';
 import 'drawer/drawer_destination.dart';
 import 'drawer/archive_notice.dart';
@@ -86,10 +95,14 @@ class SessionsDrawer extends ConsumerWidget {
     this.now,
     this.identityBarHeight,
     this.drawerMotion,
+    this.brandAnchor,
+    this.onBrandTap,
   });
 
   final VoidCallback onClose;
   final ValueChanged<DrawerDestination> onOpen;
+  final LayerLink? brandAnchor;
+  final VoidCallback? onBrandTap;
 
   /// Clock override for grouping (tests).
   final DateTime? now;
@@ -143,6 +156,10 @@ class SessionsDrawer extends ConsumerWidget {
     // A phone on its side: the top of the drawer (brand, search, filters)
     // would leave room for two conversations, so it scrolls away with them.
     final short = MediaQuery.sizeOf(context).height < WindowClass.compactHeight;
+    // What WorkspaceSwitcher shows anything for: the host's workspaces, or a
+    // read-only list it is keeping on screen meanwhile.
+    final switcher =
+        ref.watch(workspacesProvider.select((s) => s.ready)) || ref.watch(drawerScopeProvider)?.readOnly == true;
     final top = <Widget>[
       AnimatedSwitcher(
         duration: quick,
@@ -153,21 +170,62 @@ class SessionsDrawer extends ConsumerWidget {
                 // The lockup lines up with the rows' text (20); the
                 // button's edge with the search bar's and the rows'
                 // edges (10).
-                padding: const EdgeInsets.fromLTRB(20, 14, 10, 10),
-                child: Row(
-                  children: [
-                    // On a narrow drawer with large text the lockup gives
-                    // way a little rather than the keys.
-                    const Expanded(
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: FittedBox(fit: BoxFit.scaleDown, child: BrandLockup(height: 19)),
-                      ),
+                padding: DshThemeStyle.of(context).isStudio
+                    ? EdgeInsets.fromLTRB(StudioDrawerMark.insetOf(context), 0, 10, 8)
+                    : const EdgeInsets.fromLTRB(20, 14, 10, 10),
+                child: LayoutBuilder(
+                  builder: (context, box) => ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: DshThemeStyle.of(context).isStudio ? ChatHeader.barHeightOf(context) : 0,
                     ),
-                    // 网页模式, quietly: the one solid element stays 新对话.
-                    if (!AppInfo.remoteOnly) ...[const WebModeKey(tier: GlassTier.pill), const SizedBox(width: 8)],
-                    NewChatButton(onTap: newChat),
-                  ],
+                    child: Row(
+                      children: [
+                        // On a narrow drawer with large text the lockup gives
+                        // way a little rather than the keys.
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: DshThemeStyle.of(context).isStudio
+                                ? SizedBox(
+                                    width: StudioDrawerMark.width,
+                                    height: StudioDrawerMark.height,
+                                    child: IconButton(
+                                      padding: EdgeInsets.zero,
+                                      tooltip: context.l10n.commonBack,
+                                      onPressed: onBrandTap ?? onClose,
+                                      icon: brandAnchor == null
+                                          ? const StudioDrawerMark(progress: 1)
+                                          : CompositedTransformTarget(
+                                              link: brandAnchor!,
+                                              child: AnimatedBuilder(
+                                                animation: drawerMotion!,
+                                                builder: (_, _) => Opacity(
+                                                  opacity: drawerMotion!.value == 1 ? 1 : 0,
+                                                  child: const StudioDrawerMark(progress: 1),
+                                                ),
+                                              ),
+                                            ),
+                                    ),
+                                  )
+                                : const FittedBox(fit: BoxFit.scaleDown, child: BrandLockup(height: 19)),
+                          ),
+                        ),
+                        // 模式 and 网页模式, quietly: the one solid element stays 新对话.
+                        if (!AppInfo.remoteOnly) ...[
+                          const ModeKey(),
+                          const SizedBox(width: 8),
+                          const WebModeKey(tier: GlassTier.pill),
+                          const SizedBox(width: 8),
+                        ],
+                        // When even the lockup's room is not enough, 新对话
+                        // keeps its glyph and lets its words go.
+                        NewChatButton(
+                          onTap: newChat,
+                          compact: NewChatButton.widthOf(context) > box.maxWidth - (AppInfo.remoteOnly ? 0 : 88),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
       ),
@@ -175,20 +233,35 @@ class SessionsDrawer extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
         onDetails: () => onOpen(DrawerDestination.engine),
       ),
-      SessionSearchBar(onClose: onClose),
-      // The workspace switcher (once the host's workspace list has
-      // arrived) and the list's options, then the status filters.
-      SmoothSize(
-        duration: AppMotion.of(context, AppMotion.standard),
-        curve: AppMotion.std,
-        alignment: Alignment.topCenter,
-        child: Row(
-          children: [
-            Expanded(child: WorkspaceSwitcher(onManage: manageWorkspaces)),
-            _ViewOptionsKey(onClose: onClose),
-          ],
-        ),
+      SessionSearchBar(
+        onClose: onClose,
+        trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
       ),
+      // 伙伴小屋 has a fixed place here, whatever list or host is showing.
+      if (!AppInfo.remoteOnly)
+        CompanionDrawerRow(
+          onTap: () {
+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
+            // Close once the page covers us, so "back" lands on the chat.
+            Future<void>.delayed(AppMotion.slow, onClose);
+          },
+        ),
+      // The workspace switcher (once the host's workspace list has
+      // arrived) and the list's options, then the status filters. With no
+      // switcher the options sit beside the search bar instead of alone on an
+      // empty row.
+      if (switcher)
+        SmoothSize(
+          duration: AppMotion.of(context, AppMotion.standard),
+          curve: AppMotion.std,
+          alignment: Alignment.topCenter,
+          child: Row(
+            children: [
+              Expanded(child: WorkspaceSwitcher(onManage: manageWorkspaces)),
+              _ViewOptionsKey(onClose: onClose),
+            ],
+          ),
+        ),
       SmoothSize(
         duration: AppMotion.of(context, AppMotion.standard),
         curve: AppMotion.std,
@@ -237,6 +310,12 @@ class SessionsDrawer extends ConsumerWidget {
                       child: ExcludeSemantics(
                         excluding: selecting,
                         child: IdentityBar(
+                          onLibrary: AppInfo.deepOperationRelay
+                              ? () {
+                                  onClose();
+                                  unawaited(openGeneratedMediaLibrary(context, ref));
+                                }
+                              : null,
                           onHost: () => showHostSheet(context, onManage: () => onOpen(DrawerDestination.remote)),
                           onLocalDetails: () => onOpen(DrawerDestination.engine),
                           onFeatures: () => onOpen(DrawerDestination.features),
@@ -327,9 +406,25 @@ class _RenderReportHeight extends RenderProxyBox {
 
 /// "新对话": the drawer's one solid primary element, a 36dp pill.
 class NewChatButton extends StatelessWidget {
-  const NewChatButton({super.key, required this.onTap});
+  const NewChatButton({super.key, required this.onTap, this.compact = false});
 
   final VoidCallback onTap;
+
+  /// Only the glyph, in a 36dp circle: for a row too narrow for the words.
+  final bool compact;
+
+  /// How wide the pill with its words is, in [context]'s text size.
+  static double widthOf(BuildContext context) {
+    final label = TextPainter(
+      text: TextSpan(text: context.l10n.commonNewChat, style: Theme.of(context).textTheme.labelLarge),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+      maxLines: 1,
+    )..layout();
+    final width = 12 + 20 + 4 + label.width + 15;
+    label.dispose();
+    return width;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -349,20 +444,29 @@ class NewChatButton extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 36),
-              child: Padding(
-                // The glyph carries ~3dp of its own air on the left: 12 + 3
-                // reads as the 15 on the right.
-                padding: const EdgeInsets.fromLTRB(12, 0, 15, 0),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AppIcons.newChat, size: 20, color: scheme.onPrimary),
-                    const SizedBox(width: 4),
-                    Text(l10n.commonNewChat, style: theme.textTheme.labelLarge?.copyWith(color: scheme.onPrimary)),
-                  ],
-                ),
-              ),
+              constraints: const BoxConstraints(minHeight: 36, minWidth: 36),
+              child: compact
+                  ? Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Icon(AppIcons.newChat, size: 20, color: scheme.onPrimary),
+                    )
+                  : Padding(
+                      // The glyph carries ~3dp of its own air on the left: 12 + 3
+                      // reads as the 15 on the right.
+                      padding: const EdgeInsets.fromLTRB(12, 0, 15, 0),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(AppIcons.newChat, size: 20, color: scheme.onPrimary),
+                          const SizedBox(width: 4),
+                          Text(
+                            l10n.commonNewChat,
+                            style: theme.textTheme.labelLarge?.copyWith(color: scheme.onPrimary),
+                          ),
+                        ],
+                      ),
+                    ),
             ),
           ),
         ),
@@ -374,19 +478,22 @@ class NewChatButton extends StatelessWidget {
 /// 「对话列表」 options at the end of the workspace row, its circle on the 10
 /// line; only while there are conversations to organise.
 class _ViewOptionsKey extends ConsumerWidget {
-  const _ViewOptionsKey({required this.onClose});
+  const _ViewOptionsKey({required this.onClose, this.besideSearch = false});
 
   final VoidCallback onClose;
+
+  /// Inside the search bar's row, whose padding already ends on the 10 line.
+  final bool besideSearch;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scope = ref.watch(drawerScopeProvider);
     final filtered = ref.watch(drawerFilterProvider) != DrawerFilter.all;
     ref.watch(sessionsProvider);
-    final hasArchived = ref.read(sessionsProvider.notifier).archivedSessions.isNotEmpty;
+    late final hasArchived = ref.read(sessionsProvider.notifier).archivedSessions.isNotEmpty;
     if (scope == null || (scope.sessions.isEmpty && !filtered && !hasArchived)) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(right: 10),
+      padding: besideSearch ? const EdgeInsets.only(left: 6) : const EdgeInsets.only(right: 10),
       child: DrawerViewButton(onTap: () => openDrawerViewOptions(context, ref, onClose: onClose)),
     );
   }
@@ -449,7 +556,7 @@ class _SessionList extends ConsumerWidget {
           ),
         );
       }
-      return const _SkeletonList();
+      return DoPageLoading(label: l10n.shellLoadingChats);
     }
     // DS Bot's conversations (its Bots' chats, groups, members' sessions)
     // fold into one row that opens the Bot pages.
@@ -459,6 +566,7 @@ class _SessionList extends ConsumerWidget {
       if (scope.readOnly) return _Centered(child: Text(readListStatusText(scope.status)));
       return workspace == null ? const _EmptyState() : const _WorkspaceEmptyState();
     }
+    if (AppInfo.deepOperationRelay && !scope.readOnly) ref.watch(sessionDeletionAvailableProvider);
     return DrawerConversationList(
       now: now,
       onNewChat: onClose,
@@ -481,6 +589,31 @@ class _SessionList extends ConsumerWidget {
         ref.read(currentSessionProvider.notifier).select(id);
         onClose();
       },
+      onDelete: !AppInfo.deepOperationRelay
+          ? null
+          : (s) async {
+              if (ref.read(readListIdentityProvider) != identity || ref.read(drawerScopeProvider)?.readOnly != false) {
+                return;
+              }
+              final owner = captureSessionDeletionOwner(ref);
+              final reason = sessionDeletionDisabledReason(
+                context,
+                available: ref.read(sessionDeletionAvailableProvider),
+                busy: ref.read(sessionDeletionBusyProvider),
+                sessions: ref.read(drawerScopeProvider)?.sessions ?? [],
+                ids: [s.sessionId],
+              );
+              try {
+                if (owner == null || reason != null) {
+                  ScaffoldMessenger.maybeOf(context)
+                      ?.showSnackBar(SnackBar(content: Text(reason ?? context.l10n.shellDeleteUnavailable)));
+                  return;
+                }
+                await deleteSessionsFlow(context, ref, [s.sessionId], owner: owner);
+              } finally {
+                owner?.close();
+              }
+            },
       onLongPress: (s) {
         final current = ref.read(drawerScopeProvider);
         if (ref.read(readListIdentityProvider) == identity &&
@@ -495,10 +628,15 @@ class _SessionList extends ConsumerWidget {
   Future<void> _showActions(BuildContext context, WidgetRef ref, SessionSummary s) async {
     // Consent belongs to the host/generation present before the action sheet.
     final owner = captureSessionDeletionOwner(ref);
+    final capability = ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).listen(sessionDeletionAvailableProvider, (_, _) {});
     try {
       await _showOwnedActions(context, ref, s, owner);
     } finally {
       owner?.close();
+      capability.close();
     }
   }
 
@@ -512,9 +650,11 @@ class _SessionList extends ConsumerWidget {
     final workspaces = ref.read(workspacesProvider);
     final pinned = workspaces.pinnedSessionIds.contains(s.sessionId);
     final inFolder = ref.read(drawerViewProvider).folderOf.containsKey(s.sessionId);
+    ModalRoute<Object?>? actionRoute;
     final action = await showAppSheet<String>(
       context,
       isScrollControlled: true,
+      onRouteChanged: (route, _) => actionRoute = route,
       builder: (sheet) => SafeArea(
         top: false,
         child: ConstrainedBox(
@@ -602,7 +742,8 @@ class _SessionList extends ConsumerWidget {
           messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRenameFailed)));
         }
       case 'delete':
-        if (deletionOwner != null && deletionOwner.isCurrent(ref)) {
+        await actionRoute?.completed;
+        if (context.mounted && deletionOwner != null && deletionOwner.isCurrent(ref)) {
           await deleteSessionsFlow(context, ref, [s.sessionId], owner: deletionOwner);
         }
       case 'archive':
@@ -615,27 +756,13 @@ class _SessionList extends ConsumerWidget {
   }
 
   Future<String?> _askTitle(BuildContext context, String initial) {
-    final controller = TextEditingController(text: initial);
-    return showAppDialog<String>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.shellRenameChat),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 80,
-          decoration: InputDecoration(hintText: context.l10n.shellChatTitle, counterText: ''),
-          onSubmitted: (v) => Navigator.pop(dialog, v.trim()),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, controller.text.trim()),
-            child: Text(context.l10n.commonSave),
-          ),
-        ],
-      ),
-    ).whenComplete(controller.dispose);
+    return showTextPrompt(
+      context,
+      title: context.l10n.shellRenameChat,
+      initial: initial,
+      hint: context.l10n.shellChatTitle,
+      maxLength: 80,
+    );
   }
 }
 
@@ -696,76 +823,6 @@ class DsBotDrawerRow extends ConsumerWidget {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Loading: a few quiet placeholder rows on the same grid as the real ones,
-/// breathing slowly (still under reduced motion).
-class _SkeletonList extends StatefulWidget {
-  const _SkeletonList();
-
-  @override
-  State<_SkeletonList> createState() => _SkeletonListState();
-}
-
-class _SkeletonListState extends State<_SkeletonList> with SingleTickerProviderStateMixin {
-  late final AnimationController _breath = AnimationController(vsync: this, duration: AppMotion.breath);
-  late final Animation<double> _opacity = _breath.drive(
-    Tween(begin: 0.55, end: 1.0).chain(CurveTween(curve: AppMotion.std)),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (AppMotion.reduced(context)) {
-      _breath
-        ..stop()
-        ..value = 1;
-    } else if (!_breath.isAnimating) {
-      _breath.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _breath.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final scheme = Theme.of(context).colorScheme;
-    final fill = scheme.onSurface.withValues(alpha: scheme.brightness == Brightness.dark ? 0.09 : 0.07);
-    Widget bar(double width, double height) => Container(
-      width: width,
-      height: height,
-      decoration: ShapeDecoration(color: fill, shape: const StadiumBorder()),
-    );
-    const widths = [0.72, 0.5, 0.64, 0.42, 0.58];
-    return Semantics(
-      label: l10n.shellLoadingChats,
-      child: FadeTransition(
-        opacity: _opacity,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final row = constraints.maxWidth - 40;
-            return ListView(
-              physics: const NeverScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-              children: [
-                Padding(padding: const EdgeInsets.only(top: 19, bottom: 9), child: bar(28, 8)),
-                for (final w in widths)
-                  SizedBox(
-                    height: 44,
-                    child: Align(alignment: Alignment.centerLeft, child: bar(row * w, 10)),
-                  ),
-              ],
-            );
-          },
         ),
       ),
     );
@@ -849,13 +906,18 @@ class _EmptyState extends ConsumerWidget {
         actionLabel: l10n.shellStartEngine,
         onAction: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context))),
       ),
-      RuntimePhase.notInstalled when status.runtimeMissing => EmptyView(
-        compact: true,
-        icon: AppIcons.thisPhone,
-        title: l10n.localEnvNotInstalled,
-        actionLabel: l10n.phoneEngineInstallRuntime,
-        onAction: () => unawaited(openLocalInstall(context)),
-      ),
+      RuntimePhase.notInstalled when status.runtimeMissing => switch (localMissingCopy(
+        l10n,
+        available: ref.watch(localRuntimeProvider.select((s) => s.available)),
+      )) {
+        final copy => EmptyView(
+          compact: true,
+          icon: AppIcons.thisPhone,
+          title: copy.title,
+          actionLabel: copy.action,
+          onAction: () => unawaited(openLocalInstall(context)),
+        ),
+      },
       _ => EmptyView(
         compact: true,
         icon: AppIcons.power,
@@ -920,6 +982,7 @@ class IdentityBar extends ConsumerWidget {
   const IdentityBar({
     super.key,
     required this.onHost,
+    this.onLibrary,
     required this.onFeatures,
     required this.onSettings,
     this.onSettingsHold,
@@ -927,6 +990,7 @@ class IdentityBar extends ConsumerWidget {
   });
 
   final VoidCallback onHost;
+  final VoidCallback? onLibrary;
 
   /// Local hosts have engine details, not a remote network path.
   final VoidCallback? onLocalDetails;
@@ -962,93 +1026,126 @@ class IdentityBar extends ConsumerWidget {
       padding: const EdgeInsets.fromLTRB(10, 9, 10, 13),
       child: Row(
         children: [
-          Expanded(
-            child: Row(
-              key: const ValueKey('identity-host-controls'),
-              children: [
-                const SizedBox(width: 6),
-                IconButton(
-                  key: const ValueKey('identity-host-details'),
-                  tooltip: host.isLocal ? l10n.phoneEngineTitle : l10n.remoteNetworkDetails,
-                  onPressed: host.isLocal ? onLocalDetails : () => showRemoteNetworkDetails(context, host),
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints.tightFor(width: keySize, height: keySize),
-                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                  icon: DecoratedBox(
-                    decoration: ShapeDecoration(color: colors.identity[tint], shape: const CircleBorder()),
-                    child: SizedBox.square(
-                      dimension: 36,
-                      child: Icon(hostKindIcon(host.kind), size: 19, color: colors.onIdentity[tint]),
-                    ),
+          if (onLibrary != null)
+            Expanded(
+              child: InkWell(
+                key: const ValueKey('identity-media-library'),
+                onTap: onLibrary,
+                borderRadius: BorderRadius.circular(14),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(Icons.photo_library_outlined, color: theme.colorScheme.onSurface),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(l10n.mediaLibraryTitle, style: theme.textTheme.titleSmall),
+                            Text(
+                              l10n.mediaLibrarySubtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                Expanded(
-                  child: Semantics(
-                    button: true,
-                    label: l10n.shellCurrentHostLabel(name, statusLabel),
-                    onTap: onHost,
-                    excludeSemantics: true,
-                    child: InkWell(
-                      key: const ValueKey('identity-host-switcher'),
+              ),
+            )
+          else
+            Expanded(
+              child: Row(
+                key: const ValueKey('identity-host-controls'),
+                children: [
+                  const SizedBox(width: 6),
+                  IconButton(
+                    key: const ValueKey('identity-host-details'),
+                    tooltip: host.isLocal ? l10n.phoneEngineTitle : l10n.remoteNetworkDetails,
+                    onPressed: host.isLocal ? onLocalDetails : () => showRemoteNetworkDetails(context, host),
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints.tightFor(width: keySize, height: keySize),
+                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                    icon: DecoratedBox(
+                      decoration: ShapeDecoration(color: colors.identity[tint], shape: const CircleBorder()),
+                      child: SizedBox.square(
+                        dimension: 36,
+                        child: Icon(hostKindIcon(host.kind), size: 19, color: colors.onIdentity[tint]),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: l10n.shellCurrentHostLabel(name, statusLabel),
                       onTap: onHost,
-                      customBorder: Squircle.border(AppShape.md),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: IdentityBar.keySize),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Row(
-                            children: [
-                              Flexible(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleSmall,
-                                    ),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        StatusDot(tone: view.tone, size: 6),
-                                        const SizedBox(width: 6),
-                                        Flexible(
-                                          child: AnimatedSwitcher(
-                                            duration: AppMotion.of(context, AppMotion.quick),
-                                            layoutBuilder: (current, previous) => Stack(
-                                              alignment: Alignment.centerLeft,
-                                              children: [...previous, ?current],
-                                            ),
-                                            child: Text(
-                                              statusLabel,
-                                              key: ValueKey(statusLabel),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: AppType.tabular(
-                                                theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary),
+                      excludeSemantics: true,
+                      child: InkWell(
+                        key: const ValueKey('identity-host-switcher'),
+                        onTap: onHost,
+                        customBorder: Squircle.border(AppShape.md),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: IdentityBar.keySize),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleSmall,
+                                      ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          StatusDot(tone: view.tone, size: 6),
+                                          const SizedBox(width: 6),
+                                          Flexible(
+                                            child: AnimatedSwitcher(
+                                              duration: AppMotion.of(context, AppMotion.quick),
+                                              layoutBuilder: (current, previous) => Stack(
+                                                alignment: Alignment.centerLeft,
+                                                children: [...previous, ?current],
+                                              ),
+                                              child: Text(
+                                                statusLabel,
+                                                key: ValueKey(statusLabel),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppType.tabular(
+                                                  theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary),
+                                                ),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(AppIcons.dropdown, size: 18, color: colors.textTertiary),
-                            ],
+                                const SizedBox(width: 4),
+                                Icon(AppIcons.dropdown, size: 18, color: colors.textTertiary),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
           const SizedBox(width: 8),
           _RoundButton(icon: AppIcons.allFeatures, tooltip: l10n.hubSettingsAllFeatures, onTap: onFeatures),
           const SizedBox(width: 8),

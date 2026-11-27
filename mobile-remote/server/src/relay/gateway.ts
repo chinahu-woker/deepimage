@@ -19,9 +19,11 @@ import {
 import { ApiError, Store } from '../store.js'
 import { Logger, type LogLevel } from './logger.js'
 import { normalizeGatewayOptions, type GatewayTimingOptions } from './config.js'
+import { RelayTelemetry } from './telemetry.js'
 
 export interface GatewayOptions extends GatewayTimingOptions {
   logLevel?: LogLevel
+  authorize?: (owner: string) => Promise<void>
   logger?: Logger
 }
 
@@ -31,9 +33,9 @@ export interface GatewayOptions extends GatewayTimingOptions {
  * against the handshake deadline can never authenticate, register a peer,
  * touch the store or replace a healthy socket.
  */
-type ConnectionState = 'awaiting_hello' | 'authenticated' | 'closing' | 'closed'
+type ConnectionState = 'awaiting_hello' | 'authenticating' | 'authenticated' | 'closing' | 'closed'
 
-type Peer = { ws: WebSocket; id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string }
+type Peer = { ws: WebSocket; id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string; pingSentAt?: number; rttMs?: number }
 type Link = { id: string; host: string; client: string; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number> }
 
 function modernHost(version: string): boolean {
@@ -92,6 +94,7 @@ function errorCode(error: unknown): string | undefined {
 export class Gateway {
   readonly peers = new Map<string, Peer>()
   readonly metrics = { authenticatedConnections: 0, reconnects: 0, relayFrames: 0, ciphertextBytes: 0, websocketErrors: 0 }
+  readonly telemetry = new RelayTelemetry()
   private links = new Map<string, Link>()
   private wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false })
   private heartbeat: ReturnType<typeof setInterval>
@@ -102,7 +105,7 @@ export class Gateway {
   readonly forceTerminateGraceMs: number
   readonly logger: Logger
 
-  constructor(server: Server, private store: Store, origin: string, options: GatewayOptions = {}) {
+  constructor(server: Server, private store: Store, origin: string, private options: GatewayOptions = {}) {
     // One normalization path for CLI and programmatic callers: NaN, Infinity,
     // negatives and out-of-range values degrade to documented defaults instead
     // of becoming 1ms timers.
@@ -153,6 +156,7 @@ export class Gateway {
           continue
         }
         peer.nonce = randomUUID()
+        peer.pingSentAt = performance.now()
         this.send(peer, createControlFrame('ping', { nonce: peer.nonce }))
       }
       for (const link of this.links.values()) {
@@ -162,10 +166,12 @@ export class Gateway {
     this.heartbeat.unref()
   }
 
-  private send(peer: Peer, frame: ControlFrame): void {
-    if (peer.ws.readyState !== WebSocket.OPEN) return
-    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnect(peer.id, 'SLOW_CONSUMER'); return }
-    peer.ws.send(JSON.stringify(frame))
+  private send(peer: Peer, frame: ControlFrame): number {
+    if (peer.ws.readyState !== WebSocket.OPEN) return 0
+    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnect(peer.id, 'SLOW_CONSUMER'); return 0 }
+    const encoded = JSON.stringify(frame)
+    peer.ws.send(encoded)
+    return Buffer.byteLength(encoded)
   }
   private drop(link: Link, code: string): void {
     this.links.delete(link.id)
@@ -222,7 +228,7 @@ export class Gateway {
 
     deadline = setTimeout(() => {
       deadline = undefined
-      if (state !== 'awaiting_hello') return
+      if (state !== 'awaiting_hello' && state !== 'authenticating') return
       // Close the door before closing the socket: any hello still in flight is
       // then discarded by the frame guard instead of authenticating late.
       state = 'closing'
@@ -269,7 +275,7 @@ export class Gateway {
       })
       if (peer && this.peers.get(peer.id) === peer) this.disconnect(peer.id, 'CONNECTION_FAILED')
     })
-    ws.on('message', (raw, binary) => {
+    ws.on('message', async (raw, binary) => {
       // Frames arriving after the handshake deadline are dropped before any
       // parsing, authentication or store access can happen.
       if (state !== 'awaiting_hello' && state !== 'authenticated') return
@@ -286,12 +292,16 @@ export class Gateway {
         if (state === 'awaiting_hello') {
           if (frame.type !== 'hello') throw new ApiError('AUTH_REQUIRED')
           const p = frame.payload as HelloPayload
-          const device = this.store.authenticate(p.accessToken).descriptor
+          const authenticated = this.store.authenticate(p.accessToken)
+          const device = authenticated.descriptor
           if (device.deviceId !== p.deviceId || device.role !== p.role) throw new ApiError('AUTH_INVALID')
           if (!p.protocols.includes(1)) throw new ApiError('UNSUPPORTED_VERSION')
+          state = 'authenticating'
+          await this.options.authorize?.(authenticated.owner)
+          if ((state as ConnectionState) !== 'authenticating' || ws.readyState !== WebSocket.OPEN) return
+          this.store.authenticate(p.accessToken)
           // Re-assert the state: if the deadline fired while credentials were
           // checked, the timeout wins and none of the side effects below run.
-          if (state !== 'awaiting_hello') return
           state = 'authenticated'
           clearDeadline()
           this.disconnect(device.deviceId, 'CONNECTION_REPLACED')
@@ -324,6 +334,7 @@ export class Gateway {
         this.store.get(peer.id)
         this.handle(peer, frame)
       } catch (error) {
+        if ((state as ConnectionState) === 'closing' || (state as ConnectionState) === 'closed') return
         this.metrics.websocketErrors++
         const code = error instanceof ApiError ? error.code : 'INVALID_MESSAGE'
         this.logger.warn('ws_message_error', {
@@ -357,7 +368,10 @@ export class Gateway {
     const p = frame.payload as Record<string, unknown>
     if (frame.type === 'ping') { this.send(peer, createControlFrame('pong', { nonce: p.nonce })); return }
     if (frame.type === 'pong') {
-      if (peer.nonce && p.nonce === peer.nonce) { peer.lastPong = Date.now(); peer.nonce = undefined }
+      if (peer.nonce && p.nonce === peer.nonce) {
+        peer.lastPong = Date.now(); peer.nonce = undefined
+        if (peer.pingSentAt !== undefined) { peer.rttMs = Math.max(0, performance.now() - peer.pingSentAt); this.telemetry.recordLatency(peer.rttMs); peer.pingSentAt = undefined }
+      }
       return
     }
     if (frame.type === 'connect.request') {
@@ -409,7 +423,8 @@ export class Gateway {
       this.metrics.relayFrames++
       this.metrics.ciphertextBytes += Math.floor((frame.payload as RelayPayload).ciphertext.length * 3 / 4)
     } else throw new ApiError('INVALID_MESSAGE')
-    this.send(other, frame)
+    const forwardedBytes = this.send(other, frame)
+    if (frame.type === 'relay' && forwardedBytes) this.telemetry.recordTraffic(peer.role, forwardedBytes)
   }
   close(): void {
     if (this.closed) return

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { ProjectTurnQueue } from './project-turn-queue.js'
 import { indexCanvasPreviews, materialPreview } from './material-preview.js'
 import { createHarnessDelegate, explicitHarness, HARNESS_ROUTING } from './harness-delegate.js'
+import { bindHarnessTurn } from './harness-sessions.js'
 import { canvasMaterials, visibleMaterial, workflowFileLimit, workflowMimes } from './workflow-materials.js'
 import { WorkflowRunner } from './workflow-runner.js'
 import { registerWorkbenchTools } from './workbench-tools.js'
@@ -53,7 +54,7 @@ import { localizeSamples, samplesNeedLocale } from './seed.js'
 import { chatKey, trimConversation, inConversation, findTurnAnswer, linkProjectTurn } from './project-chat.js'
 
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
-const OPERATION_ART = new Set(['mobile-binding-cover.webp', 'gateway.jpg', 'workspace.jpg', 'platform-xiaohongshu.jpg', 'platform-douyin.jpg'])
+const OPERATION_ART = new Set(['mobile-binding-cover.webp', 'gateway.jpg', 'workspace.jpg', 'platform-xiaohongshu.jpg', 'platform-douyin.jpg', 'login-glass-ribbon.webp', 'login-glass-ribbon.mp4'])
 const MAX_JSON = 4_000_000
 const MIME = { ...DOCUMENT_TYPES, '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aac': 'audio/aac', '.flac': 'audio/flac', '.pcm': 'application/octet-stream' }
 const UPLOAD_EXT = { ...Object.fromEntries(Object.entries(MIME).filter(([ext]) => !['.jpeg', '.opus', '.pcm', '.markdown', '.json'].includes(ext)).map(([ext, type]) => [type, ext])), 'audio/x-wav': '.wav', 'audio/x-m4a': '.m4a' }
@@ -320,7 +321,21 @@ async function performChatTurn(ctx, store, desk, body, loadCreativeSkill, localC
     const turn = await resolveTurn(ctx, store, desk, body.turn, loadCreativeSkill)
     const run = () => creativeChatTurn(ctx, store, desk, { focusId, threadId: body.threadId, message, shotReference: body.shotReference, workflow: body.workflow, turnId: body.turnId, canvasId: body.canvasId, materialIds: body.materialIds, mentionOffsets: body.mentionOffsets, turn, signal, guidance, inputTurn: body.turn, resumeFrom: body.resumeFrom }, {
       harness,
-      planStoryboard: (options, effectiveTurn = turn, references) => planProjectStoryboard(ctx, store, desk, options, loadCreativeSkill, effectiveTurn, references, signal),
+      planStoryboard: async (options, effectiveTurn = turn, references) => {
+        const state = await planProjectStoryboard(ctx, store, desk, options, loadCreativeSkill, effectiveTurn, references, signal)
+        if (options.syncCanvas && localCanvas) {
+          desk.planning.set(focusId, '正在连接现有画稿与视频节点…')
+          try {
+            signal?.throwIfAborted()
+            const graph = state.items.find(row => row.id === focusId)?.videoProject?.toonflow
+            const target = graph?.canvasId ? await desk.toonflow.canvasTarget(focusId, body.canvasId || graph.canvasId) : null
+            await desk.toonflow.importStoryboard(store, focusId, { ...(target && { connectionId: target.connectionId }), reveal: true })
+            signal?.throwIfAborted()
+          } finally { desk.planning.delete(focusId) }
+          return store.read()
+        }
+        return state
+      },
       canvasAgent: localCanvas ? input => runCanvasAgent(ctx, desk.toonflow, { ...input, store, desk: workflowRunner ? desk : {}, selection, generated, harness, workflowRunner, workflowTurn: guidance ? body.workflowTurn : body.turnId || newId('wf'), loadSkill: loadCreativeSkill,
         listSkills: async () => (await ctx.get('skills')?.list() || []).filter(s => s.invocation?.modelInvocable),
       }) : undefined,
@@ -467,6 +482,7 @@ async function workbenchChatTurn(ctx, store, desk, { focusId, message, turn, tur
     const reply = resolved.errors.length ? (receipts.length ? '已保存以下更改。' : '操作未完成。') : plan.reply
     const answer = { id: newId('c'), at, role: 'assistant', text: reply, receipts, errors, engine, notice, undoable, itemId, ...(nativeResult?.sessionId && { harnessSessionId: nativeResult.sessionId }), ...(turnId && { turnId }), ...(resolved.actions.length && { actions: resolved.actions }) }
     linkProjectTurn(draft.items, question, answer)
+    bindHarnessTurn(draft, answer)
     draft.chat.push(question, answer)
     draft.chat = trimConversation(draft.chat, answer)
     return { answer, actions: resolved.actions, targets, state: draft, modelOk: modelStatus.ok, modelError: modelStatus.error }
@@ -627,12 +643,12 @@ async function planProjectStoryboard(ctx, store, desk, options, loadCreativeSkil
     const item = state.items.find(row => row.id === id)
     if (!item) throw Object.assign(new Error(tr('找不到这条灵感')), { status: 404 })
     if (item.videoProject?.shots?.some(shot => shot.video)) throw Object.assign(new Error('已有视频任务，可以逐镜调整或重做。'), { status: 409 })
-    const source = row => JSON.stringify([row.title, row.body, row.url, row.videoIntent, row.drafts?.script, row.materials, row.creativeReferences, row.styleId, row.creativeSkillName, row.videoProject?.shots, row.videoProject?.ratio, row.videoProject?.seconds, row.videoProject?.style])
+    const source = row => JSON.stringify([row.title, row.body, row.url, row.videoIntent, row.drafts?.script, row.production?.article, row.production?.shots, row.materials, row.creativeReferences, row.styleId, row.creativeSkillName, row.videoProject?.shots, row.videoProject?.ratio, row.videoProject?.seconds, row.videoProject?.style])
     const previous = source(item)
     const creativeSkill = options.source === 'production' ? undefined : turn ? turn.creativeSkill : await loadCreativeSkill(item, { allowUnavailable: true })
     const planningItem = { ...item, ...(turn?.styleId ? { styleId: turn.styleId } : {}), ...(references ? { creativeReferences: references } : {}) }
     let reference
-    if (options.source === 'reference' || item.videoIntent === 'reference') {
+    if (options.source === 'reference' || (options.source == null && item.videoIntent === 'reference')) {
       onProgress('正在读取参考视频…')
       reference = await studyReference(ctx, store, options.referenceUrl ? { ...planningItem, url: options.referenceUrl } : planningItem, { direction: options.direction, onProgress, signal })
     }
@@ -1144,16 +1160,16 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     case 'capture-url': return reply(200, await addFromUrl(ctx, store, body))
     case 'account/refresh': return reply(200, await refreshAccount(store, body))
     case 'skills/learn': {
-      const proposals = proposeRules(await store.read())
-      if (!proposals.length) return reply(200, { added: 0, state: await store.read() })
-      const state = await store.mutate(tr('从数据中学习'), (draft) => {
+      const result = await store.mutate(tr('从数据中学习'), (draft) => {
+        const proposals = proposeRules(draft)
         // 只用示例数据算出来的建议也算示例，清空示例时一起清掉，也不会被导出
         const fromSamples = !draft.metrics.some(metric => !metric.sample)
         const { receipts } = applyOps(draft, proposals.map(row => ({ op: 'add_skill', ...row, status: 'proposed' })))
         if (fromSamples) for (const receipt of receipts) { const skill = draft.skills.find(row => row.id === receipt?.target); if (skill) skill.sample = true }
-        return draft
+        const pending = draft.skills.filter(skill => skill.status === 'proposed' && !skill.reviewOutdated && (!skill.sample || fromSamples)).length
+        return { added: proposals.length, pending, state: draft }
       })
-      return reply(200, { added: proposals.length, state })
+      return reply(200, result)
     }
     case 'skills/export': {
       const state = await store.read()
@@ -1210,10 +1226,10 @@ export default {
           return () => { stop(); if (desk.review === review) desk.review = undefined }
         }, 'deepOperation: sync publishing insights')
       })
-      ctx.inject(['sessionController', 'agents'], child => {
+      ctx.inject(['sessionController', 'agents', 'workspaceRegistry'], child => {
         const delegate = createHarnessDelegate(child, store)
         desk.harness = delegate
-        child.effect(() => () => { if (desk.harness === delegate) desk.harness = undefined }, 'deepOperation: detach Harness')
+        child.effect(() => () => { delegate.dispose(); if (desk.harness === delegate) desk.harness = undefined }, 'deepOperation: detach Harness')
       })
       ctx.inject(['tools'], child => registerWorkbenchTools(child, store, async ({ path, method, body, params, requireOwner, nativeCaller }) => {
         const url = new URL('http://localhost/')

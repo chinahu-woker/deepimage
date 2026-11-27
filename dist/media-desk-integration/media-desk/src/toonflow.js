@@ -613,17 +613,23 @@ export class Toonflow {
             await this.call('nodeTools', { nodeId: node, name: 'node:setPrompt', args: { prompt: shot.prompt || shot.visual } }, target)
           }
           const modelId = existing?.providerId === 'deepoperation' && existing.modelId ? existing.modelId : 'default'
-          const tiers = configuration?.details?.models?.find(model => model.providerId === 'deepoperation' && model.modelId === modelId)?.durationResolutionMap
+          const model = configuration?.details?.models?.find(model => model.providerId === 'deepoperation' && model.modelId === modelId)
+          const tiers = model?.durationResolutionMap
           const inheritedSeconds = existing?.other?.expectedDuration
           const duration = existing?.duration && inheritedSeconds === shot.seconds ? existing.duration : shot.seconds
           const compatible = !tiers || tiers.some(tier => tier.duration.includes(duration))
           if (!compatible) warnings.push(`第 ${index + 1} 镜的时长超出所选模型范围，请在画布的分镜设置中调整。`)
-          await this.call('nodeTools', { nodeId: node, name: 'node:setConfig', args: { providerId: 'deepoperation', modelId,
+          if (model?.unavailableReason) {
+            const warning = model.unavailableReason + '。分镜和画稿已保留，请在生成视频前选择可用模型。'
+            if (!warnings.includes(warning)) warnings.push(warning)
+          } else {
+            await this.call('nodeTools', { nodeId: node, name: 'node:setConfig', args: { providerId: 'deepoperation', modelId,
             ...(compatible ? { duration } : {}), ratio: existing?.ratio && existing.other?.expectedRatio === item.videoProject.ratio ? existing.ratio : item.videoProject.ratio,
             other: { itemId: id, index, expectedRatio: item.videoProject.ratio, expectedDuration: shot.seconds, sourceText: [item.title, item.body].filter(Boolean).join('\n\n'), expectedPrompt: shot.prompt || shot.visual } } }, target)
-          shotRevisions[key] = revision
-          graph.initialized[key] = true
-          await checkpoint(row => { row.initialized ||= {}; row.initialized[key] = true })
+            shotRevisions[key] = revision
+            graph.initialized[key] = true
+            await checkpoint(row => { row.initialized ||= {}; row.initialized[key] = true })
+          }
         }
         if (!previousRevisions[key] && graph.initialized[key]) shotRevisions[key] = revision
         if (!connected.has(node)) {
@@ -633,6 +639,20 @@ export class Toonflow {
           const input = nodes.find(row => row.id === node)?.ports?.find(port => port.type === 'target' && (Array.isArray(port.dataType) ? port.dataType.includes('STRING') : port.dataType === 'STRING'))
           if (!source || !input) throw new Error(`第 ${index + 1} 镜没有兼容的文本输入。`)
           await this.call('connectNodes', { connections: [{ source: graph.textNode, sourceHandle: source.id, target: node, targetHandle: input.id }] }, target)
+        }
+        const image = shot.src && graph.imageNodes?.[shot.src]
+        if (image && graph.shotImages?.[key] !== image) {
+          const edges = await listed('getCanvasEdges', 'edges', { nodeIds: [node], direction: 'incoming' })
+          if (!edges.some(edge => edge.source === image && edge.target === node)) {
+            const { details } = await this.call('getCanvasNodes', { nodeIds: [image, node], fields: ['ports'] }, target)
+            const source = details?.nodes?.find(row => row.id === image)?.ports?.find(port => port.type === 'source' && port.dataType === 'IMAGE')
+            const input = details?.nodes?.find(row => row.id === node)?.ports?.find(port => port.type === 'target' && (Array.isArray(port.dataType) ? port.dataType.includes('IMAGE') : port.dataType === 'IMAGE'))
+            if (!source || !input) throw new Error(`第 ${index + 1} 镜的现有画稿无法连接到视频输入。`)
+            await this.call('connectNodes', { connections: [{ source: image, sourceHandle: source.id, target: node, targetHandle: input.id }] }, target)
+          }
+          graph.shotImages ||= {}
+          graph.shotImages[key] = image
+          await checkpoint(row => { row.shotImages ||= {}; row.shotImages[key] = image })
         }
         const versions = getShotVideoVersions(shot)
         if (!versions.length) continue
@@ -673,7 +693,7 @@ export class Toonflow {
         try { await this.call('switchCanvas', { canvasId:restoreCanvasId }, target) }
         catch { warnings.push('原辅助画布暂不可打开，已显示项目主画布。') }
       }
-      return { graph: { directory, canvasId: graph.canvasId, textNode: graph.textNode, shots: graph.shots, videoNodes: graph.videoNodes, imageNodes: graph.imageNodes, audioNodes: graph.audioNodes, materialVideoNodes: graph.materialVideoNodes }, canvasId: graph.canvasId, count: item.videoProject.shots.length, warnings }
+      return { graph: { directory, canvasId: graph.canvasId, textNode: graph.textNode, shots: graph.shots, shotImages: graph.shotImages, videoNodes: graph.videoNodes, imageNodes: graph.imageNodes, audioNodes: graph.audioNodes, materialVideoNodes: graph.materialVideoNodes }, canvasId: graph.canvasId, count: item.videoProject.shots.length, warnings }
     } finally { this.importing = null; release() }
   }
 

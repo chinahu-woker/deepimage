@@ -1,0 +1,16 @@
+{
+ "node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js": [
+  [
+   "    // Keep other compatibility defaults and explicit model.compat overrides.\n    let isGoogleOpenAI = false;\n    let isMistralNative = false;\n    try {\n        const url = new URL(baseUrl);\n        isGoogleOpenAI = url.protocol === \"https:\" &&\n",
+   "    // Keep other compatibility defaults and explicit model.compat overrides.\n    let isGoogleOpenAI = false;\n    let isMistralNative = false;\n    let isDashScopeOpenAI = false;\n    try {\n        const url = new URL(baseUrl);\n        isGoogleOpenAI = url.protocol === \"https:\" &&\n"
+  ],
+  [
+   "        isMistralNative = url.protocol === \"https:\" &&\n            url.hostname === \"api.mistral.ai\" && url.port === \"\" &&\n            (url.pathname === \"/v1\" || url.pathname === \"/v1/\");\n    }\n    catch {\n        // Leave invalid URL handling to the existing client path.\n",
+   "        isMistralNative = url.protocol === \"https:\" &&\n            url.hostname === \"api.mistral.ai\" && url.port === \"\" &&\n            (url.pathname === \"/v1\" || url.pathname === \"/v1/\");\n        // DashScope/Qianwen Chat uses system instructions, including on reasoning models.\n        isDashScopeOpenAI = url.protocol === \"https:\" && url.port === \"\" &&\n            (url.hostname === \"dashscope.aliyuncs.com\" || url.hostname === \"dashscope-intl.aliyuncs.com\" ||\n                url.hostname === \"cn-hongkong.dashscope.aliyuncs.com\" ||\n                url.hostname === \"maas.qianwenaiapi.com\" || url.hostname === \"cn-beijing.maas.qianwenaiapi.com\" ||\n                /^[^.]+\\.[^.]+\\.maas\\.aliyuncs\\.com$/.test(url.hostname)) &&\n            (url.pathname === \"/compatible-mode/v1\" || url.pathname === \"/compatible-mode/v1/\");\n    }\n    catch {\n        // Leave invalid URL handling to the existing client path.\n"
+  ],
+  [
+   "    const cacheControlFormat = provider === \"openrouter\" && model.id.startsWith(\"anthropic/\") ? \"anthropic\" : undefined;\n    return {\n        supportsStore: !isNonStandard && !isGoogleOpenAI && !isMistralNative,\n        supportsDeveloperRole: isOpenAI,\n        supportsReasoningEffort: !isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,\n        supportsUsageInStreaming: true,\n        supportsFinishReason: true,\n",
+   "    const cacheControlFormat = provider === \"openrouter\" && model.id.startsWith(\"anthropic/\") ? \"anthropic\" : undefined;\n    return {\n        supportsStore: !isNonStandard && !isGoogleOpenAI && !isMistralNative,\n        supportsDeveloperRole: !isDashScopeOpenAI && (isOpenAI),\n        supportsReasoningEffort: !isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,\n        supportsUsageInStreaming: true,\n        supportsFinishReason: true,\n"
+  ]
+ ]
+}

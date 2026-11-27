@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 import React from 'react'
 import { fetchModels, request } from './desk.js'
 import { t } from './i18n.js'
@@ -206,7 +207,7 @@ export function TurnChoices({ choices, onChange, disabled, inputRef, workflowSki
       <label className="md-search"><Icon name="search" size={14} /><input ref={search} type="search" aria-label={t(active === 'skill' ? '搜索技能' : '搜索模型')} placeholder={t(active === 'skill' ? '搜索技能' : '搜索模型')} value={query} onChange={event => setQuery(event.target.value)} /></label>
       <div className="md-turn-options" aria-busy={!data && !error}>
         {error ? <div className="md-turn-state" role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(value => value + 1) }}>{t('重试')}</button></div> : null}
-        {!error && !data ? <p className="md-turn-state" role="status">{t('正在读取…')}</p> : null}
+        {!error && !data ? <p className="md-turn-state"><Loading label={t('正在读取…')} /></p> : null}
         {active === 'model' && data ? <>
           {!needle ? <button type="button" aria-pressed={usesDefault} onClick={() => {
             const models = { ...choices.models }

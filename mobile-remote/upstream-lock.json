@@ -2,8 +2,9 @@
   "harness": "0.2.1-rc.5",
   "dshGo": {
     "repository": "https://github.com/ccch1mneyyy/dsh-go.git",
-    "commit": "2a8ebf64a5de52bd1c6c4d9920b7b693a097e598",
-    "license": "AGPL-3.0"
+    "commit": "833cf77d7454a256b74b2a3a4c7bdda59a442978",
+    "license": "AGPL-3.0",
+    "latestStableTagAtSync": "v1.3.0"
   },
   "remote": {
     "repository": "https://github.com/liguobao/ds-harness-remote.git",
@@ -12,7 +13,7 @@
     "note": "0.6.3 source; includes upstream 0.2.1-rc.5 compatibility fixes. Runtime validation is recorded separately."
   },
   "release": {
-    "app": "0.1.0",
+    "app": "0.1.5",
     "desktopConnector": "integrated in dsh-media-generation; not a separate plugin",
     "relay": "0.1.0",
     "pcPlugin": "0.2.5 local mobile development",

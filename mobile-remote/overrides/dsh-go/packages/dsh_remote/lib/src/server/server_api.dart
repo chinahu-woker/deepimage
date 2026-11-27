@@ -1,4 +1,6 @@
-// Portions derived from ds-harness-remote (https://github.com/liguobao/ds-harness-remote), MIT, Copyright (c) 2026 DSH Remote contributors. See THIRD_PARTY_NOTICES.md.
+// SPDX-FileCopyrightText: 2026 DSH Remote contributors
+// SPDX-License-Identifier: MIT
+// See THIRD_PARTY_NOTICES.md.
 // REST client for a ds-harness-remote Server (`/api/v1/*`).
 library;
 
@@ -34,15 +36,21 @@ Uri normalizeServerUrl(Object input) {
 }
 
 bool _isPrivateHost(String host) {
-  if (host == 'localhost' || host == '127.0.0.1' || host == '::1' || host == '[::1]' || host == '10.0.2.2') {
-    return true;
+  // Uri.host keeps brackets around IPv6 literals; parse bytes rather than
+  // prefixes so expanded, compressed and uppercase spellings agree.
+  final literal = host.startsWith('[') && host.endsWith(']') ? host.substring(1, host.length - 1) : host;
+  final address = InternetAddress.tryParse(literal);
+  if (address == null) {
+    return host == 'localhost' || host.endsWith('.local') || host.endsWith('.test') || host.endsWith('.localhost');
   }
-  final m = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(host);
-  if (m == null) {
-    return host.endsWith('.local') || host.endsWith('.test') || host.endsWith('.localhost');
+  final bytes = address.rawAddress;
+  if (address.type == InternetAddressType.IPv6) {
+    return (bytes[0] & 0xfe) == 0xfc ||
+        (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) ||
+        (bytes.last == 1 && bytes.take(15).every((byte) => byte == 0));
   }
-  final a = int.parse(m.group(1)!);
-  final b = int.parse(m.group(2)!);
+  final a = bytes[0];
+  final b = bytes[1];
   return a == 10 ||
       a == 127 ||
       (a == 172 && b >= 16 && b <= 31) ||
@@ -274,6 +282,17 @@ class AuthorizedPeer {
   final String? harnessVersion;
 }
 
+/// What login discovery says about device pairing.
+class RemoteServerCapabilities {
+  const RemoteServerCapabilities({this.devicePairing, this.devicePairingQr});
+
+  /// `dsh-pairing-v1` when the Server pairs devices by scanning.
+  final String? devicePairing;
+
+  /// `fragment-ticket-v1` when it resolves the short QR code.
+  final String? devicePairingQr;
+}
+
 /// Thin, validating REST client. Bearer tokens are passed per call and
 /// never logged or put in URLs.
 class RemoteServerApi {
@@ -393,20 +412,98 @@ class RemoteServerApi {
   }
 
   /// deepOperation account bootstrap and pairing use the same configured origin.
-  Future<Map<String, Object?>> newApiLogin(String username, String password) async =>
-      Map<String, Object?>.from(asMap(await _request('POST', '/api/v1/auth/newapi/login', body: {'username': username.trim(), 'password': password})) ?? (throw const RemoteApiException('INVALID_MESSAGE', 'Invalid login response.')));
+  Future<Map<String, Object?>> newApiLogin(String username, String password, {bool forCloud = false}) =>
+      _newApiAuthentication('/api/v1/auth/newapi/login', {
+        'username': username.trim(),
+        'password': password,
+      }, forCloud: forCloud);
 
-  Future<Map<String, Object?>> newApiVerify(String challengeId, String code) async =>
-      Map<String, Object?>.from(asMap(await _request('POST', '/api/v1/auth/newapi/verify', body: {'challengeId': challengeId, 'code': code})) ?? (throw const RemoteApiException('INVALID_MESSAGE', 'Invalid verification response.')));
+  Future<Map<String, Object?>> newApiVerify(String challengeId, String code, {bool forCloud = false}) =>
+      _newApiAuthentication('/api/v1/auth/newapi/verify', {
+        'challengeId': challengeId,
+        'code': code,
+      }, forCloud: forCloud);
+
+  Future<Map<String, Object?>> newApiStudioLogin(String username, String password) => _newApiAuthentication(
+    '/api/v1/auth/newapi/login',
+    {'username': username.trim(), 'password': password},
+    forCloud: false,
+    forStudio: true,
+  );
+
+  Future<Map<String, Object?>> newApiStudioVerify(String challengeId, String code) => _newApiAuthentication(
+    '/api/v1/auth/newapi/verify',
+    {'challengeId': challengeId, 'code': code},
+    forCloud: false,
+    forStudio: true,
+  );
+
+  Future<Map<String, Object?>> _newApiAuthentication(
+    String path,
+    Map<String, Object?> fields, {
+    required bool forCloud,
+    bool forStudio = false,
+  }) async {
+    Object? response;
+    try {
+      response = await _request(
+        'POST',
+        path,
+        body: {...fields, if (forCloud) 'forCloud': true, if (forStudio) 'forStudio': true},
+        deadline: forStudio ? const Duration(seconds: 45) : null,
+      );
+    } on RemoteApiException catch (error) {
+      // Legacy Relays reject unknown fields before checking the credentials.
+      if ((!forCloud && !forStudio) ||
+          error.status != HttpStatus.badRequest ||
+          error.code != 'INVALID_MESSAGE' ||
+          error.message != 'INVALID_MESSAGE' ||
+          error.retryable) {
+        rethrow;
+      }
+      response = await _request('POST', path, body: fields);
+    }
+    final result = asMap(response);
+    if (result == null) throw const RemoteApiException('INVALID_MESSAGE', 'Invalid New API authentication response.');
+    return Map<String, Object?>.from(result);
+  }
+
+  Future<void> authorizeCloud(String accountToken, String accessToken) async {
+    await _request('POST', '/api/v1/cloud/authorize', bearer: accessToken, body: {'token': accountToken});
+  }
+
+  Future<String> cloudChat(List<Map<String, String>> messages, String accessToken) async {
+    final result = asMap(
+      await _request(
+        'POST',
+        '/api/v1/cloud/chat',
+        bearer: accessToken,
+        body: {'messages': messages},
+        deadline: const Duration(seconds: 95),
+      ),
+    );
+    final reply = result?['text'];
+    if (reply is! String || reply.trim().isEmpty) throw const RemoteApiException('INVALID_MESSAGE', 'Empty reply.');
+    return reply;
+  }
 
   Future<Map<String, Object?>> claimPairing(String id, String code, String accessToken) async =>
-      Map<String, Object?>.from(asMap(await _request('POST', '/api/v1/pairings/claim', body: {'id': id, 'code': code}, bearer: accessToken)) ?? (throw const RemoteApiException('INVALID_MESSAGE', 'Invalid pairing response.')));
+      Map<String, Object?>.from(
+        asMap(await _request('POST', '/api/v1/pairings/claim', body: {'id': id, 'code': code}, bearer: accessToken)) ??
+            (throw const RemoteApiException('INVALID_MESSAGE', 'Invalid pairing response.')),
+      );
+
+  /// Exchanges the verified NewAPI account session, like the desktop plugin.
+  Future<AccountLogin> exchangeNewApiAccess(String accessToken) async =>
+      _readAccountLogin(await _request('POST', '/api/v1/auth/newapi/exchange', bearer: accessToken, body: const {}));
 
   /// Email/password sign-in (self-hosted Server; also the hosted one).
-  Future<AccountLogin> loginWithPassword(String email, String password) async {
-    final body = asMap(
-      await _request('POST', '/api/v1/auth/login', body: {'email': email.trim(), 'password': password}),
-    );
+  Future<AccountLogin> loginWithPassword(String email, String password) async => _readAccountLogin(
+    await _request('POST', '/api/v1/auth/login', body: {'email': email.trim(), 'password': password}),
+  );
+
+  static AccountLogin _readAccountLogin(Object? raw) {
+    final body = asMap(raw);
     final token = asString(body?['token']);
     final account = asString(body?['account']);
     if (token == null || token.length < 16 || account == null || account.isEmpty) {
@@ -443,9 +540,15 @@ class RemoteServerApi {
   }
 
   /// `POST /api/v1/auth/refresh` (rotates the refresh token).
-  Future<DeviceTokenPair> refresh(String deviceId, String refreshToken) async => DeviceTokenPair.parse(
-    await _request('POST', '/api/v1/auth/refresh', body: {'deviceId': deviceId, 'refreshToken': refreshToken}),
-  );
+  Future<DeviceTokenPair> refresh(String deviceId, String refreshToken, {String? requestKey}) async =>
+      DeviceTokenPair.parse(
+        await _request(
+          'POST',
+          '/api/v1/auth/refresh',
+          headers: {if (requestKey != null) 'Idempotency-Key': requestKey},
+          body: {'deviceId': deviceId, 'refreshToken': refreshToken},
+        ),
+      );
 
   /// Hosts this client may reach (same-account membership).
   Future<List<ServerHostListing>> listHosts(String accessToken) async {
@@ -554,13 +657,61 @@ class RemoteServerApi {
     return result;
   }
 
+  // ---------------------------------------------------------------------------
+  // Device pairing v1 (upstream docs/device-pairing-v1.md)
+
+  /// Login discovery's `capabilities` (`devicePairing`, `devicePairingQr`).
+  /// A Server without the discovery endpoint (404) declares none; any other
+  /// failure is reported, never read as "unsupported".
+  Future<RemoteServerCapabilities> serverCapabilities() async {
+    Object? body;
+    try {
+      body = await _request('GET', '/api/v1/auth/oauth/providers');
+    } on RemoteApiException catch (error) {
+      if (error.status == 404) return const RemoteServerCapabilities();
+      rethrow;
+    }
+    final map = asMap(body);
+    final raw = map?['capabilities'];
+    final capabilities = asMap(raw);
+    if (map == null || map['items'] is! List || (raw != null && capabilities == null)) {
+      throw const RemoteApiException('INVALID_MESSAGE', 'The server returned invalid sign-in capabilities.');
+    }
+    return RemoteServerCapabilities(
+      devicePairing: asString(capabilities?['devicePairing']),
+      devicePairingQr: asString(capabilities?['devicePairingQr']),
+    );
+  }
+
+  /// `POST /api/v1/device-pairing/resolve`: the session behind a short code.
+  /// Read-only on the Server (it does not use up the claim), so a lost
+  /// response may be asked again with the same ticket.
+  Future<Object?> resolvePairing(String ticket) =>
+      _request('POST', '/api/v1/device-pairing/resolve', rawJson: jsonEncode({'ticket': ticket}));
+
+  /// One proof-carrying pairing POST; [rawJson] is sent byte for byte.
+  Future<Object?> pairingPost(String path, String rawJson, String proof) {
+    if (!RegExp(r'^/api/v1/device-pairing/sessions/[0-9a-fA-F-]{36}/[a-z/]+$').hasMatch(path)) {
+      throw ArgumentError.value(path, 'path');
+    }
+    return _request('POST', path, rawJson: rawJson, headers: {'X-DSH-Pairing-Proof': proof});
+  }
+
   void close() {
     if (_ownsClient) _http.close(force: true);
   }
 
   // ---------------------------------------------------------------------------
 
-  Future<Object?> _request(String method, String path, {Object? body, String? bearer}) async {
+  Future<Object?> _request(
+    String method,
+    String path, {
+    Object? body,
+    String? rawJson,
+    Map<String, String> headers = const {},
+    String? bearer,
+    Duration? deadline,
+  }) async {
     final uri = serverUrl.resolve(path);
     if (uri.origin != serverUrl.origin) {
       throw const RemoteApiException('INVALID_MESSAGE', 'Refusing a cross-origin Server request.');
@@ -579,8 +730,10 @@ class RemoteServerApi {
       req.followRedirects = false;
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (bearer != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
-      if (body != null) {
-        final bytes = utf8.encode(jsonEncode(body));
+      headers.forEach(req.headers.set);
+      if (body != null || rawJson != null) {
+        // [rawJson] goes out byte for byte (a pairing proof signs these bytes).
+        final bytes = utf8.encode(rawJson ?? jsonEncode(body));
         req.headers.contentType = ContentType.json;
         req.contentLength = bytes.length;
         req.add(bytes);
@@ -603,7 +756,7 @@ class RemoteServerApi {
     final int status;
     final String text;
     try {
-      (status, text) = await run().timeout(timeout);
+      (status, text) = await run().timeout(deadline ?? timeout);
     } on TimeoutException catch (error) {
       expired = error;
       request?.abort();
@@ -624,7 +777,14 @@ class RemoteServerApi {
     }
     if (status >= 200 && status < 300) return decoded;
     final error = asMap(asMap(decoded)?['error']);
-    final code = asString(error?['code']) ?? asString(asMap(decoded)?['code']) ?? _statusCode(status);
+    final serverCode = asString(error?['code']) ?? asString(asMap(decoded)?['code']);
+    // Only a Relay protocol error can prove a session expired. A reverse
+    // proxy may return its own 401, 403 or 404 for these account endpoints.
+    final checksDeviceSession = path == '/api/v1/auth/refresh' || method == 'GET' && path == '/api/v1/devices';
+    if (checksDeviceSession && serverCode == null && (status == 401 || status == 403 || status == 404)) {
+      throw RemoteApiException('INVALID_MESSAGE', 'Missing device session response.', status: status, retryable: true);
+    }
+    final code = serverCode ?? _statusCode(status);
     final message =
         asString(error?['message']) ?? asString(asMap(decoded)?['detail']) ?? 'The server rejected the request.';
     throw RemoteApiException(

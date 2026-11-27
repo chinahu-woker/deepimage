@@ -193,6 +193,7 @@ test('a delegated native tool can enter its own project slot while ordinary foll
   let handler
   const ctx = {
     agents, tools:{register(tool){tools.set(tool.name,tool)}},
+    workspaceRegistry:{create:async()=>({id:'workbench'}),archivedSessionIds:[],archiveSession:async()=>{},unarchiveSession:async()=>{}},
     connection:{requestRejection(){},admit(){return {peer:{principal:{kind:'owner'}}}}},
     webServer:{register(route){handler=route.handler}},
     get(key){return this[key]},

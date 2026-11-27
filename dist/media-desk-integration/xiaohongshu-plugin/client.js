@@ -6,6 +6,8 @@ window.__ModuleLoader__.load({
     const embedded = typeof shared !== 'undefined' && shared.embedded === true
     const platformImages = typeof shared !== 'undefined' ? shared.platformImages || {} : {}
     const notifyError = typeof shared !== 'undefined' ? shared.notifyError : undefined
+    const DoHandwriting = typeof shared !== 'undefined' ? shared.DoHandwriting : undefined
+    const Loading = ({ label }) => DoHandwriting ? h(DoHandwriting, { label, compact: true }) : h('span', { role: 'status' }, label)
     const creatorUrl = 'https://creator.xiaohongshu.com/publish/publish'
     const newId = () => crypto.randomUUID()
     let publisherRemote
@@ -35,49 +37,62 @@ window.__ModuleLoader__.load({
       if (!ok) throw new Error('删除失败，数据可能已在其他页面更改，请重试。')
     }
 
-    function confirmAccountDeletion(item) {
-      return window.confirm(`删除账号「${item.name || '未命名账号'}」并清除本机登录会话？草稿和发布记录会保留。`)
-    }
-
-    async function removePublishingAccount(form, platform, id) {
-      const douyin = platform === 'douyin'
-      const accountField = douyin ? 'douyinAccounts' : 'accounts'
-      const postField = douyin ? 'douyinPosts' : 'posts'
-      const read = () => {
-        const snapshot = form.getSnapshot()
-        if (!snapshot.writable) throw new Error('当前配置为只读，无法删除账号。')
-        const accounts = snapshot.value?.[accountField] || []
-        const posts = snapshot.value?.[postField] || []
-        const exists = accounts.some(account => account.id === id)
-        if (exists && posts.some(post => post.accountId === id && ['scheduled', 'preparing', 'publishing'].includes(post.status))) {
-          throw new Error('该账号还有排期或正在提交的发布任务。请先取消排期，或等待提交完成后再删除。')
-        }
-        return { snapshot, accounts, posts, exists }
+    function useAccountDeletion(value, onDeleted) {
+      const [target, setTarget] = React.useState(null)
+      const dialog = React.useRef(null)
+      const submitting = React.useRef(null)
+      React.useEffect(() => {
+        if (target && dialog.current && !dialog.current.open) dialog.current.showModal()
+      }, [!!target])
+      const close = () => { if (!submitting.current) setTarget(null) }
+      const open = (platform, item) => setTarget({ platform, id: item.id, name: item.name || '未命名账号' })
+      const isSubmitting = (platform, id) => submitting.current?.platform === platform && submitting.current.id === id
+      if (!target) return { open, isSubmitting, element: null }
+      const { platform, id, name, error, busy } = target
+      const linked = (value[platform === 'douyin' ? 'douyinPosts' : 'posts'] || [])
+        .filter(post => post.accountId === id && post.status !== 'published')
+      const drafts = linked.filter(post => !post.status || post.status === 'draft' || post.status === 'failed').length
+      const tasks = linked.length - drafts
+      const summary = [drafts && `${drafts} 篇草稿`, tasks && `${tasks} 项发布任务`].filter(Boolean).join('和')
+      const confirm = async () => {
+        if (submitting.current) return
+        submitting.current = { platform, id }
+        setTarget({ ...target, busy: true, error: '' })
+        try {
+          const result = await request({ action: 'deleteAccount', platform, accountId: id, relatedPostIds: linked.map(post => post.id) })
+          onDeleted(platform, id, result.removedPostIds || [])
+          setTarget(null)
+        } catch (error) {
+          setTarget({ ...target, busy: false, error: error.message || '删除失败，请重试。' })
+        } finally { submitting.current = null }
       }
-
-      if (!read().exists) return
-      await request({ action: douyin ? 'douyinForget' : 'forget', accountId: id })
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const { snapshot, accounts, posts, exists } = read()
-        if (!exists) return
-        const changes = [{ op: 'set', path: [accountField], value: accounts.filter(account => account.id !== id) }]
-        // Keep submitted records linked to the original account ID so they can still be reconciled.
-        const drafts = posts.map(post => post.accountId === id && ['draft', 'failed'].includes(post.status || 'draft')
-          ? { ...post, accountId: '' }
-          : post)
-        if (drafts.some((post, index) => post !== posts[index])) changes.push({ op: 'set', path: [postField], value: drafts })
-        const revision = snapshot.revision
-        if (await form.mutate(changes, revision)) return
-        if (form.getSnapshot().revision === revision) break
-      }
-      throw new Error('本机登录会话已清除。账号列表发生变化，请重试删除。')
+      const element = h('dialog', { className: 'xhs-delete-dialog', ref: dialog, 'aria-label': '删除发布账号',
+        onCancel: event => { event.preventDefault(); close() },
+        onKeyDown: event => { if (event.key === 'Escape') event.stopPropagation() } },
+        h('style', null, `
+          .xhs-delete-dialog{box-sizing:border-box;width:min(420px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:14px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#16181d);box-shadow:0 24px 70px #0005;font:var(--dsw-font-s-14,14px/1.6 sans-serif)}
+          .xhs-delete-dialog::backdrop{background:#0009}.xhs-delete-dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+          .xhs-delete-dialog > :is(header,section,footer){padding:0 20px}.xhs-delete-dialog header{padding-top:18px}.xhs-delete-dialog h3{margin:0;font-size:18px;overflow-wrap:anywhere}
+          .xhs-delete-dialog section{overflow:auto}.xhs-delete-dialog p{margin:8px 0;color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-delete-dialog [role=alert]{color:var(--dsw-alias-label-danger,#c33);overflow-wrap:anywhere}
+          .xhs-delete-dialog footer{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-block:14px 18px}
+          .xhs-delete-dialog button{font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;background:transparent;padding:7px 12px;cursor:pointer}
+          .xhs-delete-dialog button.danger{color:var(--dsw-alias-label-danger,#c33)}.xhs-delete-dialog button:disabled{cursor:default;opacity:.6}
+        `),
+        h('header', null, h('h3', null, `删除${platform === 'douyin' ? '抖音' : '小红书'}账号「${name}」？`)),
+        h('section', null,
+          h('p', null, summary ? `本机登录会话及关联的${summary}将被清除。此操作无法撤销。` : '本机登录会话将被清除。此操作无法撤销。'),
+          error && h('p', { role: 'alert' }, error)),
+        h('footer', null,
+          h('button', { type: 'button', autoFocus: true, disabled: busy, onClick: close }, '取消'),
+          h('button', { type: 'button', className: 'danger', disabled: busy, onClick: confirm }, busy ? '删除中…' : '是，删除账号')))
+      return { open, isSubmitting, element }
     }
 
     function ProfileLoading({ platform }) {
       const bar = (className, key) => h('span', { className: `xhs-skeleton-bar ${className}`, key })
       return h('div', { className: 'xhs-profile-loading', role: 'status', 'aria-live': 'polite' },
-        h('style', null, `.xhs-profile-loading{margin-top:20px}.xhs-profile-loading-text{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.xhs-skeleton-bar{display:block;background:var(--dsw-alias-label-secondary,#90949c);opacity:.18;border-radius:6px;animation:xhs-skeleton-pulse 1.8s ease-in-out infinite}.xhs-skeleton-header{display:flex;gap:16px;align-items:center;margin:24px 0 18px}.xhs-skeleton-avatar{width:64px;height:64px;border-radius:50%;flex:none}.xhs-skeleton-lines{display:grid;gap:10px;max-width:220px;width:60%}.xhs-skeleton-title{height:16px;width:70%}.xhs-skeleton-subtitle{height:12px;width:100%}.xhs-skeleton-stats{display:flex;gap:28px;padding:16px 0;border-block:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-skeleton-stat{width:58px;height:29px}.xhs-skeleton-heading{width:100px;height:16px;margin:22px 0 12px}.xhs-skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.xhs-skeleton-card{aspect-ratio:4/3;border-radius:10px}.xhs-skeleton-list{display:grid;gap:9px}.xhs-skeleton-row{height:75px;border-radius:12px}@keyframes xhs-skeleton-pulse{0%,100%{opacity:.12}50%{opacity:.28}}@media(prefers-reduced-motion:reduce){.xhs-skeleton-bar{animation:none}}`),
-        h('p', { className: 'xhs-profile-loading-text' }, platform === 'douyin' ? '正在读取账号作品和数据…' : '正在读取账号主页和笔记，首次启动浏览器可能需要一些时间…'),
+        h('style', null, `.xhs-profile-loading{margin-top:20px}.xhs-profile-loading-text{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.xhs-skeleton-bar{display:block;background:var(--dsw-alias-label-secondary,#90949c);opacity:.18;border-radius:6px}.xhs-skeleton-header{display:flex;gap:16px;align-items:center;margin:24px 0 18px}.xhs-skeleton-avatar{width:64px;height:64px;border-radius:50%;flex:none}.xhs-skeleton-lines{display:grid;gap:10px;max-width:220px;width:60%}.xhs-skeleton-title{height:16px;width:70%}.xhs-skeleton-subtitle{height:12px;width:100%}.xhs-skeleton-stats{display:flex;gap:28px;padding:16px 0;border-block:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-skeleton-stat{width:58px;height:29px}.xhs-skeleton-heading{width:100px;height:16px;margin:22px 0 12px}.xhs-skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.xhs-skeleton-card{aspect-ratio:4/3;border-radius:10px}.xhs-skeleton-list{display:grid;gap:9px}.xhs-skeleton-row{height:75px;border-radius:12px}`),
+        h('p', { className: 'xhs-profile-loading-text' }, h(Loading, { label: platform === 'douyin' ? '正在读取账号作品和数据…' : '正在读取账号主页和笔记，首次启动浏览器可能需要一些时间…' })),
         h('div', { 'aria-hidden': true },
           platform !== 'douyin' && h(React.Fragment, null,
             h('div', { className: 'xhs-skeleton-header' }, bar('xhs-skeleton-avatar'), h('div', { className: 'xhs-skeleton-lines' }, bar('xhs-skeleton-title'), bar('xhs-skeleton-subtitle'))),
@@ -99,6 +114,7 @@ window.__ModuleLoader__.load({
       const [profile, setProfile] = React.useState(null)
       const [profileRefresh, setProfileRefresh] = React.useState(0)
       const value = snapshot.value || {}; const accounts = value.douyinAccounts || []; const posts = value.douyinPosts || []
+      const accountDeletion = useAccountDeletion(value, () => { setQr(null); setError(''); setMessage('账号已删除。') })
       const visibleItems = (tab === 'accounts' ? accounts : posts).filter(item => !targetId || item.id === targetId)
       React.useEffect(() => { onPendingChange?.({ dirty: !!editor || !!schedule, busy: !!busy }) }, [editor, schedule, busy])
       React.useEffect(() => {
@@ -112,7 +128,7 @@ window.__ModuleLoader__.load({
         if (!qr?.accountId) return
         let cancelled = false; let pending = false
         const timer = setInterval(async () => {
-          if (pending) return; pending = true
+          if (pending || accountDeletion.isSubmitting('douyin', qr.accountId)) return; pending = true
           try { const status = await request({ action: 'douyinStatus', accountId: qr.accountId }); if (!cancelled && (status.loggedIn || status.loginClosed || status.loginComplete)) { setQr(null); setMessage(status.message) } else if (!cancelled && status.message) setMessage(status.message) }
           catch (err) { if (!cancelled) setError(err.message) } finally { pending = false }
         }, 10000)
@@ -159,20 +175,21 @@ window.__ModuleLoader__.load({
         try { if (!await form.mutate([{ op: 'set', path: [key], value: entries }], editor.revision)) throw new Error('保存冲突，请复制内容后重新打开。'); setEditor(null); setMessage('已保存。') } catch (err) { setError(err.message) } finally { setBusy('') }
       }
       const remove = async (kind, item) => {
-        if (kind === 'account' ? !confirmAccountDeletion(item) : !window.confirm(`确定删除「${item.title}」吗？`)) return
+        if (kind === 'account') return accountDeletion.open('douyin', item)
+        if (!window.confirm(`确定删除「${item.title}」吗？`)) return
         setBusy('remove'); setError('')
         try {
-          if (kind === 'account') { await removePublishingAccount(form, 'douyin', item.id); setQr(null) }
-          else if (!await form.mutate([{ op: 'set', path: ['douyinPosts'], value: posts.filter(post => post.id !== item.id) }], snapshot.revision)) throw new Error('删除冲突，请重试。')
+          if (!await form.mutate([{ op: 'set', path: ['douyinPosts'], value: posts.filter(post => post.id !== item.id) }], snapshot.revision)) throw new Error('删除冲突，请重试。')
           setMessage('已删除。')
         } catch (err) { setError(err.message) } finally { setBusy('') }
       }
       const field = (label, key, multiline = false) => h('label', { className: 'xhs-field' }, label, h(multiline ? 'textarea' : 'input', { value: editor.data[key] || '', disabled: !!busy, onChange: e => change(key, e.target.value) }))
       return h('section', null,
+        accountDeletion.element,
         !managed && h('div', { className: 'xhs-tabs' }, ...[['posts', '抖音草稿'], ['accounts', '抖音账号']].map(([key, label]) => h('button', { key, type: 'button', className: `xhs-tab ${tab === key ? 'active' : ''}`, disabled: !!busy, onClick: () => { setTab(key); setSelectedAccount(null); setProfile(null); setEditor(null); setError(''); setMessage('') } }, label))),
         !editor && h(React.Fragment, null,
           selectedAccount && h('section', { className: 'xhs-profile', 'aria-label': '抖音账号详情' },
-            h('div', { className: 'xhs-profile-nav', ...(managed ? { style: { justifyContent: 'flex-end' } } : {}) }, !managed && h('button', { type: 'button', className: 'xhs-back', onClick: () => { setSelectedAccount(null); setProfile(null) } }, '← 返回账号管理'), h('button', { type: 'button', className: 'xhs-button', disabled: profile?.status === 'loading' || profile?.status === 'refreshing', onClick: () => setProfileRefresh(n => n + 1) }, profile?.status === 'refreshing' ? '刷新中…' : '刷新数据')),
+            h('div', { className: 'xhs-profile-nav', ...(managed ? { style: { justifyContent: 'flex-end' } } : {}) }, !managed && h('button', { type: 'button', className: 'xhs-back', onClick: () => { setSelectedAccount(null); setProfile(null) } }, '← 返回账号管理'), h('button', { type: 'button', className: 'xhs-button', disabled: profile?.status === 'loading' || profile?.status === 'refreshing', onClick: () => setProfileRefresh(n => n + 1) }, profile?.status === 'refreshing' ? h(Loading, { label: '刷新中…' }) : '刷新数据')),
             h('div', { className: 'xhs-profile-header' }, h('div', { className: 'xhs-avatar xhs-avatar-fallback', 'aria-hidden': true }, (accounts.find(a => a.id === selectedAccount)?.name || '抖').slice(0, 1)), h('div', null, h('h3', null, accounts.find(a => a.id === selectedAccount)?.name || '抖音账号'), h('p', { className: 'xhs-meta' }, '作品数据来自该账号的抖音创作者中心'))),
             (!profile || profile.accountId !== selectedAccount || profile.status === 'loading') && h(ProfileLoading, { platform: 'douyin' }),
             profile?.accountId === selectedAccount && profile.status === 'error' && h('div', { className: 'xhs-profile-error', role: 'alert' }, h('strong', null, '无法读取账号数据'), h('p', null, profile.error), h('p', { className: 'xhs-meta' }, '请检查账号登录状态后刷新。')),
@@ -212,6 +229,7 @@ window.__ModuleLoader__.load({
       const value = snapshot.value || {}
       const accounts = value.accounts || []
       const posts = value.posts || []
+      const accountDeletion = useAccountDeletion(value, () => { setLoginQr(null); setError(''); setNotice('账号已删除。') })
       const visibleAccounts = accounts.filter(item => !targetId || item.id === targetId)
       const visiblePosts = posts.filter(item => !targetId || item.id === targetId)
       React.useEffect(() => { if (initialPlatform !== 'douyin') onPendingChange?.({ dirty: !!editor || !!schedule, busy }) }, [editor, schedule, busy])
@@ -219,7 +237,7 @@ window.__ModuleLoader__.load({
         if (!loginQr?.accountId) return
         let disposed = false; let pending = false
         const timer = setInterval(async () => {
-          if (pending) return
+          if (pending || accountDeletion.isSubmitting('xiaohongshu', loginQr.accountId)) return
           pending = true
           try {
             const result = await request({ action: 'status', accountId: loginQr.accountId })
@@ -290,12 +308,12 @@ window.__ModuleLoader__.load({
       }
       const remove = async (kind, item) => {
         if (busy) return
-        if (kind === 'account' ? !confirmAccountDeletion(item) : !window.confirm(`确定删除草稿「${item.title || '无标题'}」吗？此操作无法撤销。`)) return
+        if (kind === 'account') return accountDeletion.open('xiaohongshu', item)
+        if (!window.confirm(`确定删除草稿「${item.title || '无标题'}」吗？此操作无法撤销。`)) return
         setBusy(true); setError(''); setNotice('')
         try {
-          if (kind === 'account') { await removePublishingAccount(form, 'xiaohongshu', item.id); setQr(null) }
-          else if (!await form.mutate([{ op: 'set', path: ['posts'], value: posts.filter(post => post.id !== item.id) }], snapshot.revision)) throw new Error('删除失败，数据可能已在其他页面更改，请重试。')
-          setNotice(kind === 'account' ? '账号标签已删除。' : '草稿已删除。')
+          if (!await form.mutate([{ op: 'set', path: ['posts'], value: posts.filter(post => post.id !== item.id) }], snapshot.revision)) throw new Error('删除失败，数据可能已在其他页面更改，请重试。')
+          setNotice('草稿已删除。')
         } catch (err) { setError(err.message || '删除失败，请重试。') } finally { setBusy(false) }
       }
       const copy = async (key, label) => {
@@ -313,6 +331,7 @@ window.__ModuleLoader__.load({
       const button = (label, onClick, primary = false) => h('button', { type: 'button', className: primary ? 'xhs-button primary' : 'xhs-button', disabled: busy || !snapshot.writable, onClick }, label)
       const field = (label, key, options = {}) => h('label', { className: 'xhs-field' }, label, h(options.multiline ? 'textarea' : 'input', { value: editor.data[key] || '', ...(options.required ? { required: true } : {}), ...(options.placeholder ? { placeholder: options.placeholder } : {}), onChange: event => change(key, event.target.value) }))
       return h('div', { className: 'xhs-workspace' },
+        accountDeletion.element,
         h('style', null, `.xhs-workspace{max-width:760px;padding:24px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/1.6 sans-serif)}.xhs-workspace *{box-sizing:border-box}.xhs-workspace h2,.xhs-workspace h3,.xhs-workspace p{margin:0}.xhs-workspace h2{font-size:24px;line-height:32px}.xhs-sub,.xhs-meta{color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-sub{margin-top:6px!important}.xhs-tabs{display:flex;gap:6px;margin:22px 0 18px;border-bottom:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-tab{border:0;border-bottom:2px solid transparent;background:none;color:inherit;padding:9px 14px;cursor:pointer;font:inherit}.xhs-tab.active{border-color:#df3b46;color:#c62d39;font-weight:600}.xhs-head,.xhs-row,.xhs-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.xhs-head{margin:16px 0}.xhs-head h3{font-size:17px}.xhs-list{display:grid;gap:9px}.xhs-row{padding:15px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e4e4e7);border-radius:12px}.xhs-row-main{min-width:0}.xhs-row strong{display:block;overflow-wrap:anywhere}.xhs-meta{font-size:12px;margin-top:4px!important}.xhs-actions{justify-content:flex-end;flex-wrap:wrap;flex-shrink:0}.xhs-button,.xhs-link{font:inherit;color:inherit;text-decoration:none;background:transparent;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;padding:7px 12px;cursor:pointer}.xhs-button.primary,.xhs-link.primary{color:#fff;background:#dc3545;border-color:#dc3545}.xhs-button:disabled{opacity:.5;cursor:not-allowed}.xhs-empty,.xhs-hint{padding:18px;border:1px dashed var(--dsw-alias-border-l3,#ddd);border-radius:12px;color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-form{display:grid;gap:15px;margin-top:20px}.xhs-field{display:grid;gap:5px;font-weight:600}.xhs-field input,.xhs-field textarea,.xhs-field select{width:100%;font:inherit;font-weight:400;color:inherit;background:var(--dsw-alias-bg-layer-1,transparent);border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:8px;padding:9px}.xhs-field textarea{min-height:150px;resize:vertical}.xhs-form .xhs-field:last-of-type textarea{min-height:80px}.xhs-hint{border-style:solid;font-size:13px}.xhs-error{color:var(--dsw-alias-label-danger,#c33);margin:12px 0!important;white-space:pre-wrap}.xhs-notice{margin:12px 0!important;color:var(--dsw-alias-label-secondary,#6b7280)}@media(max-width:560px){.xhs-workspace{padding:16px}.xhs-row{align-items:flex-start;flex-direction:column}.xhs-actions{justify-content:flex-start}.xhs-head{align-items:flex-start}}`),
         h('style', null, `.xhs-account-open{display:block;padding:0;border:0;background:none;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer}.xhs-account-open:hover,.xhs-note-title:hover{text-decoration:underline}.xhs-profile-nav{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:20px 0}.xhs-back{border:0;padding:6px 0;background:none;color:inherit;font:inherit;cursor:pointer}.xhs-profile-header{display:flex;align-items:center;gap:16px;margin:24px 0 18px}.xhs-avatar{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--dsw-alias-bg-layer-2,#eee)}.xhs-avatar-fallback{display:grid;place-items:center;font-size:24px;font-weight:600}.xhs-bio{margin-top:6px!important;color:var(--dsw-alias-label-secondary,#6b7280);white-space:pre-wrap;overflow-wrap:anywhere}.xhs-stats{display:flex;flex-wrap:wrap;gap:28px;padding:16px 0;border-block:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-stats strong,.xhs-stats span{display:block}.xhs-stats span{font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-profile-notes-head{margin:22px 0 12px}.xhs-note-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.xhs-note{border:1px solid var(--dsw-alias-border-l3,#e4e4e7);border-radius:10px;overflow:hidden;min-width:0}.xhs-note-cover{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:var(--dsw-alias-bg-layer-2,#eee)}.xhs-note-content{padding:10px 12px}.xhs-note-title{font-weight:600;color:inherit;text-decoration:none;overflow-wrap:anywhere}.xhs-note-stats{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.xhs-profile-error{padding:16px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:10px}.xhs-profile-error p{margin-top:6px!important;overflow-wrap:anywhere}`),
         h('style', null, `.xhs-qr{margin:16px 0;padding:18px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:12px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}.xhs-qr img{width:160px;height:160px;object-fit:contain;background:#fff;border-radius:8px}.xhs-qr-info{display:grid;gap:8px}.xhs-qr-info .xhs-actions{justify-content:flex-start}.xhs-environment{display:grid;gap:8px;margin:16px 0;color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.xhs-environment progress{width:min(100%,360px);height:8px;accent-color:#dc3545}`),
@@ -322,7 +341,7 @@ window.__ModuleLoader__.load({
         h('style', null, `.xhs-platform{display:flex;align-items:center;gap:12px;margin-top:24px}.xhs-platform label{color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.xhs-platform select{min-width:150px;padding:8px 30px 8px 12px;border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit;cursor:pointer}.xhs-platform select:disabled{opacity:.5;cursor:not-allowed}.xhs-platform select:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:2px}`),
         !managed && h('div', { className: 'xhs-platform' }, h('label', { htmlFor: 'creator-platform' }, '媒体平台'), h('select', { id: 'creator-platform', value: platform, disabled: platformBusy, onChange: event => { const next = event.target.value; if (next === 'douyin') setVisitedDouyin(true); setPlatform(next) } }, h('option', { value: 'xiaohongshu' }, '小红书'), h('option', { value: 'douyin' }, '抖音'))),
         visitedDouyin && h('div', { hidden: platform !== 'douyin' }, h(DouyinWorkspace, { form, onUploadBusy: setPlatformBusy, initialTab, initialCreate: initialCreate && initialPlatform === 'douyin', initialProfile, targetId, managed, onPendingChange })),
-        snapshot.status !== 'ready' ? h('p', { className: 'xhs-notice' }, snapshot.status === 'loading' ? '正在加载…' : '配置暂不可用。') : null,
+        snapshot.status !== 'ready' ? h('p', { className: 'xhs-notice' }, snapshot.status === 'loading' ? h(Loading, { label: '正在加载…' }) : '配置暂不可用。') : null,
         snapshot.status === 'ready' && !snapshot.writable ? h('p', { className: 'xhs-notice' }, '当前配置为只读。') : null,
         platform === 'xiaohongshu' && snapshot.status === 'ready' && !editor && h(React.Fragment, null,
           !managed && h('div', { className: 'xhs-tabs' }, ...[['posts', '帖子草稿'], ['accounts', '账号管理']].map(([key, label]) => h('button', { key, type: 'button', className: `xhs-tab ${tab === key ? 'active' : ''}`, 'aria-current': tab === key ? 'page' : undefined, onClick: () => { setTab(key); setSelectedAccount(null); setError(''); setNotice('') } }, label))),
@@ -333,7 +352,7 @@ window.__ModuleLoader__.load({
         platform === 'xiaohongshu' && snapshot.status === 'ready' && !editor && tab === 'accounts' && selectedAccount && h('section', { className: 'xhs-profile', 'aria-label': '账号详情' },
           h('div', { className: 'xhs-profile-nav', ...(managed ? { style: { justifyContent: 'flex-end' } } : {}) },
             !managed && h('button', { type: 'button', className: 'xhs-back', onClick: () => { setSelectedAccount(null); setProfile(null) } }, '← 返回账号管理'),
-            h('button', { type: 'button', className: 'xhs-button', disabled: !profile || profile.accountId !== selectedAccount || profile.status === 'loading' || profile.status === 'refreshing', onClick: () => setProfileRefresh(n => n + 1) }, profile?.status === 'refreshing' ? '刷新中…' : '刷新数据')),
+            h('button', { type: 'button', className: 'xhs-button', disabled: !profile || profile.accountId !== selectedAccount || profile.status === 'loading' || profile.status === 'refreshing', onClick: () => setProfileRefresh(n => n + 1) }, profile?.status === 'refreshing' ? h(Loading, { label: '刷新中…' }) : '刷新数据')),
           (!profile || profile.accountId !== selectedAccount || profile.status === 'loading') && h(ProfileLoading, { platform: 'xiaohongshu' }),
           profile?.accountId === selectedAccount && profile.status === 'error' && h('div', { className: 'xhs-profile-error', role: 'alert' },
             h('strong', null, '无法读取账号主页'), h('p', null, profile.error), h('p', { className: 'xhs-meta' }, '请检查该账号是否已登录，然后重试。')),
@@ -402,6 +421,15 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { if (accountEditor && accountEditorRef.current && !accountEditorRef.current.open) accountEditorRef.current.showModal() }, [!!accountEditor])
       const value = snapshot.value || {}
       const accountKey = JSON.stringify([...(value.accounts || []).map(item => ['xiaohongshu', item.id]), ...(value.douyinAccounts || []).map(item => ['douyin', item.id])])
+      const accountDeletion = useAccountDeletion(value, (platform, id, removedPostIds) => {
+        const key = `${platform}:${id}`
+        updateLogin(key, null)
+        setManagedAccount(current => current === key ? '' : current)
+        if (selection?.platform === platform && (selection.tab === 'accounts' ? selection.id === id : removedPostIds.includes(selection.id))) {
+          setSelection(null); setDetailOpen(false); setPending({ dirty: false, busy: false })
+        }
+        setMessage('账号已删除。')
+      })
       React.useEffect(() => {
         if (tab !== 'accounts' || detailOpen || snapshot.status !== 'ready') return
         let disposed = false; let running = false
@@ -414,7 +442,7 @@ window.__ModuleLoader__.load({
             const worker = async () => { while (!disposed && next < accounts.length) {
               const [platform, id] = accounts[next++]
               const key = `${platform}:${id}`
-              if (loginRef.current[key] || accountLocks.current.has(key)) continue
+              if (loginRef.current[key] || accountLocks.current.has(key) || accountDeletion.isSubmitting(platform, id)) continue
               setAccountStates(old => ({ ...old, [key]: { state: 'checking' } }))
               try {
                 const result = await request({ action: platform === 'douyin' ? 'accountStatusDouyin' : 'accountStatusXiaohongshu', accountId: id })
@@ -432,7 +460,7 @@ window.__ModuleLoader__.load({
         let disposed = false
         const check = async () => {
           await Promise.all(Object.entries(loginRef.current).map(async ([key, session]) => {
-            if (session.phase !== 'waiting' || polling.current.has(key) || accountLocks.current.has(key)) return
+            if (session.phase !== 'waiting' || polling.current.has(key) || accountLocks.current.has(key) || accountDeletion.isSubmitting(session.platform, session.id)) return
             polling.current.add(key)
             try {
               const result = await request({ action: session.platform === 'douyin' ? 'douyinStatus' : 'status', accountId: session.id })
@@ -500,11 +528,6 @@ window.__ModuleLoader__.load({
           } else if (operation === 'logout') {
             await request({ action: platform === 'douyin' ? 'douyinForget' : 'forget', accountId: id })
             updateLogin(key, null); setAccountStates(old => ({ ...old, [key]: { state: 'offline' } })); setMessage('账号已退出。')
-          } else if (operation === 'delete') {
-            await removePublishingAccount(form, platform, id)
-            updateLogin(key, null)
-            setManagedAccount(current => current === key ? '' : current)
-            setMessage('账号已删除。')
           }
         } catch (error) {
           const message = error.message || '请稍后重试。'
@@ -557,7 +580,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'unified-button', disabled: busy, onClick: () => runAccount(platform, item.id, 'status') }, '检查登录'),
               h('button', { type: 'button', className: 'unified-button', disabled: busy || !snapshot.writable, onClick: () => { if (window.confirm(`确定退出「${title}」吗？退出后需要重新登录。`)) runAccount(platform, item.id, 'logout') } }, '退出登录'),
               h('button', { type: 'button', className: 'unified-button', disabled: busy || !snapshot.writable, onClick: () => editAccount(platform, item) }, '编辑'),
-              h('button', { type: 'button', className: 'unified-button danger', disabled: busy || !snapshot.writable, onClick: () => { if (confirmAccountDeletion(item)) return runAccount(platform, item.id, 'delete') } }, '删除账号'))),
+              h('button', { type: 'button', className: 'unified-button danger', disabled: busy || !snapshot.writable, onClick: () => accountDeletion.open(platform, item) }, '删除账号'))),
           session && h('section', { className: 'unified-account-panel unified-account-login', 'aria-label': `登录${platformName(platform)}账号 ${title}`, onClick: event => event.stopPropagation() },
             session.image && h('img', { src: session.image, alt: `${platformName(platform)}登录二维码` }),
             h('div', null, h('p', { role: session.phase === 'error' ? 'alert' : 'status' }, session.message),
@@ -567,6 +590,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'unified-button', disabled: busy, onClick: () => runAccount(platform, item.id, 'close') }, '关闭')))))
       }
       return h('div', { className: 'xhs-workspace' },
+        accountDeletion.element,
         h('style', null, `
           .xhs-workspace{max-width:760px;padding:24px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/1.6 sans-serif)}.xhs-workspace *{box-sizing:border-box}.xhs-workspace h2,.xhs-workspace h3,.xhs-workspace p{margin:0}.xhs-workspace h2{font-size:24px;line-height:32px}.xhs-sub,.xhs-meta{color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-sub{margin-top:6px!important}.xhs-meta{font-size:12px;margin-top:4px!important}.xhs-tabs{display:flex;gap:6px;margin:22px 0 18px;border-bottom:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-tab{border:0;border-bottom:2px solid transparent;background:none;color:inherit;padding:9px 14px;cursor:pointer;font:inherit}.xhs-tab.active{border-color:#df3b46;color:#c62d39;font-weight:600}
           .unified-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;margin:20px 0 16px}.unified-filter{display:grid;gap:5px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-filter select{min-width:150px;padding:8px 30px 8px 12px;border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:14px;cursor:pointer}.unified-button{border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;padding:7px 12px;background:transparent;color:inherit;font:inherit;cursor:pointer}.unified-button.primary{background:#dc3545;border-color:#dc3545;color:white}.unified-button:disabled{opacity:.5;cursor:not-allowed}.unified-button:hover:not(:disabled){filter:brightness(.92)}.unified-list{display:grid;gap:9px}.unified-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e4e4e7);border-radius:12px}.unified-row.is-account{cursor:pointer}.unified-row.is-account:hover{border-color:var(--dsw-alias-label-secondary,#888)}.unified-row.is-account:active{background:var(--dsw-alias-interactive-bg-hover,#8881)}.unified-main{min-width:0}.unified-main strong{overflow-wrap:anywhere}.unified-account-link{border:0;padding:0;background:none;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer;overflow-wrap:anywhere}.unified-account-link:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px;border-radius:2px}.unified-platform{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,#eee);color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-empty{padding:18px;border:1px dashed var(--dsw-alias-border-l3,#ddd);border-radius:12px;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-message{margin:12px 0!important;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-back{margin:0 0 8px;padding:6px 0;border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;cursor:pointer}.unified-detail>.xhs-workspace{padding:0}
@@ -595,7 +619,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'unified-account-actions' }, h('button', { type: 'button', className: 'unified-button', disabled: !!accountEditor.saving, onClick: () => setAccountEditor(null) }, '取消'), h('button', { type: 'submit', className: 'unified-button primary', disabled: !!accountEditor.saving }, accountEditor.saving ? '保存中…' : '保存')))),
           message && h('p', { className: 'unified-message', role: 'status' }, message),
           selection && (pending.dirty || pending.busy) && h('div', { className: 'unified-row', role: 'status', style: { marginBottom: 12 } }, h('span', null, pending.busy ? '操作仍在进行中。' : '有未保存的编辑。'), h('button', { type: 'button', className: 'unified-button', onClick: () => setDetailOpen(true) }, '继续编辑')),
-          snapshot.status !== 'ready' ? h('p', { className: 'unified-message', role: 'status' }, snapshot.status === 'loading' ? '正在加载…' : '配置暂不可用。') : !snapshot.writable ? h('p', { className: 'unified-message' }, '当前配置为只读。') : null,
+          snapshot.status !== 'ready' ? h('p', { className: 'unified-message', role: 'status' }, snapshot.status === 'loading' ? h(Loading, { label: '正在加载…' }) : '配置暂不可用。') : !snapshot.writable ? h('p', { className: 'unified-message' }, '当前配置为只读。') : null,
           snapshot.status === 'ready' && (entries.length ? h('div', { className: `unified-list${tab === 'accounts' ? ' accounts' : ''}` }, ...entries.map(({ platform, item }) => {
             const title = tab === 'posts' ? item.title || '无标题草稿' : item.name || '未命名账号'
             const accountList = platform === 'douyin' ? value.douyinAccounts || [] : value.accounts || []

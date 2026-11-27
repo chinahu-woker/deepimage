@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 // 风格：按博主类型分板块的预设，加上从自己账号提炼的专属风格。选哪张，就按哪张写。
 import React from 'react'
 import { dispatchOps, exportSkills, extractStyle, getDesk, learnSkills, request, setDesk, useDesk } from './desk.js'
@@ -46,7 +47,7 @@ function AddStyleDialog({ initialTab, onClose, onConnect }) {
         <div className="md-form-foot">
           <span style={{ flex: 1 }} />
           <button type="button" className="md-btn" onClick={onClose}>{t('取消')}</button>
-          <button type="submit" className="md-btn is-primary" disabled={busy}>{busy ? <span className="md-shimmer">{t('正在提炼…')}</span> : t('提炼风格')}</button>
+          <button type="submit" className="md-btn is-primary" disabled={busy}>{busy ? <Loading label={t('正在提炼…')} /> : t('提炼风格')}</button>
         </div>
       </form>
     </Dialog>
@@ -98,7 +99,7 @@ function StyleCard({ style, active, onDetails, onSample }) {
         </> : <img src={cover.src} alt="" loading="lazy" />}
       </button> : <button type="button" className="md-style-cover"
         aria-label={t('{name} · {action}', { name: style.name, action: label })} onClick={() => onSample(style.id)}>
-        <span className={`md-style-cover-action${pending ? ' md-shimmer' : ''}`}><Icon name="image" size={15} />{label}</span>
+        <span className="md-style-cover-action">{pending ? <Loading label={label} /> : <><Icon name="image" size={15} />{label}</>}</span>
       </button>}
       <header>
         <div>
@@ -170,7 +171,7 @@ function MiniMaxSkillStyles({ styles, active, activeId, onSample }) {
   }, [active])
 
   return <section className="md-style-section md-minimax-styles" aria-label={t('MiniMax 技能目录')}>
-    {!styles.length ? <p className="md-muted" role="status">{t(unavailable ? '技能目录暂不可用，稍后自动重试。' : '正在读取技能目录…')}</p> : null}
+    {!styles.length ? <p className="md-muted">{unavailable ? t('技能目录暂不可用，稍后自动重试。') : <Loading label={t('正在读取技能目录…')} />}</p> : null}
     {styles.length ? <>
       <div className="md-minimax-style-filters">
         <label className="md-search"><Icon name="search" size={15} /><input type="search" aria-label="搜索 MiniMax 技能" placeholder="搜索名称或作者" value={query} onChange={event => { setQuery(event.target.value); setLimit(SKILL_PAGE_SIZE) }} /></label>

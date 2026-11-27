@@ -1,4 +1,6 @@
+import { Loading } from './loading.jsx'
 import { chatKey, inConversation } from '../src/project-chat.js'
+import { getShotVideoTask } from '../src/video-versions.js'
 import { documentReferenceError } from '../../src/reference-limits.js'
 import { MentionEditor, UserMessageBody } from './mention-editor.jsx'
 import { mentionToken, mentionPattern, expandMentions } from '../src/material-mention.js'
@@ -7,6 +9,7 @@ import React from 'react'
 import { clearChat, getDesk, openItem, sendChat, setDesk, undo, useDesk, watchProjectChat } from './desk.js'
 import { ResendMessage } from './resend-message.jsx'
 import { QueuedMessages } from './queued-messages.jsx'
+import { ProjectFeedback } from './project-feedback.jsx'
 import { t } from './i18n.js'
 import { Icon, IconButton } from './ui.jsx'
 import { TurnChips, TurnChoices, turnPayload, turnTags, useConversationChoices } from './turn-choices.jsx'
@@ -72,14 +75,14 @@ function Message({ message, canUndoThis, onReceipt, onEdit, editor, resume }) {
   )
 }
 
-function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, fallbackTurn, resume }) {
+function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, fallbackTurn, resume, feedback, feedbackKey }) {
   const all = useDesk(s => s.state.chat)
   const chat = React.useMemo(() => all.filter(m => inConversation(m, itemId, threadId)), [all, itemId, threadId])
   const [editing, setEditing] = React.useState(null)
   const scroller = React.useRef(null)
   React.useEffect(() => {
     if (scroller.current) scroller.current.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
-  }, [chat, thinking, active?.id])
+  }, [chat, thinking, active?.id, feedbackKey])
   const lastBot = [...chat].reverse().find(m => m.role === 'assistant')
   return <div className="md-dock-scroll" ref={scroller} role="log">
     {top}
@@ -88,7 +91,8 @@ function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, crea
       editor={editing === message.id && <ResendMessage message={message} fallbackTurn={fallbackTurn} onClose={() => setEditing(null)} />}
       resume={message === chat.at(-1) && resume} />)}
     {active && !chat.some(row => row.turnId === active.id) && <Message message={{ role: 'user', text: active.text }} />}
-    {thinking ? <div className="md-msg is-bot"><span className="md-shimmer">{typeof thinking === 'string' ? thinking : t('正在处理……')}</span></div> : null}
+    {feedback}
+    {thinking ? <div className="md-msg is-bot"><Loading dots label={typeof thinking === 'string' ? thinking : ''} /></div> : null}
   </div>
 }
 
@@ -97,7 +101,7 @@ export function HomeReply({ replyId, pending }) {
   const canUndo = useDesk(s => s.canUndo)
   if (!pending && !reply) return null
   return <div className="md-home-reply" role="status" aria-label={t('本次回复')}>
-    {pending ? <p className="md-msg md-shimmer">{t('正在处理……')}</p> : <Message message={reply} canUndoThis={canUndo && reply.undoable} />}
+    {pending ? <p className="md-msg"><Loading dots label="" /></p> : <Message message={reply} canUndoThis={canUndo && reply.undoable} />}
   </div>
 }
 
@@ -110,11 +114,17 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
   const thinking = useDesk(s => s.thinking)
   const thinkingHere = useDesk(s => s.thinking && (!threadId || threadId === 'main') && s.thinkingItemId === (itemId ?? null))
   const activity = useDesk(s => creative ? s.projectChats[key] : null)
+  const project = useDesk(s => creative && itemId ? s.state.items.find(item => item.id === itemId) : null)
+  const live = useDesk(s => creative && itemId ? s.live?.[itemId] : null)
+  const production = project?.production
+  const assets = [production?.cover, ...(production?.images || []), ...(production?.shots || [])].filter(Boolean)
+  const feedbackKey = JSON.stringify([production?.status, production?.stage, (production?.article || live?.text || '').length,
+    assets.map(asset => [asset.status, asset.src]), project?.videoProject?.shots?.map(shot => getShotVideoTask(shot))])
   React.useEffect(() => creative ? watchProjectChat(itemId, threadId) : undefined, [creative, itemId, threadId])
   const legacyTurn = useDesk(s => thinkingHere ? s.thinkingTurnId : null)
   const activeId = activity?.active?.id || legacyTurn
   const busy = Boolean(activeId || thinkingHere)
-  const progress = activity?.steering ? t('正在切换到新的引导……') : planning || t('正在处理……')
+  const progress = activity?.steering ? t('正在切换到新的引导……') : planning || true
   const quote = useDesk(s => s.chatQuote)
   const draft = useDesk(s => creative ? s.creativeDrafts[key] : undefined)
   const savedComposer = creative && composerDrafts.get(key)
@@ -293,7 +303,8 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         {creative && (choices.models?.text?.label || defaultModel) ? <span className="md-engine">{choices.models?.text?.label || defaultModel}</span> : null}
         {creative && hasChat ? <IconButton icon="trash" label={t('清空项目对话')} disabled={!canSend || busy || !!planning} onClick={clearProjectChat} /> : null}
       </header>
-      <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active} thinking={busy && progress} creative={creative} fallbackTurn={fallbackTurn}
+      <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active} thinking={!project && (busy ? progress : planning)} creative={creative} fallbackTurn={fallbackTurn}
+        feedback={project && <ProjectFeedback project={project} live={live} activity={busy ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} />} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}
         resume={!busy && pendingVideo && (!canvasId || canvasId === pendingVideo.canvasId) && { shots:pendingVideo.shots, run:resumeVideo, busy:!canSend }}
         top={top} onReceipt={onReceipt} />
       {(suggestions?.length || workflowSuggestion) && !planning && !busy ? (

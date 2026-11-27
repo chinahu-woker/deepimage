@@ -33,78 +33,67 @@ async function setup(options = {}) {
   return { render, renderChild, click, input, submit, snapshot, text, find, effects, timers }
 }
 
-test('账号删除会解除草稿绑定并保留正文', async () => {
+test('平台账号删除确认显示关联草稿，取消后不提交', async () => {
   const calls = []
-  const ui = await setup({ remote: async input => { calls.push(input.action); return { ok: true, value: {} } } })
-  ui.click(ui.render(), '账号管理'); ui.click(ui.render(), '添加账号')
-  ui.input(ui.render(), '账号名称', '品牌账号'); await ui.submit(ui.render())
-  assert.equal(ui.snapshot.value.accounts[0].name, '品牌账号')
-  ui.click(ui.render(), '帖子草稿'); ui.click(ui.render(), '新建草稿')
-  ui.input(ui.render(), '账号标签', ui.snapshot.value.accounts[0].id)
-  ui.input(ui.render(), '标题', '第一篇笔记'); ui.input(ui.render(), '正文', '正文内容')
-  await ui.submit(ui.render())
-  assert.equal(ui.snapshot.value.posts[0].accountId, ui.snapshot.value.accounts[0].id)
-  assert.equal(ui.snapshot.value.posts[0].body, '正文内容')
-  ui.click(ui.render(), '账号管理'); await ui.click(ui.render(), '删除')
-  assert.deepEqual(calls, ['forget'])
-  assert.equal(ui.snapshot.value.accounts.length, 0)
-  assert.equal(ui.snapshot.value.posts.length, 1)
-  assert.equal(ui.snapshot.value.posts[0].accountId, '')
-  assert.equal(ui.snapshot.value.posts[0].body, '正文内容')
+  const ui = await setup({ remote: async input => { calls.push({ ...input, relatedPostIds: [...input.relatedPostIds] }); return { ok: true, value: { removedPostIds: ['post'] } } } })
+  ui.snapshot.value.accounts = [{ id: 'brand', name: '品牌账号' }]
+  ui.snapshot.value.posts = [{ id: 'post', accountId: 'brand', title: '第一篇笔记', status: 'draft' }]
+  const render = () => ui.render({ initialTab: 'accounts' })
+  ui.click(render(), '删除')
+  const dialog = () => ui.find(render(), node => node.type === 'dialog' && node.props['aria-label'] === '删除发布账号')
+  assert.match(ui.text(dialog()), /品牌账号.*1 篇草稿/)
+  ui.click(dialog(), '取消')
+  assert.equal(dialog(), undefined)
+  assert.deepEqual(calls, [])
+  ui.click(render(), '删除')
+  await ui.click(dialog(), '是，删除账号')
+  assert.deepEqual(calls, [{ action: 'deleteAccount', platform: 'xiaohongshu', accountId: 'brand', relatedPostIds: ['post'] }])
+  assert.equal(dialog(), undefined)
 })
 
-test('账号管理可删除有关联发布记录的抖音账号，同时保留草稿和发布状态', async () => {
+test('账号管理提示抖音账号关联的草稿和发布任务', async () => {
   const calls = []
-  const ui = await setup({ unified: true, remote: async input => { calls.push(input.action); return { ok: true, value: {} } } })
+  const ui = await setup({ unified: true, remote: async input => { calls.push({ ...input, relatedPostIds: [...input.relatedPostIds] }); return { ok: true, value: { removedPostIds: ['draft', 'scheduled', 'submitted'] } } } })
   ui.snapshot.value.douyinAccounts = [{ id: 'test', name: '抖音账号' }]
   ui.snapshot.value.douyinPosts = [
-    { id: 'draft', accountId: 'test', title: '仍可编辑', status: 'failed' },
+    { id: 'draft', accountId: 'test', title: '草稿', status: 'failed' },
+    { id: 'scheduled', accountId: 'test', title: '排期', status: 'scheduled' },
     { id: 'submitted', accountId: 'test', title: '待确认', status: 'unknown' },
     { id: 'published', accountId: 'test', title: '历史记录', status: 'published' },
+    { id: 'other', accountId: 'other', title: '其他账号', status: 'scheduled' },
   ]
   const render = () => ui.render({ mode: 'accounts' })
   ui.click(render(), '管理')
-  await ui.click(render(), '删除账号')
-  assert.deepEqual(calls, ['douyinForget'])
-  assert.equal(ui.snapshot.value.douyinAccounts.length, 0)
-  assert.equal(ui.snapshot.value.douyinPosts.length, 3)
-  assert.equal(ui.snapshot.value.douyinPosts[0].accountId, '')
-  assert.equal(ui.snapshot.value.douyinPosts[1].status, 'unknown')
-  assert.equal(ui.snapshot.value.douyinPosts[1].accountId, 'test')
-  assert.equal(ui.snapshot.value.douyinPosts[2].status, 'published')
+  ui.click(render(), '删除账号')
+  const dialog = ui.find(render(), node => node.type === 'dialog')
+  assert.match(ui.text(dialog), /1 篇草稿和2 项发布任务/)
+  assert.deepEqual(calls, [])
+  await ui.click(dialog, '是，删除账号')
+  assert.deepEqual(calls, [{ action: 'deleteAccount', platform: 'douyin', accountId: 'test', relatedPostIds: ['draft', 'scheduled', 'submitted'] }])
   assert.match(ui.text(render()), /账号已删除/)
 })
 
-test('排期和正在提交的任务会阻止删除，不清除账号会话', async () => {
-  const calls = []
-  const ui = await setup({ unified: true, remote: async input => { calls.push(input.action); return { ok: true, value: {} } } })
-  ui.snapshot.value.accounts = [{ id: 'test', name: '小红书账号' }]
-  const render = () => ui.render({ mode: 'accounts' })
-  ui.click(render(), '管理')
-  for (const status of ['scheduled', 'preparing', 'publishing']) {
-    ui.snapshot.value.posts = [{ id: 'job', accountId: 'test', status }]
-    await ui.click(render(), '删除账号')
-    assert.equal(ui.snapshot.value.accounts.length, 1)
-    assert.match(ui.text(render()), /取消排期，或等待提交完成/)
-  }
-  assert.deepEqual(calls, [])
-})
-
-test('清理会话期间新增排期时保留账号与任务', async () => {
+test('账号删除提交时保留确认弹窗，失败后支持重试', async () => {
   let finish
-  const ui = await setup({ unified: true, remote: () => new Promise(resolve => { finish = resolve }) })
+  let calls = 0
+  const ui = await setup({ unified: true, remote: () => { calls++; return new Promise(resolve => { finish = resolve }) } })
   ui.snapshot.value.accounts = [{ id: 'test', name: '小红书账号' }]
   const render = () => ui.render({ mode: 'accounts' })
+  const dialog = () => ui.find(render(), node => node.type === 'dialog')
   ui.click(render(), '管理')
-  const deleting = ui.click(render(), '删除账号')
-  ui.snapshot.value.posts = [{ id: 'job', accountId: 'test', status: 'scheduled' }]
-  ui.snapshot.revision++
-  finish({ ok: true, value: {} })
+  ui.click(render(), '删除账号')
+  const initial = dialog()
+  const deleting = ui.click(initial, '是，删除账号')
+  await ui.click(initial, '是，删除账号')
+  assert.equal(calls, 1)
+  assert.equal(ui.find(dialog(), node => node.type === 'button' && ui.text(node) === '取消').props.disabled, true)
+  finish({ ok: false, error: { message: '该账号正在发布。' } })
   await deleting
-  assert.equal(ui.snapshot.value.accounts.length, 1)
-  assert.equal(ui.snapshot.value.posts[0].status, 'scheduled')
-  assert.equal(ui.snapshot.value.posts[0].accountId, 'test')
-  assert.match(ui.text(render()), /取消排期，或等待提交完成/)
+  assert.match(ui.text(dialog()), /该账号正在发布/)
+  const retry = ui.click(dialog(), '是，删除账号')
+  finish({ ok: true, value: { removedPostIds: [] } })
+  await retry
+  assert.equal(dialog(), undefined)
 })
 
 test('配置冲突时保留草稿输入并显示错误', async () => {

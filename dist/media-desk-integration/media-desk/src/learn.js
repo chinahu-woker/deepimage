@@ -85,6 +85,33 @@ export function proposeRules(state) {
   const published = state.items.filter(item => totals.has(item.id))
   const rows = published.map(item => ({ item, views: totals.get(item.id).views }))
 
+  // Most public account pages expose likes, but no views or publication time.
+  // Compare only counters available on every post within the same platform.
+  const platforms = new Map()
+  for (const item of published) {
+    const group = platforms.get(item.platform) ?? []
+    group.push(item)
+    platforms.set(item.platform, group)
+  }
+  for (const [key, items] of platforms) {
+    if (!key || items.length < 2) continue
+    const fields = ['likes', 'comments', 'shares', 'saves'].filter(field => items.every(item => Number.isFinite(totals.get(item.id)[field])))
+    if (!fields.length) continue
+    const ranked = items.map(item => ({ item, value: fields.reduce((n, field) => n + totals.get(item.id)[field], 0) })).sort((a, b) => b.value - a.value)
+    const best = ranked[0]
+    if (best.value <= 0 || !best.item.title?.trim()) continue
+    const platform = platformName(key)
+    const title = best.item.title.trim().slice(0, 80)
+    const avg = ranked.reduce((n, row) => n + row.value, 0) / ranked.length
+    const metric = fields.length === 1 && fields[0] === 'likes' ? tr('点赞') : tr('可见互动')
+    proposals.push({
+      name: tr('延伸{platform}高互动选题', { platform }),
+      rule: tr('围绕《{title}》再做一篇延伸内容，保留原来的切入角度，并比较后续的{metric}表现。先小范围验证，再决定是否做成系列。', { title, metric }),
+      evidence: tr('{platform}已采集 {n} 篇内容，《{title}》{metric} {best}，样本平均 {avg}。这是选题实验的依据，不代表因果关系。', { platform, n: ranked.length, title, metric, best: best.value.toLocaleString('en-US'), avg: Math.round(avg).toLocaleString('en-US') }),
+      confidence: 0.5, source: tr('数据复盘'),
+    })
+  }
+
   // 有些平台公开接口读不到播放量，这些内容不参与跨平台比较
   const byPlatform = bestGroup(rows.filter(row => Number.isFinite(row.views)).map(row => ({ key: row.item.platform, value: row.views })))
   if (byPlatform.length >= 2 && byPlatform[0].avg > byPlatform[1].avg * 1.3) {
@@ -97,7 +124,7 @@ export function proposeRules(state) {
   }
 
   const hasViews = rows.every(row => Number.isFinite(row.views))
-  const hours = bestGroup(published.filter(item => item.publishedAt).map(item => ({ key: String(new Date(item.publishedAt).getHours()), value: hasViews ? totals.get(item.id).views : engagement(totals.get(item.id)) })))
+  const hours = bestGroup(published.filter(item => item.publishedAt && Number.isFinite(Date.parse(item.publishedAt))).map(item => ({ key: String(new Date(item.publishedAt).getHours()), value: hasViews ? totals.get(item.id).views : engagement(totals.get(item.id)) })))
   if (hours.length >= 2 && hours[0].n >= 2) {
     proposals.push({
       name: tr('{hour} 点前后发布', { hour: hours[0].key }), rule: tr('默认把内容排在 {hour}:00 前后发布。', { hour: hours[0].key }),

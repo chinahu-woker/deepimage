@@ -1,0 +1,68 @@
+{
+ "node_modules/@deepseek-ai/dsh-tools/lib/types/batch.js": [
+  [
+   " * records conservative recovery results before closing.\n * @module dsh-tools/batch\n */\nimport { ToolBatchExecutionError } from \"./executor.js\";\nimport { TOOL_ABORTED_BEFORE_DISPATCH } from \"./contracts.js\";\nimport { createToolResultMessage } from '@deepseek-ai/dsh-llm';\n",
+   " * records conservative recovery results before closing.\n * @module dsh-tools/batch\n */\nimport { randomUUID } from 'node:crypto';\nimport { ToolBatchExecutionError } from \"./executor.js\";\nimport { TOOL_ABORTED_BEFORE_DISPATCH } from \"./contracts.js\";\nimport { createToolResultMessage } from '@deepseek-ai/dsh-llm';\n"
+  ],
+  [
+   " * @returns model-ordered outcomes after every started body has settled.\n * @throws RangeError when the explicit concurrency override is not a positive integer.\n */\nexport async function executeToolBatch(input, pipeline, maxParallel) {\n    const { calls: toolCalls, signal, agent, toolSet, maxParallelToolCalls } = input;\n    if (maxParallelToolCalls !== undefined && (!Number.isInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)) {\n        throw new RangeError('maxParallelToolCalls must be a positive integer');\n    }\n",
+   " * @returns model-ordered outcomes after every started body has settled.\n * @throws RangeError when the explicit concurrency override is not a positive integer.\n */\n// Host-owned Agent incarnations; session ids can be restored on a new Agent.\nconst phoneAgentEpochs = new WeakMap();\nexport async function executeToolBatch(input, pipeline, maxParallel) {\n    const { calls: toolCalls, signal, agent, toolSet, maxParallelToolCalls } = input;\n    let phoneCaller;\n    if (agent !== undefined && input.log !== undefined) {\n        let epoch = phoneAgentEpochs.get(agent);\n        if (epoch === undefined) phoneAgentEpochs.set(agent, epoch = randomUUID());\n        phoneCaller = Object.freeze({ sessionId: agent.session.id, runId: `${epoch}:${input.log.turn}` });\n    }\n    if (maxParallelToolCalls !== undefined && (!Number.isInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)) {\n        throw new RangeError('maxParallelToolCalls must be a positive integer');\n    }\n"
+  ],
+  [
+   "                name: block.name,\n                arguments: parseArguments(block.arguments),\n                ...agent === undefined ? {} : { agent },\n                ...toolSet === undefined ? {} : { toolSet },\n                signal,\n            },\n",
+   "                name: block.name,\n                arguments: parseArguments(block.arguments),\n                ...agent === undefined ? {} : { agent },\n                ...phoneCaller === undefined ? {} : { phoneCaller },\n                ...toolSet === undefined ? {} : { toolSet },\n                signal,\n            },\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-tools/lib/types/pipeline.js": [
+  [
+   "        const rootCallId = exec.rootCallId ?? callId;\n        const name = exec.name;\n        const agent = exec.agent;\n        const parent = exec.parent;\n        const signal = exec.signal;\n        // Executor refusals precede extensible policy; unknown tools retain dispatch-stage handling.\n",
+   "        const rootCallId = exec.rootCallId ?? callId;\n        const name = exec.name;\n        const agent = exec.agent;\n        const phoneCaller = exec.phoneCaller;\n        const parent = exec.parent;\n        const signal = exec.signal;\n        // Executor refusals precede extensible policy; unknown tools retain dispatch-stage handling.\n"
+  ],
+  [
+   "            name,\n            signal,\n            ...agent !== undefined ? { agent } : {},\n            ...exec.toolSet !== undefined ? { toolSet: exec.toolSet } : {},\n            ...parent !== undefined ? { parent } : {},\n            ...exec.schema !== undefined ? { schema: exec.schema } : {},\n",
+   "            name,\n            signal,\n            ...agent !== undefined ? { agent } : {},\n            ...phoneCaller !== undefined ? { phoneCaller } : {},\n            ...exec.toolSet !== undefined ? { toolSet: exec.toolSet } : {},\n            ...parent !== undefined ? { parent } : {},\n            ...exec.schema !== undefined ? { schema: exec.schema } : {},\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-tools/lib/types/contracts.d.ts": [
+  [
+   "    readonly arguments: unknown;\n    /** The agent on whose behalf the call runs (set by the agent loop). */\n    readonly agent?: Agent;\n    /** Step admission shared by Native and PTC dispatch. Conditional tools require it. */\n    readonly toolSet?: ResolvedToolSet;\n    /**\n",
+   "    readonly arguments: unknown;\n    /** The agent on whose behalf the call runs (set by the agent loop). */\n    readonly agent?: Agent;\n    /** Captured by the host batch; PTC inherits it independently of model arguments. */\n    readonly phoneCaller?: Readonly<{ sessionId: string; runId: string }>;\n    /** Step admission shared by Native and PTC dispatch. Conditional tools require it. */\n    readonly toolSet?: ResolvedToolSet;\n    /**\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-tool-executor-ptc/lib/index.js": [
+  [
+   "\t\t\t\t\t\tschema,\n\t\t\t\t\t\targuments: normalized.dispatched,\n\t\t\t\t\t\t...exec.agent ? { agent: exec.agent } : {},\n\t\t\t\t\t\t...exec.toolSet !== void 0 ? { toolSet: exec.toolSet } : {},\n\t\t\t\t\t\tparent: exec.token,\n\t\t\t\t\t\tsignal: runController.signal\n",
+   "\t\t\t\t\t\tschema,\n\t\t\t\t\t\targuments: normalized.dispatched,\n\t\t\t\t\t\t...exec.agent ? { agent: exec.agent } : {},\n\t\t\t\t\t\t...exec.phoneCaller !== void 0 ? { phoneCaller: exec.phoneCaller } : {},\n\t\t\t\t\t\t...exec.toolSet !== void 0 ? { toolSet: exec.toolSet } : {},\n\t\t\t\t\t\tparent: exec.token,\n\t\t\t\t\t\tsignal: runController.signal\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js": [
+  [
+   "\t\t\t\ttry {\n\t\t\t\t\tconst result = await client.callTool({\n\t\t\t\t\t\tname: tool.name,\n\t\t\t\t\t\targuments: args\n\t\t\t\t\t}, {\n\t\t\t\t\t\tsignal: AbortSignal.any([execution.signal, opts.signal]),\n\t\t\t\t\t\ttimeout: opts.toolCallTimeoutMs,\n",
+   "\t\t\t\ttry {\n\t\t\t\t\tconst result = await client.callTool({\n\t\t\t\t\t\tname: tool.name,\n\t\t\t\t\t\targuments: args,\n\t\t\t\t...opts.dshGoPhoneCaller && execution.phoneCaller !== void 0\n\t\t\t\t\t&& client.getServerCapabilities()?.experimental?.[\"dsh-go/phone-caller\"]?.v === 1\n\t\t\t\t\t? { _meta: { [\"dsh-go/phone-caller\"]: { v: 1, ...execution.phoneCaller, callId: execution.callId } } } : {}\n\t\t\t\t\t}, {\n\t\t\t\t\t\tsignal: AbortSignal.any([execution.signal, opts.signal]),\n\t\t\t\t\t\ttimeout: opts.toolCallTimeoutMs,\n"
+  ],
+  [
+   "\t\t\tawait record.wire.run(async (signal) => {\n\t\t\t\tdisposers = await syncTools(record.wire.client, ctx, {\n\t\t\t\t\tserverName: config.serverName,\n\t\t\t\t\ttoolCallTimeoutMs: config.toolCallTimeoutMs,\n\t\t\t\t\tsignal,\n\t\t\t\t\t...config.expandTemplates ? { redact: (text) => binding.redact(text) } : {}\n",
+   "\t\t\tawait record.wire.run(async (signal) => {\n\t\t\t\tdisposers = await syncTools(record.wire.client, ctx, {\n\t\t\t\t\tserverName: config.serverName,\n\t\t\t\tdshGoPhoneCaller: config.transport === \"stdio\" && config.dshGoPhoneCaller === true,\n\t\t\t\t\ttoolCallTimeoutMs: config.toolCallTimeoutMs,\n\t\t\t\t\tsignal,\n\t\t\t\t\t...config.expandTemplates ? { redact: (text) => binding.redact(text) } : {}\n"
+  ],
+  [
+   "});\nconst Config = z.union([z.object({\n\ttransport: z.const(\"stdio\"),\n\tserverName: z.string().required().pattern(SERVER_NAME_PATTERN),\n\tcommand: z.string().required(),\n\targs: z.array(String).default([]),\n",
+   "});\nconst Config = z.union([z.object({\n\ttransport: z.const(\"stdio\"),\n\tdshGoPhoneCaller: z.boolean().default(false),\n\tserverName: z.string().required().pattern(SERVER_NAME_PATTERN),\n\tcommand: z.string().required(),\n\targs: z.array(String).default([]),\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-mcp-client/lib/types/index.d.ts": [
+  [
+   "export interface StdioConfig {\n    /** Selects child-process stdio transport. */\n    transport: 'stdio';\n    /**\n     * Stable local namespace for this server's model-facing tool names\n     * (`mcp__<serverName>__<rawName>`). Must match `[A-Za-z0-9_-]{1,32}` and be\n",
+   "export interface StdioConfig {\n    /** Selects child-process stdio transport. */\n    transport: 'stdio';\n    /** Managed local phone only; sends host caller metadata after server negotiation. */\n    dshGoPhoneCaller: boolean;\n    /**\n     * Stable local namespace for this server's model-facing tool names\n     * (`mcp__<serverName>__<rawName>`). Must match `[A-Za-z0-9_-]{1,32}` and be\n"
+  ],
+  [
+   "}\n/** Configuration for one stdio or Streamable HTTP MCP server. */\nexport type Config = StdioConfig | StreamableHttpConfig;\ntype StdioConfigInput = Omit<StdioConfig, 'args' | 'env' | 'cwd' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'> & Partial<Pick<StdioConfig, 'args' | 'env' | 'cwd' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'>>;\ntype StreamableHttpConfigInput = Omit<StreamableHttpConfig, 'headers' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'> & Partial<Pick<StreamableHttpConfig, 'headers' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'>>;\ntype ConfigInput = StdioConfigInput | StreamableHttpConfigInput;\n/**\n",
+   "}\n/** Configuration for one stdio or Streamable HTTP MCP server. */\nexport type Config = StdioConfig | StreamableHttpConfig;\ntype StdioConfigInput = Omit<StdioConfig, 'dshGoPhoneCaller' | 'args' | 'env' | 'cwd' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'> & Partial<Pick<StdioConfig, 'dshGoPhoneCaller' | 'args' | 'env' | 'cwd' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'>>;\ntype StreamableHttpConfigInput = Omit<StreamableHttpConfig, 'headers' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'> & Partial<Pick<StreamableHttpConfig, 'headers' | 'toolCallTimeoutMs' | 'startupTimeoutMs' | 'failOnStartupError' | 'closeTimeoutMs' | 'expandTemplates'>>;\ntype ConfigInput = StdioConfigInput | StreamableHttpConfigInput;\n/**\n"
+  ]
+ ],
+ "node_modules/@deepseek-ai/dsh-mcp-client/lib/types/tools.d.ts": [
+  [
+   "export interface ToolBridgeOptions {\n    serverName: string;\n    toolCallTimeoutMs: number;\n    /** Generation cancellation combined with each tool execution's signal. */\n    signal: AbortSignal;\n    /**\n",
+   "export interface ToolBridgeOptions {\n    serverName: string;\n    toolCallTimeoutMs: number;\n    /** Explicitly enabled only for the managed local phone server. */\n    dshGoPhoneCaller?: boolean;\n    /** Generation cancellation combined with each tool execution's signal. */\n    signal: AbortSignal;\n    /**\n"
+  ]
+ ]
+}

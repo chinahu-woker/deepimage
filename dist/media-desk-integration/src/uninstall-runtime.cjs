@@ -156,6 +156,7 @@ async function cleanupUninstalled({ profileDir, home, legacyInstallerBase, insta
   }
   const rmTree = directory => rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
   await attempt('插件安装依赖', () => cleanInstalledDependencies(profile, manifest, installedDependencies, rmTree))
+  await attempt('更新通知记录', () => ownedDirectory(profile, ['deepoperation-update-notices'], rmTree))
   if (!declares(manifest, legacyWorkspace)) {
     for (const name of ['runtime', 'tmp']) {
       await attempt('小红书 ' + name, () => ownedDirectory(profile, ['xiaohongshu-mcp', name], rmTree))

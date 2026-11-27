@@ -80,9 +80,10 @@ const defaultMediaModels = validateMediaProviderSource(providerTemplate).models
 const defaultImageModel = defaultMediaModels.find(model => model.id === 'image-default')!
 const defaultVideoModel = defaultMediaModels.find(model => model.id === 'default')!
 let mediaCatalogSnapshot = ''
-let mediaRefresh = Promise.resolve()
-async function refreshMediaModels() {
-  mediaRefresh = mediaRefresh.catch(() => {}).then(async () => {
+let mediaRefresh: Promise<void> | undefined
+function refreshMediaModels() {
+  if (mediaRefresh) return mediaRefresh
+  mediaRefresh = (async () => {
     const response = await fetch(`${broker}/media-models`, { headers: { Authorization: `Bearer ${brokerToken}` }, signal: AbortSignal.timeout(15_000) })
     if (!response.ok) throw new Error('无法读取工作台媒体模型。')
     type MediaModel = { id: string; label: string; icon?: string; description?: string; route?: string; durationResolutionMap?: typeof defaultVideoModel.durationResolutionMap; imageRatios?: string[]; imageSizes?: string[]; videoRatios?: string[]; mode?: typeof defaultVideoModel.mode; audio?: typeof defaultVideoModel.audio }
@@ -104,7 +105,7 @@ async function refreshMediaModels() {
     await writeFile(temporary, source, { mode: 0o600 })
     await rename(temporary, destination)
     mediaCatalogSnapshot = snapshot
-  })
+  })().finally(() => { mediaRefresh = undefined })
   return mediaRefresh
 }
 const { createApp } = await import(resolve(root, 'apps/server/src/app.ts'))
@@ -114,7 +115,13 @@ const settings = conf.get('settings', {})
 const previousProviders = Array.isArray(settings.customProviders) ? settings.customProviders.filter((item: { id?: string }) => item?.id !== 'deepoperation') : []
 conf.set('settings', { ...settings, toonflowAccount: null, toonflowProvider: null, customProviders: previousProviders, mcp: { ...(settings.mcp || {}), enabled: true, token }, mediaProviderConfigs: { ...((settings.mediaProviderConfigs as object) || {}), deepoperation: { endpoint: relayOrigin, token: localCredential } } })
 // Publish only route IDs and display names; the broker owns the actual model credentials.
-async function refreshWorkbenchModels() {
+let workbenchRefresh: Promise<void> | undefined
+function refreshWorkbenchModels() {
+  if (workbenchRefresh) return workbenchRefresh
+  workbenchRefresh = updateWorkbenchModels().finally(() => { workbenchRefresh = undefined })
+  return workbenchRefresh
+}
+async function updateWorkbenchModels() {
   const response = await fetch(`${broker}/models`, { headers: { Authorization: `Bearer ${brokerToken}` }, signal: AbortSignal.timeout(15_000) })
   if (!response.ok) throw new Error('无法读取工作台模型配置。')
   const catalog = await response.json() as { models?: Array<{ id: string; label: string; contextWindow: number; maxOutputTokens: number; icon?: string; description?: string }> }
@@ -124,9 +131,10 @@ async function refreshWorkbenchModels() {
   const managed = { id: 'deepoperation', label: 'deepOperation', protocol: 'openai-completions', apiUrl: `${relayOrigin}/v1`, apiKey: localCredential, models: catalog.models.map(model => ({ id: model.id, label: model.label, icon: model.icon, description: model.description, contextWindow: model.contextWindow, maxOutputTokens: model.maxOutputTokens, reasoningEfforts: false })) }
   conf.set('settings', { ...current, customProviders: [...other, managed], mediaProviderConfigs: { ...((current.mediaProviderConfigs as object) || {}), deepoperation: { endpoint: relayOrigin, token: localCredential } } })
 }
-// A temporarily unavailable text catalog must not block the video canvas.
-await refreshWorkbenchModels().catch(() => {})
-await refreshMediaModels().catch(() => {})
+// Model catalog I/O must not hold up the local editor or its MCP connection.
+// Node pickers and generation requests join these same in-flight refreshes.
+void refreshWorkbenchModels().catch(() => {})
+void refreshMediaModels().catch(() => {})
 const app = await createApp({
   webRoot: resolve(root, 'build/web'), dataDirectory: data,
   toolsRoot: resolve(root, 'build/tools'), nodesRoot: resolve(root, 'build/nodes'),

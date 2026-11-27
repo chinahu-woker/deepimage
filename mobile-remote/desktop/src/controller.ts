@@ -18,6 +18,8 @@ export interface NewApiSession {
   hasRemoteAccountSession(userId: number): Promise<boolean>
 }
 type Saved = { enabled: boolean; serverUrl: string; userId: number }
+type PairingPhase = 'active' | 'approved' | 'replaced' | 'expired'
+type PairingCode = { id: string; uri: string; expiresAt: number; fingerprint: string }
 type MobileStatus = {
   enabled: boolean
   serverUrl?: string
@@ -27,6 +29,8 @@ type MobileStatus = {
   identity?: { deviceId: string; fingerprint: string }
   pending?: unknown[]
   clients?: unknown[]
+  computers?: unknown[]
+  pairing?: PairingPhase
 }
 
 function isRejectedDeviceToken(status: number | undefined, code: unknown) {
@@ -139,19 +143,23 @@ export class MobileController {
     if (error) throw new Error('本机连接已关闭，但服务器撤销未确认；恢复联网后请重新检查授权。')
     return { enabled: false }
   }
-  async checkAccount() {
+  async checkAccount(expectedUserId?: number) {
     if (this.saved?.enabled && !await this.newApi.hasRemoteAccountSession(this.saved.userId)) await this.disable()
+    if (expectedUserId !== undefined && (!this.saved?.enabled || this.saved.userId !== expectedUserId)) {
+      throw new Error('请使用当前账号开启手机访问。')
+    }
   }
-  async status(recheckAuthorization = false): Promise<MobileStatus> {
+  async status(recheckAuthorization = false, pairingId?: string): Promise<MobileStatus> {
     await this.checkAccount()
     if (!this.runtime || !this.saved?.enabled) return { enabled: false, serverUrl: this.saved?.serverUrl }
     const current = { enabled: true, serverUrl: this.saved.serverUrl, userId: this.saved.userId }
     if (this.authorizationRequired && !recheckAuthorization) return { ...current, authorizationRequired: true }
     try {
-      const devices = await this.request('/api/v1/pairings')
+      const devices = await this.request(pairingId ? '/api/v1/pairings?' + new URLSearchParams({ pairingId }) : '/api/v1/pairings')
       this.authorizationRequired = false
       const { deviceId, fingerprint } = this.runtime.currentIdentity()
-      return { ...current, host: this.runtime.hostStatus(), identity: { deviceId, fingerprint }, pending: devices.items, clients: devices.clients }
+      return { ...current, host: this.runtime.hostStatus(), identity: { deviceId, fingerprint },
+        pending: devices.items, clients: devices.clients, computers: devices.computers, pairing: devices.pairing }
     } catch (error) {
       if (!(error instanceof ServerApiError) || !isRejectedDeviceAuthorization(error.status, error.code)) throw error
       this.authorizationRequired = true
@@ -167,11 +175,15 @@ export class MobileController {
     this.authorizationRequired = false
     return this.status()
   }
-  async pairing() {
-    const value = await this.request('/api/v1/pairings', 'POST', {})
+  async pairing(): Promise<PairingCode>
+  async pairing(previousId: string): Promise<PairingCode | { phase: PairingPhase; expiresAt?: number }>
+  async pairing(previousId?: string) {
+    const value = await this.request('/api/v1/pairings', 'POST', previousId ? { previousId } : {})
+    if (value.phase) return { phase: value.phase, expiresAt: value.expiresAt }
     const uri = `deepoperation://pair?${new URLSearchParams({ server: this.saved!.serverUrl, id: value.id, code: value.code, host: value.host.deviceId, key: value.host.identityKey })}`
-    return { uri, expiresAt: value.expiresAt, fingerprint: this.runtime!.currentIdentity().fingerprint }
+    return { id: value.id, uri, expiresAt: value.expiresAt, fingerprint: this.runtime!.currentIdentity().fingerprint }
   }
+  async renameDevice(id: string, name: string) { return this.request(`/api/v1/devices/${encodeURIComponent(id)}/name`, 'PATCH', { name }) }
   async decision(id: string, approve: boolean) { return this.request(`/api/v1/pairings/${encodeURIComponent(id)}/decision`, 'POST', { approve }) }
   async revoke(id: string) { return this.request(`/api/v1/paired-clients/${encodeURIComponent(id)}`, 'DELETE') }
   async close() { await this.stop() }

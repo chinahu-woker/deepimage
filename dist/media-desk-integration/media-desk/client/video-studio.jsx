@@ -5,6 +5,7 @@ import { projectBoard, projectMedia } from '../src/project-board.js'
 import { getDesk, request, setDesk, toast, openToonflowView } from './desk.js'
 import { t } from './i18n.js'
 import { Icon } from './ui.jsx'
+import { Loading } from './loading.jsx'
 import css from './video-canvas.css'
 
 const SHOT_FIELDS = [['visual', '画面'], ['voice', '口播'], ['prompt', '视频提示词']]
@@ -85,6 +86,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
   const id = item.id
   const [canvas, setCanvas] = React.useState('')
   const [frameLoaded, setFrameLoaded] = React.useState(false)
+  const [frameLoading, setFrameLoading] = React.useState(false)
   const [connectionId, setConnectionId] = React.useState('')
   const currentConnection = React.useRef('')
   const canvasToRestore = React.useRef('')
@@ -201,6 +203,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
     const targetOrigin = new URL(canvas).origin
     const receive = event => {
       if (event.source !== frame.current?.contentWindow || event.origin !== targetOrigin) return
+      if (event.data?.type === 'deepoperation:canvas-loading' && typeof event.data.active === 'boolean') setFrameLoading(event.data.active)
       if (event.data?.type === 'deepoperation:canvas-connected' && typeof event.data.connectionId === 'string' && event.data.connectionId && event.data.connectionId !== currentConnection.current) {
         currentConnection.current = event.data.connectionId
         setConnectionId(event.data.connectionId)
@@ -326,8 +329,8 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
     setStartAttempt(attempt => attempt + 1)
   }
 
-  const connecting = !projectVisible || (imported === null && !error)
-  return <section className={`md-project-graph${connecting ? ' is-connecting' : ''}`} aria-label={t('无限画布')}>
+  const connecting = frameLoading || !projectVisible || (imported === null && !error)
+  return <section className={`md-project-graph${connecting ? ' is-connecting' : ''}`} aria-label={t('无限画布')} aria-busy={!error && (connecting || busy)}>
     {canvas ? <iframe key={startAttempt} ref={frame} title={t('无限画布')} src={canvas} allow="clipboard-write" referrerPolicy="no-referrer"
       onLoad={() => {
         currentConnection.current = ''
@@ -342,16 +345,16 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
         sendAppearance()
         frame.current?.contentWindow?.postMessage({ type: 'deepoperation:request-connection' }, new URL(canvas).origin)
       }} /> : null}
-    {connecting || error || warnings.length ? <div className="md-project-graph-status">
+    {connecting || error || warnings.length ? <div className={`md-project-graph-status${connecting && !error ? ' is-loading' : ''}`}>
       {error ? <>
         <p role="alert">{error}</p>
         <button type="button" className="md-btn is-small" onClick={retry}>{t('重试')}</button>
-      </> : connecting ? <p role="status">{t('正在连接节点画布…')}</p> : null}
+      </> : connecting ? <Loading label={t('正在加载画布…')} compact={false} /> : null}
       {warnings.length ? <p role="status">{warnings.join(' ')}</p> : null}
     </div> : null}
     {!connecting && imported !== null ? <button type="button" className="md-btn is-small md-project-graph-sync" disabled={busy} onClick={() => {
       if (window.confirm(t('同步会用本项目更新节点画布中的简报和分镜。继续吗？'))) void importProject(true)
-    }}>{t('同步项目')}</button> : null}
+    }}>{busy ? <Loading label={t('正在同步项目…')} /> : t('同步项目')}</button> : null}
   </section>
 })
 

@@ -1,0 +1,20 @@
+{
+ "node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js": [
+  [
+   "\t\t\t\ttarget,\n\t\t\t\terror: managementError(error)\n\t\t\t}));\n\t\t\tconst installTarget = () => settled(\"install\", spec, this.installBundle(spec, {\n\t\t\t\tsaveExact,\n\t\t\t\tenabled,\n\t\t\t\texpected: {\n",
+   "\t\t\t\ttarget,\n\t\t\t\terror: managementError(error)\n\t\t\t}));\n\t\t\tconst installTarget = (preserveSelection = false) => settled(\"install\", spec, this.installBundle(spec, {\n\t\t\t\tsaveExact,\n\t\t\t\tenabled,\n\t\t\t\texpected: {\n"
+  ],
+  [
+   "\t\t\t\t\tversion\n\t\t\t\t},\n\t\t\t\t...registry === void 0 ? {} : { registry },\n\t\t\t\t...requestId === void 0 ? {} : { requestId }\n\t\t\t}));\n\t\t\tif (this.ownerContext.get(\"hmr\") === void 0) {\n",
+   "\t\t\t\t\tversion\n\t\t\t\t},\n\t\t\t\t...registry === void 0 ? {} : { registry },\n\t\t\t\t...preserveSelection ? { preserveSelection: true } : {},\n\t\t\t\t...requestId === void 0 ? {} : { requestId }\n\t\t\t}));\n\t\t\tif (this.ownerContext.get(\"hmr\") === void 0) {\n"
+  ],
+  [
+   "\t\t\t\t\tfrom,\n\t\t\t\t\tto: version,\n\t\t\t\t\tstep: \"install\",\n\t\t\t\t\tresult: await installTarget()\n\t\t\t\t};\n\t\t\t}\n\t\t\tconst unreachable = target.kind === \"git\" ? await this.gitHostUnreachable(spec) : void 0;\n",
+   "\t\t\t\t\tfrom,\n\t\t\t\t\tto: version,\n\t\t\t\t\tstep: \"install\",\n\t\t\t\t\tresult: await installTarget(true)\n\t\t\t\t};\n\t\t\t}\n\t\t\tconst unreachable = target.kind === \"git\" ? await this.gitHostUnreachable(spec) : void 0;\n"
+  ],
+  [
+   "\t\t\t\tresult.target = name;\n\t\t\t\tresult.stage = \"enable\";\n\t\t\t\treturn this.configure(async () => {\n\t\t\t\t\tif (options?.enabled !== false) await this.selectBundle(name, true);\n\t\t\t\t\tif (Object.hasOwn(before, name) && this.ownerContext.get(\"hmr\") === void 0) return;\n\t\t\t\t\tconst selected = bundleSelection(readProfileManifest(\"dsh\", this.profile.dir)).includes(name);\n\t\t\t\t\tObject.assign(result, await this.publishAndReload(selected ? this.bundleRows(name).map((row) => row.id) : []));\n",
+   "\t\t\t\tresult.target = name;\n\t\t\t\tresult.stage = \"enable\";\n\t\t\t\treturn this.configure(async () => {\n\t\t\t\t\t// In-place updates retain the selection saved while registry checks were pending.\n\t\t\t\t\tconst activate = options?.preserveSelection\n\t\t\t\t\t\t? bundleSelection(readProfileManifest(\"dsh\", this.profile.dir)).includes(name)\n\t\t\t\t\t\t: options?.enabled !== false;\n\t\t\t\t\tif (activate) await this.selectBundle(name, true);\n\t\t\t\t\tif (Object.hasOwn(before, name) && this.ownerContext.get(\"hmr\") === void 0) return;\n\t\t\t\t\tconst selected = bundleSelection(readProfileManifest(\"dsh\", this.profile.dir)).includes(name);\n\t\t\t\t\tObject.assign(result, await this.publishAndReload(selected ? this.bundleRows(name).map((row) => row.id) : []));\n"
+  ]
+ ]
+}

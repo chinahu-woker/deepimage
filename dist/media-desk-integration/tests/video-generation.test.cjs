@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 function fixture() {
   const provider = { id: 'test', endpoint: 'https://example.com/v1/videos', model: 'test-model', apiKeyEnv: 'TEST', authHeader: 'Authorization', authPrefix: 'Bearer ', statusEndpointTemplate: 'https://example.com/v1/videos/{taskId}', taskIdPath: 'id', statusPath: 'status', videoUrlPath: 'url', errorPath: 'error.message', successStatuses: ['completed'], failureStatuses: ['failed'] }
   const tools = new Map(), get = value => ({ get: () => value })
-  const ctx = { inject() {}, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'fixture-key' } } }, get() { return { async saveFileStream({ data }) { const chunks = []; for await (const chunk of data) chunks.push(chunk); return { attachmentId: 'file-id', name: 'generated-video.mp4', bytes: Buffer.concat(chunks).length } }, fileHostPath() {} } } }
+  const ctx = { on() {}, inject() {}, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'fixture-key' } } }, get() { return { async saveFileStream({ data }) { const chunks = []; for await (const chunk of data) chunks.push(chunk); return { attachmentId: 'file-id', name: 'generated-video.mp4', bytes: Buffer.concat(chunks).length } }, fileHostPath() {} } } }
   const config = { imageProviders: get([]), videoProviders: get([provider]), defaultImageProvider: get(''), newApiAccount: get(null), timeoutMs: get(300000) }
   return { provider, tools, ctx, config }
 }

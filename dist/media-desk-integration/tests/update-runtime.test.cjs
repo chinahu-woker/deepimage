@@ -1,0 +1,111 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const vm = require('node:vm')
+const Module = require('node:module')
+const { spawn } = require('node:child_process')
+const { createHash, generateKeyPairSync, sign } = require('node:crypto')
+const { gzipSync } = require('node:zlib')
+const tar = require('tar-stream')
+const { build } = require('esbuild')
+const verifier = require('../src/release-verifier.cjs')
+const { readUpdateState } = require('../src/update-state.cjs')
+const runtimeFile = path.resolve(__dirname, '../src/update-runtime.cjs')
+const pair = generateKeyPairSync('ed25519')
+const trustedKeys = { test: pair.publicKey.export({ type: 'spki', format: 'pem' }) }
+
+async function fixture(t) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'deepoperation-update-'))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const plan = { home, name: 'desktop', version: '0.2.5', archive: path.join(home, 'update.tgz'), cliArgs: [], enabled: false }
+  const profile = path.join(home, 'profiles/desktop')
+  const root = path.join(profile, 'node_modules/dsh-media-generation')
+  await fs.mkdir(root, { recursive: true })
+  const old = JSON.stringify({ name: 'dsh-media-generation', version: '0.2.4', deepImageEdition: 'integrated' })
+  await fs.writeFile(path.join(root, 'package.json'), old)
+  await fs.writeFile(path.join(profile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['other-plugin'] } } }))
+  await fs.writeFile(path.join(profile, 'cordis.patch.yml'), 'keep: original\n')
+  const pkg = { name: 'dsh-media-generation', version: '0.2.5', deepImageEdition: 'integrated', engines: { dsh: '>=0.2.1-rc.5 <0.3.0' }, deepOperationRelease: { sequence: 9 } }
+  const files = new Map([['package.json', Buffer.from(JSON.stringify(pkg))], ['src/index.js', Buffer.from('export const value = 1')]])
+  const manifest = { schema: 1, product: pkg.name, edition: 'integrated', version: pkg.version, sequence: 9, archive: 'deepoperation-integrated-0.2.5.tgz', harness: pkg.engines.dsh, files: [...files].map(([name, bytes]) => ({ path: name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), executable: false })) }
+  const payload = Buffer.from(JSON.stringify(manifest))
+  files.set('release.signature.json', Buffer.from(JSON.stringify({ schema: 1, algorithm: 'Ed25519', keyId: 'test', payload: payload.toString('base64'), signature: sign(null, payload, pair.privateKey).toString('base64') })))
+  const pack = tar.pack(), chunks = []
+  const collect = (async () => { for await (const chunk of pack) chunks.push(chunk) })()
+  for (const [name, bytes] of files) await new Promise((resolve, reject) => pack.entry({ name: 'package/' + name, size: bytes.length, mode: 0o644 }, bytes, error => error ? reject(error) : resolve()))
+  pack.finalize(); await collect
+  await fs.writeFile(plan.archive, gzipSync(Buffer.concat(chunks)))
+  // Only substitute the trust root; all signature, archive and installed-file checks remain real.
+  const runtime = { exports: {} }
+  const localRequire = Module.createRequire(runtimeFile)
+  const load = name => name === './release-verifier.cjs' ? {
+    verifyReleaseArchive: (bytes, options) => verifier.verifyReleaseArchive(bytes, { ...options, trustedKeys }),
+    verifyEnvelope: envelope => verifier.verifyEnvelope(envelope, trustedKeys),
+  } : localRequire(name)
+  vm.runInThisContext(Module.wrap(await fs.readFile(runtimeFile, 'utf8')), { filename: runtimeFile })(runtime.exports, load, runtime, runtimeFile, path.dirname(runtimeFile))
+  const installFiles = async () => {
+    await fs.rm(root, { recursive: true, force: true })
+    for (const [name, bytes] of files) { await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true }); await fs.writeFile(path.join(root, name), bytes) }
+    return { stdout: '' }
+  }
+  return { plan, profile, root, old, install: runtime.exports.install, installFiles }
+}
+
+test('a signed update installs, preserves the disabled state and persists success', async t => {
+  const f = await fixture(t)
+  await f.install(f.plan, { run: f.installFiles })
+  assert.equal(JSON.parse(await fs.readFile(path.join(f.root, 'package.json'))).version, '0.2.5')
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.profile, 'package.json'))).dsh.profile.bundles, ['other-plugin'])
+  assert.equal((await readUpdateState(f.plan)).stage, 'succeeded')
+  assert.deepEqual((await fs.readdir(path.dirname(path.join(f.plan.home, 'deepoperation-updates/desktop/state.json')))).filter(name => name.startsWith('backup-')), [])
+})
+
+test('a failed install restores the old plugin and config and persists the failure', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.install(f.plan, { run: async () => {
+    await fs.rm(f.root, { recursive: true, force: true })
+    await fs.writeFile(path.join(f.profile, 'cordis.patch.yml'), 'broken')
+    throw new Error('simulated CLI failure')
+  } }), /已恢复.*simulated CLI failure/)
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+  assert.equal(await fs.readFile(path.join(f.profile, 'cordis.patch.yml'), 'utf8'), 'keep: original\n')
+  const state = await readUpdateState(f.plan)
+  assert.equal(state.stage, 'failed')
+  assert.match(state.message, /已恢复/)
+})
+
+test('an interrupted transaction is recovered before the next update', async t => {
+  const f = await fixture(t)
+  const backup = path.join(f.plan.home, 'deepoperation-updates/desktop/backup-interrupted')
+  await fs.mkdir(backup, { recursive: true })
+  for (const name of ['package.json', 'node_modules', 'cordis.patch.yml']) await fs.cp(path.join(f.profile, name), path.join(backup, name), { recursive: true })
+  await fs.writeFile(path.join(backup, 'journal.json'), JSON.stringify({ state: 'installing', files: ['package.json', 'node_modules', 'cordis.patch.yml'] }))
+  await fs.rm(f.root, { recursive: true, force: true })
+  await f.install(f.plan, { run: async () => {
+    assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+    return f.installFiles()
+  } })
+  assert.equal((await readUpdateState(f.plan)).stage, 'succeeded')
+})
+
+test('the shipped helper runs outside node_modules and reports preflight failure without changing the old plugin', async t => {
+  const f = await fixture(t)
+  const bundled = await build({ entryPoints: [runtimeFile], bundle: true, platform: 'node', target: 'node20', format: 'cjs', write: false })
+  const helper = path.join(f.plan.home, 'standalone.cjs')
+  await fs.writeFile(helper, bundled.outputFiles[0].contents)
+  await fs.writeFile(f.plan.archive, 'invalid archive')
+  const plan = { ...f.plan, pids: [2147483646] }
+  const planFile = path.join(f.plan.home, 'plan.json')
+  await fs.writeFile(planFile, JSON.stringify(plan))
+  const child = spawn(process.execPath, [helper, '--plan', planFile], { cwd: f.plan.home, env: { ...process.env, SystemRoot: f.plan.home }, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
+  assert.equal(code, 1)
+  assert.doesNotMatch(output, /MODULE_NOT_FOUND/)
+  assert.equal((await readUpdateState(plan)).stage, 'failed')
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+})

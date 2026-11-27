@@ -6,15 +6,17 @@ import { dirname, join, resolve } from 'node:path'
 import { access, copyFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import releaseVerification from './release-verifier.cjs'
 import uninstallRuntime from './uninstall-runtime.cjs'
+import updateState from './update-state.cjs'
 
 const apiBase = 'https://api.github.com/repos/chinahu-woker/deepimage'
 const allowedDownloadHosts = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'])
 const maxArchiveBytes = 40 * 1024 * 1024
 const maxNotesLength = 16_000
 const integratedWebsiteOrigin = 'https://deepoperation.aikna.cn'
+const integratedDownloadOrigin = 'https://download.deepoperation.aikna.cn'
 
 export const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'prepare', 'uninstall'].includes(value.action) || (value.action === 'prepare' ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'claimNotice', 'prepare', 'uninstall'].includes(value.action) || (['prepare', 'claimNotice'].includes(value.action) ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')
   return value
 } }) }
 export const updateDescriptor = { id: 'deepimage/update-request', service: 'deepImageUpdate', namespace: 'deepImageUpdate', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: updateCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#update-response', create: () => ({ parse: value => value }) } }
@@ -36,12 +38,23 @@ async function limitedBody(response, maxBytes, onProgress) {
   if (Number.isFinite(length) && length > maxBytes) throw new Error('更新文件超过大小限制。')
   if (!response.body) throw new Error('更新服务器返回空内容。')
   const chunks = []; let total = 0
-  for await (const chunk of response.body) {
-    total += chunk.byteLength
-    if (total > maxBytes) { await response.body.cancel?.().catch(() => {}); throw new Error('更新文件超过大小限制。') }
-    chunks.push(chunk)
-    onProgress?.(total)
-  }
+  const reader = response.body.getReader()
+  try {
+    while (true) {
+      let timer
+      let part
+      try {
+        part = await Promise.race([reader.read(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('下载连接连续 30 秒未收到数据，请重试。')), 30000) })])
+      } finally { clearTimeout(timer) }
+      if (part.done) break
+      const chunk = part.value
+      total += chunk.byteLength
+      if (total > maxBytes) throw new Error('更新文件超过大小限制。')
+      chunks.push(chunk)
+      onProgress?.(total)
+    }
+  } catch (error) { await reader.cancel().catch(() => {}); throw error }
+  finally { reader.releaseLock() }
   return Buffer.concat(chunks)
 }
 
@@ -99,9 +112,11 @@ async function scheduleWindowsUpdate(profile, prepared) {
   const script = join(directory, 'update.cjs')
   const plan = join(directory, 'plan.json')
   const logPath = join(directory, 'update.log')
+  const id = directory.split(/[\\/]/).pop()
   await copyFile(new URL('./update-runtime.cjs', import.meta.url), script)
   await writeFile(plan, JSON.stringify({
     home: profile.home, name: profile.name, archive: prepared.path, version: prepared.version, enabled: prepared.enabled,
+    id, logPath,
     cliArgs: ['--expose-internals', cli], pids: [process.pid, process.ppid].filter(pid => pid > 1),
   }), { mode: 0o600 })
   const log = await open(logPath, 'wx', 0o600)
@@ -112,8 +127,21 @@ async function scheduleWindowsUpdate(profile, prepared) {
     })
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
     child.unref()
+    // A spawned process may immediately fail to load. Do not tell users to exit until it is ready.
+    try {
+      const deadline = Date.now() + 10000
+      while (true) {
+        const state = await updateState.readUpdateState(profile)
+        if (state?.id === id) {
+          if (state.stage === 'failed') throw new Error(state.message)
+          if (state.stage === 'waiting-exit') break
+        }
+        if (child.exitCode !== null || child.signalCode || Date.now() >= deadline) throw new Error(`退出后更新助手未能启动，当前插件未改动。请使用官网最新安装器。日志：${logPath}`)
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+    } catch (error) { child.kill(); throw error }
   } finally { await log.close() }
-  return { ...prepared, scheduled: true, logPath }
+  return { ...prepared, scheduled: true, logPath, id }
 }
 
 function releaseNotesFromHtml(html) {
@@ -154,6 +182,19 @@ export class DeepImageUpdater extends Service {
     const bundle = bundles.find(item => item.name === 'dsh-media-generation' && item.installed)
     if (!bundle) throw new Error('当前配置不是可更新的插件安装。')
     return { edition, version: manifest.version, releaseSequence: manifest.deepOperationRelease?.sequence || 0, linked: bundle.source?.startsWith('link:') === true, enabled: bundle.enabled }
+  }
+  async updateResult() {
+    const state = await updateState.readUpdateState(this.ctx.get('profileContext'))
+    if (state && !['succeeded', 'failed'].includes(state.stage)) {
+      try {
+        if (!Number.isSafeInteger(state.helperPid) || state.helperPid <= 1) throw Object.assign(new Error(), { code: 'ESRCH' })
+        process.kill(state.helperPid, 0)
+      } catch (error) {
+        if (error.code === 'ESRCH') return { ...state, stage: 'failed', message: '更新助手意外退出，更新结果未确认。请检查当前版本；如未更新，请使用官网最新安装器重试。' }
+        throw error
+      }
+    }
+    return state
   }
   async uninstall() {
     const manager = this.ctx.pluginManager
@@ -197,7 +238,12 @@ export class DeepImageUpdater extends Service {
   async fetchIntegrated(url, origin, accept, redirects = 0) {
     const parsed = new URL(url)
     if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.username || parsed.password || parsed.hash) throw new Error('整合版更新地址不受信任。')
-    const response = await fetch(parsed, { redirect: 'manual', signal: AbortSignal.timeout(accept === 'application/octet-stream' ? 300000 : 30000), headers: { Accept: accept, 'User-Agent': 'deepOperation-updater' } })
+    const connection = new AbortController()
+    const timer = setTimeout(() => connection.abort(), 20000)
+    let response
+    try {
+      response = await fetch(parsed, { redirect: 'manual', signal: AbortSignal.any([connection.signal, AbortSignal.timeout(accept === 'application/octet-stream' ? 300000 : 30000)]), headers: { Accept: accept, 'User-Agent': 'deepOperation-updater' } })
+    } finally { clearTimeout(timer) }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location')
       await response.body?.cancel()
@@ -245,7 +291,7 @@ export class DeepImageUpdater extends Service {
         let archive
         try { archive = new URL(item.url, api.origin) } catch { throw new Error('官网更新包地址无效。') }
         if (archive.protocol !== 'https:' || archive.origin !== api.origin || archive.username || archive.password || archive.hash || archive.search || archive.pathname !== `/api/packages/file/${item.filename}`) throw new Error('官网更新包地址不受信任。')
-        candidates.push({ version: item.version, size: item.filesize, digest: item.sha256, notes: typeof item.notes === 'string' ? item.notes.slice(0, maxNotesLength) : '', releaseUrl: `${api.origin}/downloads`, downloadUrl: archive.href, origin: api.origin })
+        candidates.push({ version: item.version, size: item.filesize, digest: item.sha256, notes: typeof item.notes === 'string' ? item.notes.slice(0, maxNotesLength) : '', releaseUrl: `${api.origin}/downloads`, downloadUrl: new URL(archive.pathname, integratedDownloadOrigin).href, origin: integratedDownloadOrigin, fallbackUrl: archive.href, fallbackOrigin: api.origin })
       }
       if (!result.hasNextPage) break
       if (page === 20) throw new Error('官网版本过多，请联系维护人员。')
@@ -322,15 +368,38 @@ export class DeepImageUpdater extends Service {
   }
   async request(input) {
     if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('插件管理仅对本机用户开放。')
+    if (input.action === 'claimNotice') {
+      const release = this.availableRelease
+      if (!release || release.version !== input.version || this.preparing || this.scheduledUpdate || this.uninstallTask) return { claimed: false }
+      const directory = join(this.ctx.get('profileContext').dir, 'deepoperation-update-notices')
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      try {
+        // Only one window can claim this published version, even across host restarts.
+        await writeFile(join(directory, `${release.edition}-${release.version}`), '', { flag: 'wx', mode: 0o600 })
+        return { claimed: true }
+      } catch (error) {
+        if (error.code === 'EEXIST') return { claimed: false }
+        throw error
+      }
+    }
     if (input.action === 'progress') return { progress: this.progress || null }
     if (input.action === 'uninstall') {
       if (this.scheduledUpdate) throw new Error('已安排退出后更新，请先完成更新。')
+      const state = await this.updateResult()
+      if (state && !['succeeded', 'failed'].includes(state.stage)) throw new Error('已安排退出后更新，请先完成更新。')
       if (this.preparing) throw new Error('正在准备更新，请等待下载结束后再卸载。')
       this.uninstallTask ||= this.uninstall().catch(error => { this.uninstallTask = null; throw error })
       return this.uninstallTask
     }
     if (input.action === 'prepare') {
       if (this.scheduledUpdate) return this.scheduledUpdate
+      if (process.platform === 'win32') {
+        const state = await this.updateResult()
+        if (state && !['succeeded', 'failed'].includes(state.stage)) {
+          if (state.version !== input.version) throw new Error('已有退出后更新任务，请先完成该更新。')
+          return { version: state.version, scheduled: true, id: state.id, logPath: state.logPath }
+        }
+      }
       if (this.uninstallTask) throw new Error('插件已安排卸载。')
       if (this.preparing) throw new Error('正在准备另一个更新。')
       this.progress = { version: input.version, stage: 'starting' }
@@ -341,23 +410,37 @@ export class DeepImageUpdater extends Service {
   }
   async update(input) {
     const info = await this.installed()
-    if (input.action === 'status') return info
+    if (input.action === 'status') return { ...info, updateState: await this.updateResult() }
     const latest = info.edition === 'integrated' ? await this.latestIntegrated() : await this.latest(info)
     if (!latest) throw new Error('没有找到可验证的版本，请检查 Release 安装包。')
     const newer = compareVersions(latest.version, info.version) > 0
-    if (input.action === 'check') return { ...info, latest: latest.version, available: newer && !info.linked, notes: latest.notes, releaseUrl: latest.releaseUrl || `https://github.com/chinahu-woker/deepimage/releases/tag/${encodeURIComponent(latest.tag)}` }
+    if (input.action === 'check') {
+      const available = newer && !info.linked
+      this.availableRelease = available ? { edition: info.edition, version: latest.version } : null
+      return { ...info, latest: latest.version, available, notes: latest.notes, releaseUrl: latest.releaseUrl || `https://github.com/chinahu-woker/deepimage/releases/tag/${encodeURIComponent(latest.tag)}` }
+    }
     if (info.linked) throw new Error('当前为本地开发链接，请更新源码后重启开发预览。')
     if (!newer || latest.version !== input.version) throw new Error('更新版本已变化，请重新检查。')
     const url = latest.downloadUrl || `https://github.com/chinahu-woker/deepimage/releases/download/${encodeURIComponent(latest.tag)}/${encodeURIComponent(latest.name)}`
-    const response = info.edition === 'integrated' ? await this.fetchIntegrated(url, latest.origin, 'application/octet-stream') : await this.fetchGithub(url, 'application/octet-stream')
-    const headerLength = Number(response.headers.get('content-length'))
-    const encoding = response.headers.get('content-encoding')
-    const total = latest.size ?? ((!encoding || encoding === 'identity') && Number.isSafeInteger(headerLength) && headerLength > 0 ? headerLength : null)
-    const reportDownload = received => { this.progress = { version: latest.version, stage: 'downloading', received, total } }
-    reportDownload(0)
-    const bytes = await limitedBody(response, maxArchiveBytes, reportDownload)
+    const download = async (address, origin) => {
+      const response = info.edition === 'integrated' ? await this.fetchIntegrated(address, origin, 'application/octet-stream') : await this.fetchGithub(address, 'application/octet-stream')
+      const headerLength = Number(response.headers.get('content-length'))
+      const encoding = response.headers.get('content-encoding')
+      const total = latest.size ?? ((!encoding || encoding === 'identity') && Number.isSafeInteger(headerLength) && headerLength > 0 ? headerLength : null)
+      const reportDownload = received => { this.progress = { version: latest.version, stage: 'downloading', received, total } }
+      reportDownload(0)
+      const bytes = await limitedBody(response, maxArchiveBytes, reportDownload)
+      if ((latest.size !== null && bytes.length !== latest.size) || createHash('sha256').update(bytes).digest('hex') !== latest.digest) throw new Error('更新包校验失败，请稍后重试。')
+      return bytes
+    }
+    let bytes
+    try { bytes = await download(url, latest.origin) }
+    catch (error) {
+      if (!latest.fallbackUrl) throw error
+      try { bytes = await download(latest.fallbackUrl, latest.fallbackOrigin) }
+      catch (fallback) { throw new Error(`CDN 和备用下载均失败，请检查网络后重试。${fallback.message}`, { cause: error }) }
+    }
     this.progress = { version: latest.version, stage: 'verifying' }
-    if ((latest.size !== null && bytes.length !== latest.size) || createHash('sha256').update(bytes).digest('hex') !== latest.digest) throw new Error('更新包校验失败，请稍后重试。')
     if (info.edition === 'integrated') await releaseVerification.verifyReleaseArchive(bytes, { expectedVersion: latest.version, currentVersion: info.version, minimumSequence: info.releaseSequence })
     this.progress = { version: latest.version, stage: 'preparing' }
     const directory = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')

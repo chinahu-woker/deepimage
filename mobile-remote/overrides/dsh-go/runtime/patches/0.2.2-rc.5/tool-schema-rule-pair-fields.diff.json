@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-tools/lib/shared-DGx6D7zk.js": [
+  [
+   "\t\t\tcontinue;\n\t\t}\n\t\tconst schemaType = type;\n\t\tfor (const [key, types] of KEYWORD_TYPES) if (Object.hasOwn(node, key) && !types.includes(schemaType)) violations.push(`${path}.${key} is not supported on type \"${schemaType}\"`);\n\t\tswitch (schemaType) {\n\t\t\tcase \"object\": {\n\t\t\t\tconst properties = Object.hasOwn(node, \"properties\") ? node.properties : void 0;\n",
+   "\t\t\tcontinue;\n\t\t}\n\t\tconst schemaType = type;\n\t\tfor (const { 0: key, 1: types } of KEYWORD_TYPES) if (Object.hasOwn(node, key) && !types.includes(schemaType)) violations.push(`${path}.${key} is not supported on type \"${schemaType}\"`);\n\t\tswitch (schemaType) {\n\t\t\tcase \"object\": {\n\t\t\t\tconst properties = Object.hasOwn(node, \"properties\") ? node.properties : void 0;\n"
+  ]
+ ]
+}

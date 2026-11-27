@@ -1,17 +1,27 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/painting.dart';
+
+import '../runtime/runtime_state.dart';
+import '../diagnostics/app_error_log.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/l10n.dart';
 import '../remote/link_status.dart';
 import '../remote/relay/dsh_remote_backend.dart';
+import 'android_features.dart';
 import 'app_info.dart';
 import '../remote/relay/relay_backend.dart';
 import '../remote/relay/webrtc_peer.dart';
 import '../remote/secret_store.dart';
+import '../ui/studio/studio_newapi.dart' show studioDirectAccountEnabled, studioNewApiOrigin;
+import 'studio_account_state.dart';
 import '../remote/ssh/ssh_host_config.dart';
 import '../remote/ssh/ssh_transport.dart';
 import 'sessions_state.dart';
@@ -21,6 +31,8 @@ export '../remote/link_status.dart' show HostLinkStatus, HostLinkPhase, HostLink
 export '../remote/ssh/ssh_transport.dart' show PresentedHostKey;
 export '../remote/relay/relay_backend.dart' show RelayHost, RelayTrust, RelayUser;
 export '../remote/ssh/ssh_host_config.dart';
+
+export '../remote/secret_store.dart' show secretStoreProvider;
 
 /// The three kinds of DSH host the app can talk to.
 enum HostKind { local, ssh, relay }
@@ -88,7 +100,6 @@ String _short(String name) {
 // ── Secrets ──────────────────────────────────────────────────────────────────
 
 /// Keystore-backed in the app; tests override with [MemorySecretStore].
-final secretStoreProvider = Provider<SecretStore>((ref) => SecureSecretStore());
 
 // ── Saved SSH hosts ──────────────────────────────────────────────────────────
 
@@ -186,6 +197,12 @@ class HostsController extends Notifier<HostsState> {
       await put(SshSecrets.passphraseKey(id), secrets.passphrase);
       await _secrets.delete(SshSecrets.passwordKey(id));
     }
+    // A failure writing the credential the person just entered must be
+    // reported as that failure, not hidden behind unrelated token cleanup.
+    await put(
+      SshSecrets.attachTokenKey(id),
+      config.dshMode == SshDshMode.attachOnly ? secrets.attachToken?.trim() : null,
+    );
   }
 
   Future<SshSecrets> loadSecrets(String id) async {
@@ -201,6 +218,7 @@ class HostsController extends Notifier<HostsState> {
       password: await get(SshSecrets.passwordKey(id)),
       privateKey: await get(SshSecrets.privateKeyKey(id)),
       passphrase: await get(SshSecrets.passphraseKey(id)),
+      attachToken: await get(SshSecrets.attachTokenKey(id)),
     );
   }
 
@@ -208,7 +226,12 @@ class HostsController extends Notifier<HostsState> {
   Future<void> removeSsh(String id) async {
     await _loaded;
     await _persist([...state.ssh.where((h) => h.id != id)]);
-    for (final key in [SshSecrets.passwordKey(id), SshSecrets.privateKeyKey(id), SshSecrets.passphraseKey(id)]) {
+    for (final key in [
+      SshSecrets.passwordKey(id),
+      SshSecrets.privateKeyKey(id),
+      SshSecrets.passphraseKey(id),
+      SshSecrets.attachTokenKey(id),
+    ]) {
       try {
         await _secrets.delete(key);
       } catch (_) {}
@@ -266,11 +289,47 @@ class RemoteAutoConnectController extends Notifier<bool> {
 
 final remoteAutoConnectProvider = NotifierProvider<RemoteAutoConnectController, bool>(RemoteAutoConnectController.new);
 
+/// Reduces history payloads on supporting Remote Hosts, never live events.
+/// Changes apply to the next client, so an active turn is not interrupted.
+class RemoteCompactHistoryController extends Notifier<bool> {
+  static const prefsKey = 'remote_compact_history';
+  late Future<void> _loaded;
+
+  @override
+  bool build() {
+    _loaded = _load();
+    return false;
+  }
+
+  Future<void> get ready => _loaded;
+
+  Future<void> _load() async {
+    try {
+      final stored = (await SharedPreferences.getInstance()).getBool(prefsKey);
+      if (stored != null && ref.mounted) state = stored;
+    } catch (_) {}
+  }
+
+  Future<void> set(bool value) async {
+    await _loaded;
+    if (!ref.mounted) return;
+    state = value;
+    try {
+      await (await SharedPreferences.getInstance()).setBool(prefsKey, value);
+    } catch (_) {}
+  }
+}
+
+final remoteCompactHistoryProvider = NotifierProvider<RemoteCompactHistoryController, bool>(
+  RemoteCompactHistoryController.new,
+);
+
 /// Which host the chat, session list and new chats use. Persisted.
 class ActiveHostController extends Notifier<HostRef> {
   static const prefsKey = 'active_host';
   bool _touched = false;
   late Future<void> _loaded;
+  HostRef _studioComputer = HostRef.local;
 
   @override
   HostRef build() {
@@ -291,7 +350,13 @@ class ActiveHostController extends Notifier<HostRef> {
       final prefs = await SharedPreferences.getInstance();
       final restored = HostRef.decode(prefs.getString(prefsKey));
       final autoConnect = prefs.getBool(RemoteAutoConnectController.prefsKey) ?? true;
-      if (!_touched && owner.mounted && autoConnect) state = restored;
+      if (!_touched && owner.mounted && (AppInfo.deepOperationRelay ? restored.kind == HostKind.relay : autoConnect)) {
+        if (AppInfo.studioLocalRuntime) {
+          _studioComputer = restored;
+        } else {
+          state = restored;
+        }
+      }
     } catch (_) {
       // No preferences backend (tests): stay on 本机.
     }
@@ -299,12 +364,34 @@ class ActiveHostController extends Notifier<HostRef> {
 
   /// Switches hosts. The open conversation belongs to the old host, so the
   /// chat goes back to "新对话".
-  void select(HostRef host) {
+  void select(HostRef host) => _select(host, remember: true);
+
+  /// The phone is the Studio's launch surface. Visiting it doesn't forget the
+  /// computer the person last paired or selected.
+  void showStudioComputer(bool computer, {Set<String>? allowedHosts}) {
+    final selected = computer && (allowedHosts == null || allowedHosts.contains(_studioComputer.id));
+    _select(selected ? _studioComputer : HostRef.local, remember: false);
+  }
+
+  void _select(HostRef host, {required bool remember}) {
+    if (AppInfo.remoteOnly && host.kind == HostKind.ssh) return;
     _touched = true;
-    if (host == state && host.name == state.name) return;
-    final changed = host != state;
-    state = host;
-    if (changed) ref.read(currentSessionProvider.notifier).select(null);
+    if (host != state || host.name != state.name) {
+      final changed = host != state;
+      state = host;
+      if (changed) {
+        final session = ref.read(currentSessionProvider.notifier);
+        if (AppInfo.studioLocalRuntime) {
+          session.switchStudioHost(host);
+        } else {
+          session.select(null);
+        }
+      }
+    } else if (!AppInfo.studioLocalRuntime) {
+      return;
+    }
+    if (!remember || AppInfo.studioLocalRuntime && host.isLocal) return;
+    if (AppInfo.studioLocalRuntime) _studioComputer = host;
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setString(prefsKey, host.encode()))
@@ -316,9 +403,10 @@ class ActiveHostController extends Notifier<HostRef> {
   /// relay account): leave one in use for 本机, and drop one only saved for
   /// the next launch (with 连接上次使用的主机 off, this launch never used it).
   Future<void> forget(bool Function(HostRef host) gone) async {
+    if (AppInfo.studioLocalRuntime && gone(_studioComputer)) _studioComputer = HostRef.local;
     if (gone(state)) {
       select(HostRef.local);
-      return;
+      if (!AppInfo.studioLocalRuntime) return;
     }
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -348,7 +436,7 @@ class RelayServerController extends Notifier<String?> {
       final saved = prefs.getString(prefsKey);
       if (_touched || saved == null || saved.isEmpty) return;
       // The first Android release prefilled an example origin.
-      if (AppInfo.remoteOnly && saved == 'https://remote.example.com') return;
+      if (AppInfo.deepOperationRelay) return;
       state = saved;
     } catch (_) {}
   }
@@ -364,26 +452,76 @@ class RelayServerController extends Notifier<String?> {
     } catch (_) {}
   }
 
-  /// Back to the build's default relay (each server keeps its own sign-in).
-  Future<void> useDefault() async {
-    await _set(null);
-    ref.invalidate(relayAccountProvider);
-  }
+  /// Back to dsh.r2049.cn (each server keeps its own sign-in).
+  Future<void> useDefault() => ref.read(_relayServerActionsProvider).useDefault();
 
-  Future<void> selectNewApiServer(String server) async {
-    ref.read(readListCredentialEpochProvider.notifier).advance();
-    await _set(DshRemoteRelayBackend.normalizeServer(server));
-    ref.invalidate(relayAccountProvider);
-  }
+  /// Switches to [server] after the person selects it or agrees to a pairing code;
+  /// each Server keeps its own sign-in. Throws [HostLinkError] when invalid.
+  Future<void> useServer(String server) => ref.read(_relayServerActionsProvider).useServer(server);
+
+  Future<void> selectNewApiServer(String server) => ref.read(_relayServerActionsProvider).selectNewApiServer(server);
 
   /// Switches to [server] (normalized; throws [HostLinkError] when invalid)
   /// and signs in there with email + password.
+  Future<void> loginWithPassword({required String server, required String email, required String password}) =>
+      ref.read(_relayServerActionsProvider).loginWithPassword(server: server, email: email, password: password);
+}
+
+// Commands need their own Ref: the backend watches the server state, so the
+// server notifier cannot read/invalidate its downstream providers. This provider
+// does not watch the selection and remains alive when a login sheet closes.
+final _relayServerActionsProvider = Provider<_RelayServerActions>(_RelayServerActions.new);
+
+class _RelayServerActions {
+  _RelayServerActions(this.ref);
+
+  final Ref ref;
+  int _operation = 0;
+
+  bool _owns(int operation, String? selection) =>
+      ref.mounted && operation == _operation && ref.read(relayServerProvider) == selection;
+
+  Future<void> useDefault() async {
+    final operation = ++_operation;
+    await ref.read(relayServerProvider.notifier)._set(null);
+    if (_owns(operation, null)) ref.invalidate(relayAccountProvider);
+  }
+
+  Future<void> selectNewApiServer(String server) {
+    ref.read(readListCredentialEpochProvider.notifier).advance();
+    if (server == defaultRelayServer && ref.read(relayServerProvider) == null) {
+      ++_operation;
+      return Future.value();
+    }
+    return useServer(server);
+  }
+
+  Future<void> useServer(String server) async {
+    final origin = DshRemoteRelayBackend.normalizeServer(server);
+    final selection = origin == defaultRelayServer ? null : origin;
+    final operation = ++_operation;
+    await ref.read(relayServerProvider.notifier)._set(selection);
+    if (_owns(operation, selection)) ref.invalidate(relayAccountProvider);
+  }
+
   Future<void> loginWithPassword({required String server, required String email, required String password}) async {
     ref.read(readListCredentialEpochProvider.notifier).advance();
     final origin = DshRemoteRelayBackend.normalizeServer(server);
-    await _set(origin == defaultRelayServer ? null : origin);
-    await ref.read(relayBackendProvider).loginWithPassword(email.trim(), password);
-    ref.invalidate(relayAccountProvider);
+    final selection = origin == defaultRelayServer ? null : origin;
+    final operation = ++_operation;
+    await ref.read(relayServerProvider.notifier)._set(selection);
+    // Persistence may yield to another server action, including A -> B -> A.
+    // Never resolve a retired request against the newly selected backend.
+    if (!_owns(operation, selection)) {
+      throw HostLinkError(HostLinkErrorKind.other, appL10n.remoteSignInCancelled);
+    }
+    final backend = ref.read(relayBackendProvider);
+    await backend.loginWithPassword(email.trim(), password);
+    // The captured account may have completed successfully after selection
+    // changed. Keep that result, but do not rebuild/cancel its successor login.
+    if (_owns(operation, selection) && identical(backend, ref.read(relayBackendProvider))) {
+      ref.invalidate(relayAccountProvider);
+    }
   }
 }
 
@@ -394,11 +532,33 @@ final relayServerProvider = NotifierProvider<RelayServerController, String?>(Rel
 /// The relay client (`packages/dsh_remote`) for the chosen server. Tests
 /// override with a fake; [UnavailableRelayBackend] turns the native relay off.
 final relayBackendProvider = Provider<RelayBackend>((ref) {
+  final selected = ref.watch(relayServerProvider);
+  final server = selected ?? (AppInfo.deepOperationRelay ? defaultRelayServer : null);
+  if (AppInfo.deepOperationRelay) {
+    try {
+      DshRemoteRelayBackend.normalizeServer(server!);
+    } on HostLinkError {
+      return const UnavailableRelayBackend();
+    }
+  }
+  final history = ref.read(remoteCompactHistoryProvider.notifier);
   final backend = DshRemoteRelayBackend(
     secrets: ref.watch(secretStoreProvider),
-    serverUrl: ref.watch(relayServerProvider) ?? (AppInfo.remoteOnly ? defaultRelayServer : null),
+    serverUrl: server,
     clientVersion: AppInfo.version.split('+').first,
-    peerConnector: flutterPeerConnector,
+    // flutter_webrtc has no HarmonyOS implementation: straight to the relay,
+    // not two handshakes that fail on the way there.
+    direct: !AppInfo.deepOperationRelay,
+    peerConnector: !AppInfo.deepOperationRelay && ref.watch(webRtcAvailableProvider) ? flutterPeerConnector : null,
+    loadCompactHistory: () async {
+      await history.ready;
+      return ref.read(remoteCompactHistoryProvider);
+    },
+  );
+  ref.listen<bool>(
+    remoteCompactHistoryProvider,
+    (_, enabled) => backend.compactHistory = enabled,
+    fireImmediately: true,
   );
   // The old default-off preference no longer controls automatic transport selection.
   unawaited(
@@ -414,6 +574,8 @@ typedef UrlOpener = Future<bool> Function(Uri url);
 
 final urlOpenerProvider = Provider<UrlOpener>(
   (ref) => (url) async {
+    // HarmonyOS's url_launcher answers the in-app mode with a developer's toast.
+    if (Platform.operatingSystem == 'ohos') return launchUrl(url, mode: LaunchMode.externalApplication);
     try {
       return await launchUrl(url, mode: LaunchMode.inAppBrowserView);
     } catch (_) {
@@ -433,6 +595,7 @@ class RelayAccountState {
     this.loginUrl,
     this.refreshing = false,
     this.hostsFailed = false,
+    this.sessionExpired = false,
     this.error,
   });
 
@@ -453,6 +616,7 @@ class RelayAccountState {
   /// The last host listing failed: [hosts] is stale, or empty without
   /// meaning "no hosts".
   final bool hostsFailed;
+  final bool sessionExpired;
   final String? error;
 
   bool get signedIn => user != null;
@@ -472,6 +636,7 @@ class RelayAccountState {
     Uri? Function()? loginUrl,
     bool? refreshing,
     bool? hostsFailed,
+    bool? sessionExpired,
     String? Function()? error,
   }) => RelayAccountState(
     available: available,
@@ -483,6 +648,7 @@ class RelayAccountState {
     loginUrl: loginUrl != null ? loginUrl() : this.loginUrl,
     refreshing: refreshing ?? this.refreshing,
     hostsFailed: hostsFailed ?? this.hostsFailed,
+    sessionExpired: sessionExpired ?? this.sessionExpired,
     error: error != null ? error() : this.error,
   );
 }
@@ -496,6 +662,9 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
 
   @override
   Future<RelayAccountState> build() async {
+    final direct = studioDirectAccountEnabled
+        ? ref.watch(studioAccountProvider.select((state) => state.value?.identity))
+        : null;
     final backend = ref.watch(relayBackendProvider);
     _cancelPendingLogin();
     ref.onDispose(_cancelPendingLogin);
@@ -505,13 +674,29 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     try {
       user = await backend.currentUser();
     } catch (_) {
-      // Unreadable credentials (or no Keystore, in tests): signed out.
+      // A locked or temporarily unavailable store cannot prove that a
+      // Studio device has no session. Keep it retryable on foreground resume.
+      if (AppInfo.studioLocalRuntime) rethrow;
       return base;
     }
-    if (user == null) return base.copyWith(providers: await _loginProviders(backend));
+    if (user == null || studioDirectAccountEnabled && (direct == null || user.accountIdentity != direct)) {
+      return AppInfo.deepOperationRelay ? base : base.copyWith(providers: await _loginProviders(backend));
+    }
     try {
       return base.copyWith(user: () => user, hosts: await backend.listHosts());
     } catch (_) {
+      // A cold-start refresh may have retired the stored session while
+      // listing hosts. A network error leaves its local credentials intact.
+      try {
+        if (await backend.currentUser() == null) {
+          return base.copyWith(
+            sessionExpired: true,
+            providers: AppInfo.deepOperationRelay ? const [] : await _loginProviders(backend),
+          );
+        }
+      } catch (_) {
+        // Storage can be temporarily unavailable while the device unlocks.
+      }
       return base.copyWith(user: () => user, hostsFailed: true);
     }
   }
@@ -527,10 +712,19 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     session?.cancel();
   }
 
-  Future<void> _signedOut(int epoch, RelayBackend backend) async {
-    state = AsyncData(
-      _now.copyWith(user: () => null, hosts: const [], loggingIn: false, loginUrl: () => null, refreshing: false),
+  Future<void> _signedOut(int epoch, RelayBackend backend, {bool expired = false}) async {
+    if (expired) ref.read(readListCredentialEpochProvider.notifier).advance();
+    final signedOut = _now.copyWith(
+      user: () => null,
+      hosts: const [],
+      loggingIn: false,
+      loginUrl: () => null,
+      refreshing: false,
+      hostsFailed: false,
+      sessionExpired: expired,
     );
+    state = AsyncData(signedOut);
+    if (AppInfo.deepOperationRelay) return;
     final providers = await _loginProviders(backend);
     if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(providers: providers));
   }
@@ -578,7 +772,14 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
       });
       if (!_isCurrent(epoch, backend)) return;
       state = AsyncData(
-        _now.copyWith(user: () => user, hosts: hosts, hostsFailed: failed, loggingIn: false, loginUrl: () => null),
+        _now.copyWith(
+          user: () => user,
+          hosts: hosts,
+          hostsFailed: failed,
+          loggingIn: false,
+          loginUrl: () => null,
+          sessionExpired: false,
+        ),
       );
     } catch (e) {
       if (!_isCurrent(epoch, backend)) return;
@@ -613,7 +814,7 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
   /// After the relay refused the login: back to the login card if the
   /// account really is signed out.
   Future<void> recheck() async {
-    if (_now.loggingIn) return;
+    if (_now.loggingIn || !_now.signedIn) return;
     final backend = _backend;
     final epoch = _epoch;
     final RelayUser? user;
@@ -622,11 +823,13 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     } catch (_) {
       return; // unreadable credentials don't prove a sign-out
     }
-    if (_isCurrent(epoch, backend) && user == null) await _signedOut(epoch, backend);
+    if (_isCurrent(epoch, backend) && user == null && _now.signedIn) {
+      await _signedOut(epoch, backend, expired: true);
+    }
   }
 
   Future<void> refresh() async {
-    if (!_now.signedIn) return;
+    if (!_now.signedIn || _now.refreshing) return;
     final backend = _backend;
     final epoch = _epoch;
     state = AsyncData(_now.copyWith(refreshing: true));
@@ -637,7 +840,9 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     } catch (_) {
       if (!_isCurrent(epoch, backend)) return;
       await recheck();
-      if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(refreshing: false, hostsFailed: true));
+      if (_isCurrent(epoch, backend) && _now.signedIn) {
+        state = AsyncData(_now.copyWith(refreshing: false, hostsFailed: true));
+      }
     }
   }
 }
@@ -645,3 +850,81 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
 final relayAccountProvider = AsyncNotifierProvider<RelayAccountController, RelayAccountState>(
   RelayAccountController.new,
 );
+
+/// Keep the original phone storage namespace when the computer service changes.
+final studioAccountScopeProvider = Provider<String?>((ref) {
+  if (!AppInfo.studioLocalRuntime) return null;
+  if (studioDirectAccountEnabled) {
+    final identity = ref.watch(studioAccountProvider.select((state) => state.value?.identity));
+    if (identity == null) return null;
+    final storageOrigin = studioNewApiOrigin.origin == 'https://token.aikna.cn'
+        ? 'https://distance.aikna.cn'
+        : studioNewApiOrigin.origin;
+    return jsonEncode([storageOrigin, identity]);
+  }
+  final user = ref.watch(relayAccountProvider.select((state) => state.value?.user));
+  final origin = ref.watch(relayServerProvider) ?? defaultRelayServer;
+  return user == null ? null : jsonEncode([origin, user.accountIdentity ?? user.id]);
+});
+
+(String, String) studioAccountParts(String scope) {
+  final [origin, account] = (jsonDecode(scope) as List).cast<String>();
+  return (origin, account);
+}
+
+/// Native home changes are physical transactions: finish an obsolete request
+/// before activating a newer account, even when its provider was disposed.
+class StudioWorkspaceQueue {
+  Future<void> _tail = Future.value();
+  Future<void> run(Future<void> Function() action) {
+    final next = _tail.catchError((Object _) {}).then((_) => action());
+    _tail = next.catchError((Object _) {});
+    return next;
+  }
+}
+
+final studioWorkspaceQueueProvider = Provider<StudioWorkspaceQueue>((_) => StudioWorkspaceQueue());
+
+final studioWorkspaceAccessProvider = FutureProvider<bool>((ref) async {
+  final scope = ref.watch(studioAccountScopeProvider);
+  if (scope == null) return false;
+  // First install must create the rootfs before any home directory is claimed.
+  final installed = ref.watch(localRuntimeProvider.select((runtime) => runtime.status.installedVersion != null));
+  final store = ref.watch(secretStoreProvider);
+  var allowed = false;
+  final revision = ref.read(studioAccountProvider.notifier).sessionRevision;
+  bool current() =>
+      ref.mounted &&
+      ref.read(studioAccountScopeProvider) == scope &&
+      ref.read(studioAccountProvider.notifier).sessionRevision == revision;
+  await ref.read(studioWorkspaceQueueProvider).run(() async {
+    if (!current()) return;
+    const key = 'studio.local.workspace-owner';
+    var original = await store.read(key);
+    if (!current()) return;
+    if (original == null) {
+      await store.write(key, scope);
+      original = scope;
+    }
+    if (!current()) return;
+    if (installed) {
+      final (origin, _) = studioAccountParts(scope);
+      String legacy;
+      try {
+        legacy = jsonEncode([origin, studioAccountParts(original).$2]);
+      } catch (_) {
+        legacy = jsonEncode([origin, original]);
+      }
+      String digest(String value) => sha256.convert(utf8.encode(value)).toString();
+      await ref.read(runtimeBridgeProvider).selectAccountWorkspace(digest(scope), legacy: digest(legacy));
+      if (!current()) return;
+      ref.invalidate(localRuntimeLogsProvider);
+      appErrorLog.clear();
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+    }
+    allowed = current();
+  });
+  return allowed;
+}, retry: (_, _) => null);

@@ -3,6 +3,8 @@ package app.deepoperation.mobile.runtime
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
+import org.json.JSONArray
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
@@ -30,7 +32,7 @@ object AppAuthGuest {
     private const val WEB_PATCH_ARG = "--patch /etc/dsh-app/dsh-web.patch.yml"
     private const val DSH_WEB = "/usr/local/bin/dsh web"
 
-    val PATCH_YAML = """# dsh-app: subscription sign-in (ChatGPT, Claude). The DSH App rewrites this directory at every
+    val PATCH_YAML = """# dsh-app: subscription sign-in (ChatGPT, Claude). The deepOperation App rewrites this directory at every
 # engine start and passes this file with --patch on normal launches (never in safe mode). Edits do
 # not survive.
 - insert:
@@ -51,7 +53,7 @@ object AppAuthGuest {
 
     /**
      * Copies the bridge modules, then writes the overlay; files already up to date are left alone.
-     * False (and no overlay file) when anything could not be written, so the launch leaves it out.
+     * False when anything could not be written, so this launch leaves it out; cleanup is best effort.
      */
     fun writeFiles(context: Context, rootfs: File): Boolean {
         val patch = file(rootfs)
@@ -63,12 +65,52 @@ object AppAuthGuest {
                 val bytes = context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
                 writeIfChanged(File(dir, name), bytes)
             }
+            // A profile bundle is editable. A --patch insert would be a later,
+            // read-only layer and would reject the account's service sync.
+            val profile = File(rootfs, "root/.dsh/profiles/web")
+            val media = File(profile, "node_modules/deepoperation-media-builtin")
+            for (name in listOf("src/index.mjs", "data/models.json", "LICENSE", "package.json", "cordis.patch.yml")) {
+                val file = File(media, name)
+                file.parentFile!!.mkdirs()
+                val bytes = context.assets.open("flutter_assets/assets/engine/media/$name").use { it.readBytes() }
+                writeIfChanged(file, bytes)
+            }
+            val manifest = File(profile, "package.json")
+            val document = if (manifest.isFile) JSONObject(manifest.readText()) else JSONObject()
+                .put("name", "deepoperation-profile-web").put("private", true).put("dependencies", JSONObject())
+            val dsh = document.optJSONObject("dsh") ?: JSONObject().also { document.put("dsh", it) }
+            val settings = dsh.optJSONObject("profile") ?: JSONObject().also { dsh.put("profile", it) }
+            val bundles = settings.optJSONArray("bundles") ?: JSONArray()
+                .put("@deepseek-ai/dsh-base").put("@deepseek-ai/dsh-web-app").also { settings.put("bundles", it) }
+            if ((0 until bundles.length()).none { bundles.optString(it) == "deepoperation-media-builtin" }) {
+                bundles.put("deepoperation-media-builtin")
+                writeIfChanged(manifest, (document.toString(2) + "\n").toByteArray())
+            }
             writeIfChanged(patch, PATCH_YAML.toByteArray())
             true
         } catch (_: Exception) {
             patch.delete()
             false
         }
+    }
+
+    /** SIWC is optional: a failed copy must not remove the existing auth overlay. */
+    fun writeSiwcFiles(context: Context, rootfs: File): Boolean = try {
+        val modules = context.assets.list("$ASSET_DIR/siwc").orEmpty().filter { it.endsWith(".mjs") }
+        if (!modules.containsAll(listOf("store.mjs", "oauth.mjs", "provider.mjs"))) {
+            throw IOException("SIWC assets are incomplete")
+        }
+        val dir = File(rootfs, "${GUEST_DIR.removePrefix("/")}/siwc")
+        if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) && !dir.mkdir()) {
+            throw IOException("could not create SIWC asset directory")
+        }
+        for (name in modules) {
+            val bytes = context.assets.open("$ASSET_DIR/siwc/$name").use { it.readBytes() }
+            writeIfChanged(File(dir, name), bytes)
+        }
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /** Sibling temp file renamed over [target]; only a regular file is compared (never a link or FIFO). */

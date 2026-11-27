@@ -1,0 +1,15 @@
+{
+  "usageStatsTitle": "发送匿名使用统计",
+  "usageStatsSection": "改进 deepOperation",
+  "usageStatsFooter": "这个开关只控制 deepOperation 自身的统计：各功能使用次数、模型回复报告的 token 数、版本、手机品牌和型号、系统版本，不含对话、导入内容、文件和账号；它不控制 Google ML Kit SDK 的统计。",
+  "usageNoticeBody": "默认关闭，可自愿开启并随时关闭。",
+  "usageUpgradeNotice": "使用统计默认关闭，由你决定是否开启。",
+  "usageV4Welcome": "使用统计默认关闭，开启后按日汇总用量。",
+  "usageV4Notice": "使用统计须自愿开启，关闭后停止所有上报并清空待发数据。",
+  "usageUpgradeLearn": "了解",
+  "usageUpgradeOff": "关闭",
+  "usageStatsAndroidFooter": "这个开关只控制 deepOperation 自身的统计：各功能使用次数、模型回复报告的 token 数、版本、手机品牌和型号、系统版本，不含对话、导入内容、文件和账号；它不控制 Google ML Kit SDK 的统计。 Android 还按日汇总前台及首次参与统计、启动和远程连接结果与耗时区间，以及模型用量、插件执行、引导和系统确认的异常退出。关闭会清空未上报的数据。",
+  "usageStatsUnavailable": "此版本未配置统计服务，不采集或上传使用统计。",
+  "errorSyncTitle": "同步错误报告",
+  "errorSyncDisclosure": "默认关闭。开启后向 deepOperation 转发服务同步错误类型、错误码、应用版本及代码位置，用于排查问题；报告关联当前账号，不含对话、文件或错误原文。关闭会停止上报并清空待发报告，已上传报告保留最多 30 天。"
+}

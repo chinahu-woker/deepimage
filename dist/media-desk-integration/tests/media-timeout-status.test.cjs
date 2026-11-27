@@ -7,7 +7,7 @@ const path = require('node:path')
   const tools = new Map()
   const provider = { id: 'test', endpoint: 'https://example.com/v1/generate', model: 'model', apiKeyEnv: 'TEST_KEY', authHeader: 'Authorization', authPrefix: 'Bearer ', imageUrlPath: 'data.0.url', imageBase64Path: 'data.0.b64_json', statusEndpointTemplate: 'https://example.com/v1/tasks/{taskId}', taskIdPath: 'id', statusPath: 'status', videoUrlPath: 'url', errorPath: 'error.message', successStatuses: ['completed'], failureStatuses: ['failed', 'expired'] }
   const get = value => ({ get: () => value })
-  const ctx = { inject() {}, get() { return { async saveFileStream({ data }) { for await (const chunk of data) void chunk; return { id: 'file' } } } }, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'test-key' } } } }
+  const ctx = { on() {}, inject() {}, get() { return { async saveFileStream({ data }) { for await (const chunk of data) void chunk; return { id: 'file' } } } }, tools: { register(tool) { tools.set(tool.name, tool) } }, credentials: { async resolve() { return { value: 'test-key' } } } }
   const bundle = fs.readFileSync(path.join(__dirname, '../cordis.patch.yml'), 'utf8')
   const bundleTimeout = Number(bundle.match(/^\s+timeoutMs:\s*(\d+)\s*$/m)?.[1])
   assert.equal(bundleTimeout, 300000)

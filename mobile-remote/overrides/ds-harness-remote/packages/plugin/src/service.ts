@@ -91,13 +91,15 @@ export class HostPluginRuntime {
     private readonly pluginRoutes?: (peer?: unknown) => PluginRouteDispatcher | undefined,
     /** Host `schedule` service; absent on Hosts whose composition omits reminders. */
     private readonly schedule?: ScheduleCreateService,
+    private readonly configurePeer?: (deviceId: string, gateway: LocalTypertGateway) => LocalTypertGateway,
   ) {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
     this.codex = new CodexRemoteDomain(config.codex, logger)
     this.acp = new AcpRemoteGateway(config.acp ?? { enabled: false, backends: [] }, logger, undefined, undefined, () => this.terminalEnabled, this.terminalSpawner)
     this.connections = new ConnectionController(this.identities, (context, send) => {
-      const peerGateway = this.localGateway?.createPeer?.() ?? this.localGateway
+      const local = this.localGateway?.createPeer?.() ?? this.localGateway
+      const peerGateway = local && this.configurePeer ? this.configurePeer(context.peerDeviceId, local) : local
       const harnessRemote = peerGateway?.supportsCarrier === true
         ? new HarnessRemoteBridge(
             peerGateway,

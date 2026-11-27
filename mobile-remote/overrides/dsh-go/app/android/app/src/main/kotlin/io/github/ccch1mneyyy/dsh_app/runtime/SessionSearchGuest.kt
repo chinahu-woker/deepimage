@@ -23,7 +23,7 @@ object SessionSearchGuest {
     private const val DSH_WEB = "/usr/local/bin/dsh web"
 
     // l10n:keep guest config comment
-    val PATCH_YAML = """# dsh-app: message search (搜索对话). The DSH App rewrites this file at every engine start and
+    val PATCH_YAML = """# dsh-app: message search (搜索对话). The deepOperation App rewrites this file at every engine start and
 # passes it with --patch on normal launches (never in safe mode). Edits do not survive.
 - id: session-query-sqlite
   config:
@@ -42,7 +42,7 @@ object SessionSearchGuest {
 
     fun file(rootfs: File) = File(rootfs, PATCH.removePrefix("/"))
 
-    /** Writes the overlay; false (and no file) when it could not be written, so the launch leaves it out. */
+    /** Writes the overlay; false when it could not be written, so this launch leaves it out. Cleanup is best effort. */
     fun writeFiles(rootfs: File): Boolean {
         val target = file(rootfs)
         return try {

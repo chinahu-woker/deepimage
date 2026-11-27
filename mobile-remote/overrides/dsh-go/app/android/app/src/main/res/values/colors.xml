@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match the Do. page before Flutter paints its handwritten entrance. -->
+    <color name="launch_background_top">#FFFAF7F0</color>
+    <color name="launch_background_bottom">#FFFAF7F0</color>
+    <!-- The splash icon's backdrop (windowSplashScreenIconBackgroundColor): one step off the page
+         colour. Android 12+ draws an animated icon 1.2x larger (192dp) when this is transparent or
+         equal to the splash colour; any other value keeps it in the 160dp square the app's first
+         frame uses. It isn't drawn behind an adaptive icon, and one step off the page wouldn't
+         show if a system drew it anyway. -->
+    <color name="launch_icon_ground">#FFFAF7F1</color>
+</resources>

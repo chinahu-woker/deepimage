@@ -6,6 +6,18 @@ import test from 'node:test'
 import MediaDesk from '../media-desk/src/host.js'
 import { createHarnessDelegate } from '../media-desk/src/harness-delegate.js'
 import { Store } from '../media-desk/src/store.js'
+import { applyOps } from '../media-desk/src/ops.js'
+import { bindHarnessTurn, createHarnessSessions } from '../media-desk/src/harness-sessions.js'
+
+function workspaceRegistry() {
+  const archived = new Set()
+  return {
+    get archivedSessionIds() { return [...archived] },
+    create: async path => ({ id: 'workbench-workspace', path }),
+    archiveSession: async id => { archived.add(id) },
+    unarchiveSession: async id => { archived.delete(id) },
+  }
+}
 
 test('native tools work without a browser and keep owner, attachment and retry boundaries', async t => {
   const home = await mkdtemp(join(tmpdir(), 'workbench-tools-'))
@@ -105,7 +117,8 @@ test('each project keeps its scoped Harness session, choice of model and matched
   const selected = []
   const requests = []
   const controller = {
-    async create() {
+    async create(args) {
+      assert.equal(args.workspaceId, 'workbench-workspace')
       const sessionId = 'native-' + agents.size
       const events = []
       agents.set(sessionId, { id: sessionId, model: { select: args => selected.push(args) }, session: { snapshotEvents: () => events }, whenIdle: async () => {} })
@@ -116,13 +129,20 @@ test('each project keeps its scoped Harness session, choice of model and matched
       requests.push(args)
       const { requestId } = args
       const events = agents.get(args.sessionId).session.snapshotEvents()
-      events.push({ type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } },
-        { type: 'assistant/message', data: { turn: requests.length, message: { source: { model: 'native-model' }, content: [{ type: 'thinking', text: 'private' }, { type: 'text', text: requestId }] } } },
+      events.push({ type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } })
+      const target = /bind-to-(one|two)/.exec(args.content[0].text)?.[1]
+      if (target) {
+        events.push({ type: 'assistant/message', data: { turn: requests.length, message: { content: [{ type: 'tool-call', id: 'edit-' + requestId, name: 'workbench_edit' }] } } },
+          { type: 'tool/result', data: { turn: requests.length, message: { toolCallId: 'edit-' + requestId, content: [{ type: 'text', text: JSON.stringify({ receipts: [{ kind: 'item', target, text: 'updated' }] }) }] } } })
+      }
+      events.push({ type: 'assistant/message', data: { turn: requests.length, message: { source: { model: 'native-model' }, content: [{ type: 'thinking', text: 'private' }, { type: 'text', text: requestId }] } } },
         { type: 'turn/end', data: { turn: requests.length, reason: { kind: 'completed' } } })
     },
   }
-  const ctx = { agents, sessionController: controller, get: key => key === 'tools' ? { schemas: agent => [{ name: 'visible-for-' + agent.id }] } : undefined }
+  const registry = workspaceRegistry()
+  const ctx = { agents, workspaceRegistry: registry, sessionController: controller, get: key => key === 'tools' ? { schemas: agent => [{ name: 'visible-for-' + agent.id }] } : undefined }
   const delegate = createHarnessDelegate(ctx, store)
+  t.after(() => delegate.dispose())
   const input = { projectId: 'one', selection: { provider: 'native', model: 'native-model' }, message: '/harness 执行任务' }
   const answers = await Promise.all(['first', 'second'].map(turnId => delegate({ ...input, turnId })))
   assert.deepEqual(answers.map(r => r.reply), ['first', 'second'])
@@ -130,7 +150,98 @@ test('each project keeps its scoped Harness session, choice of model and matched
   assert.equal(selected[1].model, 'native-model')
   assert.ok(requests.every(r => r.mode === 'queue' && r.content[0].text.includes('"projectId":"one"')))
   const reopened = createHarnessDelegate(ctx, store)
+  t.after(() => reopened.dispose())
   assert.match((await reopened({ projectId: 'one', message: '/harness tools' })).reply, /visible-for-native-0/)
   assert.match((await reopened({ projectId: 'two', message: '/harness tools' })).reply, /visible-for-native-1/)
   assert.equal(requests.length, 2)
+
+  const extra = await delegate({ projectId: 'one', threadId: 'other', message: '/harness tools' })
+  await store.mutate('chat records', s => {
+    s.chat.push({ id: 'main-message', role: 'assistant', itemId: 'one', harnessSessionId: answers[0].sessionId },
+      { id: 'thread-message', role: 'assistant', itemId: 'one', threadId: 'other', harnessSessionId: extra.sessionId },
+      { id: 'unrelated', role: 'user', itemId: 'two', text: 'keep' })
+  }, { undoable: false })
+  const bound = structuredClone((await store.read()).harnessSessions)
+  await store.mutate('delete content', s => applyOps(s, [{ op: 'delete_item', id: 'one' }]))
+  const deleted = await new Store(root).read()
+  assert.ok(deleted.chat.every(row => row.itemId !== 'one'))
+  assert.equal(deleted.chat.find(row => row.id === 'unrelated').text, 'keep')
+  assert.deepEqual(Object.keys(deleted.harnessSessions), ['project/two'])
+  assert.deepEqual(new Set(registry.archivedSessionIds), new Set([answers[0].sessionId, extra.sessionId]))
+  await store.undoLast()
+  assert.deepEqual((await new Store(root).read()).harnessSessions, bound)
+  assert.equal((await store.read()).chat.filter(row => row.itemId === 'one').length, 2)
+  assert.deepEqual(registry.archivedSessionIds, [])
+
+  await store.mutate('clear one thread', s => { delete s.harnessSessions['project/one/other'] }, { undoable: false })
+  assert.deepEqual(registry.archivedSessionIds, [extra.sessionId])
+  await reopened({ projectId: 'one', threadId: 'other', message: '/harness tools' })
+  assert.notEqual((await store.read()).harnessSessions['project/one/other'], extra.sessionId)
+  assert.deepEqual(registry.archivedSessionIds, [extra.sessionId])
+  const homes = await Promise.all(['one', 'two'].map(id => delegate({ message: '/harness bind-to-' + id, turnId: 'home-' + id })))
+  assert.notEqual(homes[0].sessionId, homes[1].sessionId)
+  const homeState = await store.read()
+  assert.equal(homeState.harnessSessions.home, undefined)
+  assert.equal(homeState.harnessSessionOwners[homes[0].sessionId].key, 'project/one')
+  assert.equal(homeState.harnessSessionOwners[homes[1].sessionId].key, 'project/two')
+})
+
+test('existing linked sessions migrate without touching ordinary Harness sessions; home turns bind to their content', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'workbench-session-migration-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new Store(root)
+  await store.mutate('fixture', s => {
+    s.items = [{ id: 'one', title: 'content' }]
+    s.harnessSessions = { 'project/one': 'old-main', 'project/deleted/thread': 'old-thread' }
+    s.chat = [{ id: 'old-message', itemId: 'one', harnessSessionId: 'old-unbound' }]
+  }, { undoable: false })
+  const registry = workspaceRegistry()
+  const sessions = createHarnessSessions({ workspaceRegistry: registry, sessionController: { rename: async () => {} } }, store)
+  t.after(() => sessions.dispose())
+  await sessions.ready
+  const migrated = await new Store(root).read()
+  assert.deepEqual(migrated.harnessSessions, {})
+  assert.equal(migrated.chat[0].id, 'old-message')
+  assert.deepEqual(new Set(registry.archivedSessionIds), new Set(['old-main', 'old-thread', 'old-unbound']))
+  assert.ok(!registry.archivedSessionIds.includes('ordinary-user-session'))
+  const state = { harnessSessions: { home: 'new-home' }, harnessSessionOwners: { 'new-home': { key: 'home', workspaceId: 'workspace' } } }
+  bindHarnessTurn(state, { harnessSessionId: 'new-home', itemId: 'one' })
+  assert.deepEqual(state.harnessSessions, { 'project/one': 'new-home' })
+  assert.deepEqual(state.harnessSessionOwners['new-home'], { key: 'project/one', workspaceId: 'workspace' })
+  state.harnessSessions.home = 'another-home'
+  bindHarnessTurn(state, { harnessSessionId: 'another-home', itemId: 'one' })
+  assert.deepEqual(state.harnessSessions, { 'project/one': 'new-home' })
+  assert.equal(state.harnessSessionOwners['another-home'].key, 'project/one')
+  await store.mutate('sample conversation', s => {
+    s.items.push({ id: 'sample-content', title: 'sample', sample: true })
+    s.chat.push({ id: 'sample-chat', itemId: 'sample-content', text: 'sample conversation' })
+    s.harnessSessions['project/sample-content/thread'] = 'sample-session'
+    s.harnessSessionOwners['sample-session'] = { key: 'project/sample-content/thread', workspaceId: 'workspace' }
+  }, { undoable: false })
+  await store.mutate('clear samples', s => applyOps(s, [{ op: 'clear_samples' }]))
+  const cleared = await new Store(root).read()
+  assert.ok(cleared.chat.every(row => row.itemId !== 'sample-content'))
+  assert.equal(cleared.harnessSessions['project/sample-content/thread'], undefined)
+  assert.ok(registry.archivedSessionIds.includes('sample-session'))
+})
+
+test('temporary host cleanup failures do not fail committed content writes or poison future delegation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'workbench-session-retry-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new Store(root)
+  await store.mutate('fixture', s => {
+    s.harnessSessions = { home: 'old-home' }
+  }, { undoable: false })
+  const registry = workspaceRegistry()
+  const archive = registry.archiveSession
+  registry.archiveSession = async () => { throw new Error('temporary storage failure') }
+  const sessions = createHarnessSessions({ workspaceRegistry: registry }, store)
+  t.after(() => sessions.dispose())
+  await sessions.ready
+  await store.mutate('unrelated content', s => { s.items.push({ id: 'other', title: 'saved' }) })
+  assert.equal((await new Store(root).read()).items.find(r => r.id === 'other').title, 'saved')
+  registry.archiveSession = archive
+  await store.mutate('retry cleanup', () => {}, { undoable: false })
+  assert.deepEqual(registry.archivedSessionIds, ['old-home'])
+  assert.equal((await sessions.workspace()).id, 'workbench-workspace')
 })

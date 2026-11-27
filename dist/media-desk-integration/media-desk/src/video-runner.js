@@ -151,7 +151,10 @@ export class VideoRunner {
         }
         const source = [item.title, item.body].filter(Boolean).join('\n\n').slice(0, 4000)
         if (expected && ((shot.prompt || shot.visual) !== expected.prompt || project.ratio !== expected.ratio || shot.seconds !== expected.duration || source !== expected.source)) throw Object.assign(new Error('工作台内容或分镜已更改，请重新同步画布后再生成。'), { status: 409, code: 'STALE_CANVAS_BINDING' })
-        const referenceItem = { creativeReferences: expected?.references ?? item.creativeReferences }
+        const references = expected?.references ?? item.creativeReferences ?? []
+        const frame = !expected?.referenceMedia && shot.src && !references.some(row => row.kind === 'image' && row.src === shot.src)
+          ? { kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` } : null
+        const referenceItem = { creativeReferences: frame ? [...references, frame] : references }
         const referenceError = referenceLimitError(expected?.referenceMedia ?? referenceItem.creativeReferences ?? [], { requireDuration: false })
         if (referenceError) throw Object.assign(new Error(referenceError), { status: 400 })
         const activeVersionId = getActiveVideoVersionId(shot)

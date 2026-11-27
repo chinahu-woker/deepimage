@@ -155,8 +155,7 @@ function Rail({ items, data, onArrange, onUnschedule }) {
           setOver(false)
           const id = event.dataTransfer.getData(TYPE)
           const item = items.find(row => row.id === id)
-          if (item?.publication) void onUnschedule(item)
-          else if (item?.scheduledAt) dispatchOps([{ op: 'schedule_item', id, scheduledAt: null }], { label: t('取消排期') })
+          if (item?.scheduledAt && item.status !== 'published') void onUnschedule(item)
         }}
       >
         <header className="md-tile-head"><h2>{t('待排期')}</h2><span className="md-tile-meta">{t('拖到日历上')}</span></header>
@@ -207,7 +206,8 @@ function ScheduleLayout({ items, sourceItems, publishing, data }) {
 
 export function ScheduleView({ publishing }) {
   useLang()
-  const items = useDesk(s => s.state.items)
+  const sourceItems = useDesk(s => s.state.items)
+  const items = React.useMemo(() => sourceItems.filter(item => !item.imported), [sourceItems])
   return publishing ? <ConnectedSchedule publishing={publishing} items={items} /> : <ScheduleLayout items={items} sourceItems={items} />
 }
 

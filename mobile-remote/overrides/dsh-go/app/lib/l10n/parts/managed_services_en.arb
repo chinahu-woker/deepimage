@@ -1,0 +1,10 @@
+{
+  "studioAccountServices": "Account and services",
+  "studioSearchManaged": "Managed by server",
+  "studioSearchReady": "Web search is ready",
+  "studioSearchDisabled": "Web search has not been enabled by the administrator",
+  "studioSearchManagedHint": "Web search is managed by the relay server. No API key is needed; configuration updates sync automatically.",
+  "studioSearchFailed": "Search configuration could not sync. Try again.",
+  "studioPaymentLaunchFailed": "Could not open checkout. Check that a browser, Alipay or WeChat is installed, then try again.",
+  "studioPaymentRefreshed": "Balance and subscriptions refreshed. Check the credited payment records."
+}

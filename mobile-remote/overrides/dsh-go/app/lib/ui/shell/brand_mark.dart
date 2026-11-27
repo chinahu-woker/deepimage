@@ -1,23 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
-import '../../state/app_info.dart';
-import '../theme/theme.dart';
-import 'brand_glyph.g.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// The deepOperation pixel mark.
-///
-/// Vector paths generated from the brand masters in `assets/brand/`
-/// (`brand_glyph.g.dart`, by `tool/make_brand_mark.py`), in the launcher icon's
-/// 108 grid, so the mark and the themed launcher layer
-/// (`android/app/src/main/res/drawable/ic_launcher_monochrome.xml`) never drift
-/// apart.
-///
-/// - By default the colour glyph: soft blue and lilac glass, one tuning for light
-///   pages and one for dark, picked by the theme.
-/// - [color]: one flat tint (a quiet footer, white on the poster card).
-/// - [tile]: the launcher tile, the glyph on the icon's gradient rounded square.
-class BrandMark extends StatelessWidget {
+import '../../state/app_info.dart';
+import '../../state/app_icon_state.dart';
+import '../theme/theme.dart';
+
+/// deepOperation's Do. mark in its theme, a single tint, or its launcher tile.
+class BrandMark extends ConsumerWidget {
   const BrandMark({super.key, this.size = 28, this.color, this.tile = false});
 
   /// Height of the glyph (its width is [aspect] × this), or the side of the tile when
@@ -31,85 +22,32 @@ class BrandMark extends StatelessWidget {
   final bool tile;
 
   /// Width / height of the glyph.
-  static const aspect = BrandGlyph.aspect;
+  static const aspect = 1.0;
 
   /// The glyph's visual centre, the area centroid of its ink, as fractions of its
   /// width and height from the top left. A little below the box's centre: the body
   /// carries the weight.
-  static final visualCentre = Offset(
-    (BrandGlyph.centroid.dx - BrandGlyph.box.left) / BrandGlyph.box.width,
-    (BrandGlyph.centroid.dy - BrandGlyph.box.top) / BrandGlyph.box.height,
-  );
-
-  /// How far to move a glyph of height [size] so its visual centre, not its box,
-  /// sits on the centre of the space it is centred in.
-  static Offset opticalShift(double size) =>
-      Offset((0.5 - visualCentre.dx) * size * aspect, (0.5 - visualCentre.dy) * size);
+  static const visualCentre = Offset(.5, .5);
+  static Offset opticalShift(double size) => Offset.zero;
 
   @override
-  Widget build(BuildContext context) {
-    final style = tile
-        ? _Style.tile
-        : color != null
-        ? _Style.mono
-        : Theme.of(context).brightness == Brightness.dark
-        ? _Style.dark
-        : _Style.light;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final icon = ref.watch(appIconProvider).value?.current ?? AppIcon.mist;
     return Semantics(
       label: AppInfo.wordmark,
       image: true,
-      child: CustomPaint(
-        size: tile ? Size.square(size) : Size(size * aspect, size),
-        painter: _BrandPainter(style, color),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * .235),
+        child: Image.asset(
+          'assets/do/launcher-${icon.name}.jpg',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+        ),
       ),
     );
   }
-}
-
-enum _Style { light, dark, mono, tile }
-
-class _BrandPainter extends CustomPainter {
-  const _BrandPainter(this.style, this.color);
-
-  final _Style style;
-  final Color? color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    if (style == _Style.tile) {
-      const box = BrandGlyph.tileBox;
-      canvas.scale(size.width / box.width, size.height / box.height);
-      canvas.translate(-box.left, -box.top);
-      canvas.drawPath(BrandGlyph.tile, Paint()..shader = BrandGlyph.tileFill);
-      _glass(canvas, dark: true);
-    } else {
-      const box = BrandGlyph.box;
-      canvas.scale(size.height / box.height);
-      canvas.translate(-box.left, -box.top);
-      if (style == _Style.mono) {
-        final paint = Paint()..color = color!;
-        canvas.drawPath(BrandGlyph.body, paint);
-        canvas.drawPath(BrandGlyph.bubble, paint);
-      } else {
-        _glass(canvas, dark: style == _Style.dark);
-      }
-    }
-    canvas.restore();
-  }
-
-  /// The colour glyph: the tail's gradient over the whole silhouette, the fin (behind
-  /// the stem) and the belly (in front of it) over that, then the bubble.
-  static void _glass(Canvas canvas, {required bool dark}) {
-    canvas
-      ..drawPath(BrandGlyph.body, Paint()..shader = dark ? BrandGlyph.tailDark : BrandGlyph.tailLight)
-      ..drawPath(BrandGlyph.fin, Paint()..shader = dark ? BrandGlyph.finDark : BrandGlyph.finLight)
-      ..drawPath(BrandGlyph.belly, Paint()..shader = dark ? BrandGlyph.bellyDark : BrandGlyph.bellyLight)
-      ..drawPath(BrandGlyph.bubble, Paint()..shader = dark ? BrandGlyph.bubbleDark : BrandGlyph.bubbleLight);
-  }
-
-  @override
-  bool shouldRepaint(_BrandPainter old) => old.style != style || old.color != color;
 }
 
 /// The glyph and a wordmark on one line.
@@ -146,14 +84,13 @@ class BrandLockup extends StatelessWidget {
   final Color? glyphColor;
 
   /// Glyph height / word size.
-  static const glyphScale = 1.25;
+  static const glyphScale = 1.0;
 
   /// Gap between the glyph and the word / word size.
   static const gapScale = 0.36;
 
-  /// x-height and cap height of the system sans, in ems (Roboto: 1082 and 1456 of
-  /// 2048 units).
-  static const xHeight = 0.528;
+  /// Optical alignment with the lowercase and uppercase bands of the wordmark, in ems.
+  static const xHeight = 0.55;
   static const capHeight = 0.711;
 
   /// Height above the baseline of the line the glyph centres on, for [label] set at

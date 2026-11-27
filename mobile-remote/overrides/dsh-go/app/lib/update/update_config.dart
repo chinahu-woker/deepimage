@@ -20,6 +20,10 @@
 ///   replaces the public GitHub accelerator list (empty string = none).
 library;
 
+import 'package:flutter/services.dart' show appFlavor;
+
+import '../state/app_info.dart';
+
 /// GitHub repository the releases live in.
 const updateRepo = 'ccch1mneyyy/dsh-go';
 
@@ -152,7 +156,12 @@ const _betaTokenDefine = String.fromEnvironment('DSH_BETA_CHANNEL_TOKEN');
 const _betaOriginDefine = String.fromEnvironment('DSH_BETA_CHANNEL_ORIGIN', defaultValue: updateMirrorOrigin);
 
 /// The configuration the app ships with (see the library comment for overrides).
-UpdateSources defaultUpdateSources() => const bool.fromEnvironment('DEEP_REMOTE_ONLY') ? const UpdateSources(useGithubApi: false, mirrors: []) : buildUpdateSources(
+const studioUpdateOrigin = String.fromEnvironment('DEEP_UPDATE_ORIGIN', defaultValue: 'https://deepoperation.aikna.cn');
+
+UpdateSources defaultUpdateSources() => AppInfo.deepOperationRelay ? UpdateSources(
+  feed: (AppInfo.allowsServiceTransport(Uri.parse(studioUpdateOrigin)) ? Uri.parse(studioUpdateOrigin) : Uri.parse('https://deepoperation.aikna.cn')).resolve('/api/packages/android/${appFlavor == 'x64' ? 'x64' : 'arm64'}'),
+  useGithubApi: false, mirrors: const [],
+) : buildUpdateSources(
   mirror: _mirrorDefine,
   feed: _feedDefine == _unset ? null : _feedDefine,
   accelerators: _mirrorsDefine == _unset ? null : _mirrorsDefine,

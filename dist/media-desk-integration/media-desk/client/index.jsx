@@ -1,9 +1,10 @@
 // dsh-media-desk 浏览器半片：侧栏入口 + main 全局面板。
 import React from 'react'
+import brandMark from '../../assets/do-mark.svg'
 import { ProjectHome } from './projects.jsx'
 import { ChatDock } from './chat.jsx'
 import { ContentView } from './content.jsx'
-import { captureFiles, captureUrl, dispatchOps, loadDesk, setDesk, undo, useDesk, watchProduction } from './desk.js'
+import { captureFiles, captureUrl, dispatchOps, getDesk, loadDesk, setDesk, undo, useDesk, watchProduction } from './desk.js'
 import { InsightsView } from './insights.jsx'
 import { StyleView } from './style.jsx'
 import { ScheduleView } from './schedule.jsx'
@@ -12,13 +13,24 @@ import { Studio } from './studio.jsx'
 import css from './styles.css'
 import { subscribeLang, t, useLang } from './i18n.js'
 import { Dialog, FormDialog, Icon, IconButton, Toast } from './ui.jsx'
+import { Loading } from './loading.jsx'
 
 export { relayVideoInputs } from '../../src/video-pricing.js'
 export { connectErrorNotices } from './desk.js'
 
 const PANEL_ID = 'deepoperation'
-export function openGateway() {
-  setDesk({ view: 'tools', focusId: null, settingsOpen: false, gatewayRequest: {} })
+export function openPluginUpdates() {
+  setDesk({ view: 'tools', focusId: null, settingsOpen: 'management' })
+}
+
+export function openGateway(options = {}) {
+  const { view, focusId, loginReturn } = getDesk()
+  setDesk({ view: 'login', settingsOpen: false, gatewayRequest: { rememberPassword: options?.rememberPassword }, loginReturn: view === 'login' ? loginReturn : { view, focusId } })
+}
+
+export function finishLogin() {
+  const destination = getDesk().loginReturn || { view: 'home', focusId: null }
+  setDesk({ ...destination, gatewayRequest: null, loginReturn: null })
 }
 
 const NAV = [
@@ -115,12 +127,15 @@ function SampleBadge() {
   )
 }
 
-function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, SkillManager, publishing }) {
+function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing }) {
   // 切换语言时整棵树重新渲染
   useLang()
   const ready = useDesk(s => Boolean(s.state))
   const error = useDesk(s => s.error)
-  const view = useDesk(s => s.view)
+  const selectedView = useDesk(s => s.view)
+  const loginReturn = useDesk(s => s.loginReturn)
+  const isLogin = selectedView === 'login'
+  const view = isLogin ? loginReturn?.view || 'home' : selectedView
   const dockOpen = useDesk(s => s.dockOpen)
   const canUndo = useDesk(s => s.canUndo)
   const settingsOpen = useDesk(s => s.settingsOpen)
@@ -183,10 +198,11 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, S
   const showDock = dockOpen && allowDock
   const Active = VIEWS[view]
   return (
-    <div className={`md-root ${narrow ? 'is-narrow' : ''} ${width < 780 ? 'is-compact' : ''} ${showDock ? 'has-dock' : ''}`} ref={rootRef}>
+    <div className={`md-root ${narrow ? 'is-narrow' : ''} ${width < 780 ? 'is-compact' : ''} ${showDock && !isLogin ? 'has-dock' : ''}`} ref={rootRef}>
       <style>{css}</style>
       <div className="md-ambient" aria-hidden="true" />
-      <div className={`md-main ${focused ? 'is-project-open' : creationHome ? 'is-creation-home' : ''}`}>
+      {isLogin && OperationLogin ? <main className="md-login-panel"><OperationLogin loginRequest={gatewayRequest} onAuthenticated={finishLogin} /></main> : null}
+      <div className={`md-main ${focused ? 'is-project-open' : creationHome ? 'is-creation-home' : ''}`} hidden={isLogin}>
         <header className="md-topbar" data-window-drag="">
           <nav className="md-nav" aria-label={t('工作台导航')}>
             {NAV.filter(entry => entry.id !== 'publish' || PublishWorkspace).filter(entry => entry.id !== 'tools' || OperationTools).map(entry => (
@@ -207,27 +223,30 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, S
             {Active ? <Active key={view} publishing={publishing} SkillManager={SkillManager} /> : null}
             {(visitedPanels.includes('content') || view === 'content') ? <div className="md-retained-content" hidden={view !== 'content'}><ContentView publishing={publishing} PlatformPost={PlatformPost} /></div> : null}
             {PublishWorkspace && (visitedPanels.includes('publish') || view === 'publish') ? <div className="md-integrated-panel md-account-page" hidden={view !== 'publish'}><PublishWorkspace mode="accounts" /></div> : null}
-            {OperationTools && (visitedPanels.includes('tools') || view === 'tools') ? <div className="md-integrated-panel" hidden={view !== 'tools'}><OperationTools active={view === 'tools'} openSettings={settingsOpen} onSettingsOpened={() => setDesk({ settingsOpen: false })} gatewayRequest={gatewayRequest} onGatewayOpened={() => setDesk({ gatewayRequest: null })} WorkbenchSettings={SettingsPanel} defaultModels={DefaultModels} /></div> : null}
-          </> : <div className="md-loading"><span className="md-shimmer">{t('正在铺开灵感…')}</span></div>}
+            {OperationTools && (visitedPanels.includes('tools') || view === 'tools') ? <div className="md-integrated-panel" hidden={view !== 'tools'}><OperationTools active={!isLogin && view === 'tools'} openSettings={settingsOpen} onSettingsOpened={() => setDesk({ settingsOpen: false })} onLogin={openGateway} WorkbenchSettings={SettingsPanel} defaultModels={DefaultModels} /></div> : null}
+          </> : <div className="md-loading"><Loading label={t('正在铺开灵感…')} compact={false} /></div>}
         </main>
         {ready ? <Studio /> : null}
       </div>
-      {ready && showDock ? <ChatDock /> : null}
-      {ready ? <CaptureDialog /> : null}
-      <FormDialog />
+      <div className="md-retained-ui" hidden={isLogin}>
+        {ready && showDock ? <ChatDock /> : null}
+        {ready ? <CaptureDialog /> : null}
+        <FormDialog />
+      </div>
       <Toast />
     </div>
   )
 }
 
-function PanelIcon({ size }) {
-  return <Icon name="scatter" size={size} />
+function PanelIcon({ size = 24 }) {
+  const mask = `url(${JSON.stringify(brandMark)}) center / contain no-repeat`
+  return <span aria-hidden="true" style={{ display: 'inline-block', flexShrink: 0, width: size, height: size, transform: 'scale(1.25)', backgroundColor: 'currentColor', mask, WebkitMask: mask }} />
 }
 
 export const inject = ['slots']
 
-export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, SkillManager, publishing } = {}) {
-  const DeskPanel = () => <Desk DefaultModels={DefaultModels} PublishWorkspace={PublishWorkspace} PlatformPost={PlatformPost} OperationTools={OperationTools} SkillManager={SkillManager} publishing={publishing} />
+export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing } = {}) {
+  const DeskPanel = () => <Desk DefaultModels={DefaultModels} PublishWorkspace={PublishWorkspace} PlatformPost={PlatformPost} OperationTools={OperationTools} OperationLogin={OperationLogin} SkillManager={SkillManager} publishing={publishing} />
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, DeskPanel))
   // 侧栏的名字只在注册时读一次，换语言时重新注册
   ctx.effect(() => {

@@ -90,6 +90,16 @@ test('a project uses its narrative style and can reuse shots from older drafts',
   assert.equal(reused.shots[0].prompt, prompt)
 })
 
+test('reusing saved artwork preserves its files, edited text and per-shot timing without inference', async () => {
+  const source = [{ visual: '已编辑画面'.repeat(80), voice: '原口播', seconds: 4, prompt: 'motion '.repeat(300), src: 'media-desk/files/first.png' },
+    { visual: '第二镜', voice: '结束语', seconds: 9, prompt: 'closing', src: 'media-desk/files/second.png' }]
+  const reused = await createVideoStoryboard({ state, item: { ...item, production: { article: '已完成稿件', shots: source } }, settings,
+    options: { source: 'production', ratio: '9:16', seconds: 5, preserveTiming: true }, callText: () => assert.fail('saved shots must be reused') })
+  assert.deepEqual(reused.shots.map(shot => [shot.seconds, shot.src]), source.map(shot => [shot.seconds, shot.src]))
+  assert.equal(reused.shots[0].visual, source[0].visual)
+  assert.equal(reused.shots[0].prompt, source[0].prompt)
+})
+
 
 test('reference windows cover the entire five-minute video and bounded samples include the end of long recordings', async () => {
   const { referenceWindows } = await import('../media-desk/src/openfilm-reference.js')

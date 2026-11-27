@@ -1,12 +1,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <!-- Only the optional background protection uses approximate location. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The live activity (notify/LiveActivity.kt): Android 16 QPR1+ promotes it to a Live Update.
          Normal, granted at install; older systems skip a permission they don't define. -->
@@ -16,6 +24,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Composer voice input (voice/VoicePlugin.kt), asked for on the first tap of the mic. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Remote 扫码配对电脑 (ui/remote/pairing_page.dart, mobile_scanner), asked for when the
+         scanner opens; the photo and paste paths work without it. Never required. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- TODO(targetSdk >= 30): package visibility hides recognition services from
          SpeechRecognizer.isRecognitionAvailable unless declared; add to <queries>:
          <intent><action android:name="android.speech.RecognitionService" /></intent> -->
@@ -40,8 +53,8 @@
     <!-- libadb-android declares no targetSdk, so the merger implies READ_PHONE_STATE ("读取手机状态");
          nothing here reads it. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
-    <!-- flutter_webrtc's AudioSwitch asks for these; DSH Remote's direct path is data only and
-         never routes audio. -->
+    <!-- flutter_webrtc's AudioSwitch asks for these; DSH Remote is data only and must not
+         manage system audio routing. Its native audio module uses media attributes (webrtc_peer.dart). -->
     <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
 
@@ -56,6 +69,23 @@
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
         android:networkSecurityConfig="@xml/network_security_config">
+        <receiver android:name="app.deepoperation.mobile.push.AnnouncementReceiver" android:exported="false">
+            <intent-filter><action android:name="com.alibaba.push2.action.NOTIFICATION_OPENED" /></intent-filter>
+            <intent-filter><action android:name="com.alibaba.push2.action.NOTIFICATION_REMOVED" /></intent-filter>
+            <intent-filter><action android:name="com.alibaba.sdk.android.push.RECEIVE" /></intent-filter>
+        </receiver>
+        <activity android:name="app.deepoperation.mobile.push.AnnouncementPopupActivity"
+            android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <meta-data android:name="com.xiaomi.push.id" android:value="id=${pushXiaomiId}" tools:node="${pushXiaomiIdNode}" />
+        <meta-data android:name="com.xiaomi.push.key" android:value="id=${pushXiaomiKey}" tools:node="${pushXiaomiKeyNode}" />
+        <meta-data android:name="com.huawei.hms.client.appid" android:value="appid=${pushHuaweiId}" tools:node="${pushHuaweiIdNode}" />
+        <meta-data android:name="com.hihonor.push.app_id" android:value="${pushHonorId}" tools:node="${pushHonorIdNode}" />
+        <meta-data android:name="com.vivo.push.app_id" android:value="${pushVivoId}" tools:node="${pushVivoIdNode}" />
+        <meta-data android:name="com.vivo.push.api_key" android:value="${pushVivoKey}" tools:node="${pushVivoKeyNode}" />
+        <meta-data android:name="com.oppo.push.key" android:value="${pushOppoKey}" tools:node="${pushOppoKeyNode}" />
+        <meta-data android:name="com.oppo.push.secret" android:value="${pushOppoSecret}" tools:node="${pushOppoSecretNode}" />
+        <meta-data android:name="com.meizu.push.id" android:value="${pushMeizuId}" tools:node="${pushMeizuIdNode}" />
+        <meta-data android:name="com.meizu.push.key" android:value="${pushMeizuKey}" tools:node="${pushMeizuKeyNode}" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -152,7 +182,7 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
 
-        <!-- 分享码: dshgo:// links and .dshgo files, handed to MainActivity's own task
+        <!-- App links, share codes and knowledge documents, handed to MainActivity's own task
              (links/LinkTrampolineActivity.kt → links/LinksPlugin.kt). https App Links need an
              assetlinks.json on the landing domain first (docs/design/share-codes.md §6). -->
         <activity
@@ -175,6 +205,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/vnd.dshgo+json" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
             </intent-filter>
         </activity>
 
@@ -209,7 +246,81 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <activity
+            android:name=".companion.CompanionAssistantUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name=".companion.CompanionAssistantService"
+            android:exported="true"
+            android:label="@string/companion_assistant_label"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/companion_assistant" />
+        </service>
+        <service
+            android:name=".companion.CompanionAssistantSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".companion.CompanionAssistantRecognitionService"
+            android:exported="true"
+            android:permission="android.permission.RECORD_AUDIO">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data android:name="android.speech" android:resource="@xml/companion_assistant_recognition" />
+        </service>
+
+        <!-- The privileged gate starts only this inert receiver. Ordinary apps cannot launch it. -->
+        <activity
+            android:name=".phone.background.BackgroundProbeActivity"
+            android:exported="true"
+            android:permission="android.permission.INJECT_EVENTS"
+            android:process=":input_probe"
+            android:launchMode="standard"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Local self-check only: App UID starts this fixed inert target on its leased display. -->
+        <activity
+            android:name=".phone.selfcheck.PhoneSelfCheckTargetActivity"
+            android:exported="false"
+            android:launchMode="standard"
+            android:taskAffinity="${applicationId}.phone.selfcheck"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
+        <!-- The explicit companion switch enables this component. No separate process or FGS. -->
+        <service android:name=".companion.NoticeListener"
+            android:enabled="false"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- Quick Settings tile 「新对话」 (tile/NewChatTileService.kt). -->
+        <!-- Same cached Flutter engine; explicit default-off companion residency. -->
+        <service
+            android:name=".companion.CompanionAlwaysOnService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled companion conversation and inline replies" />
+        </service>
+        <receiver android:name=".phone.CompanionScreenPauseReceiver" android:exported="false" />
+        <activity android:name=".phone.CompanionScreenProjectionActivity" android:exported="false"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".phone.CompanionScreenProjectionService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <service
             android:name=".tile.NewChatTileService"
             android:exported="true"
@@ -226,7 +337,7 @@
         <service
             android:name=".runtime.DshService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the user's local DeepSeek Harness agent server" />
@@ -274,7 +385,41 @@
             </intent-filter>
         </receiver>
 
+        <!-- 伙伴小屋 on the home screen (companion/CompanionWidget.kt). -->
+        <receiver
+            android:name=".companion.CompanionWidgetProvider"
+            android:exported="false"
+            android:label="@string/companion_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/companion_widget_info" />
+        </receiver>
+
+        <service android:name=".update.UpdateDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <receiver android:name=".update.UpdateCacheCleanup" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
+        </receiver>
         <receiver android:name=".notify.NotifyActionReceiver" android:exported="false" />
+        <!-- Only this private native process opens Android SQLite for the existing
+             companion database. The Flutter process keeps its bundled SQLite. -->
+        <receiver android:name=".companion.CompanionReminderReceiver"
+            android:exported="false" android:process=":companion_reminder" />
+        <service android:name=".companion.CompanionReminderJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" android:process=":companion_reminder" />
+        <receiver android:name=".companion.CompanionReminderJob$Receiver"
+            android:exported="false" android:process=":companion_reminder">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".phone.a11y.A11yKeeper$Receiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -306,6 +451,11 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Initialized on demand by Remote pairing or an admitted local OCR call, never at app startup. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
@@ -313,9 +463,22 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <package android:name="com.xingin.xhs"/>
+        <package android:name="com.ss.android.ugc.aweme"/>
+        <package android:name="com.tencent.mm"/>
+        <!-- Only map handlers for this explicit geo handoff; never the full app list. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="geo"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- 伙伴小屋's voice (CompanionVoicePlugin): finding the system's speech engine once the
+             target SDK reaches 30. Harmless at 28. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>
     </queries>
 </manifest>

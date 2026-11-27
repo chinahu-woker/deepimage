@@ -56,6 +56,7 @@ final class AssistantChatItem extends ChatItem {
     this.time,
     this.streaming = false,
     this.interrupted = false,
+    this.isFinalAnswer = false,
     this.usage,
     this.model,
     this.rowKey,
@@ -76,6 +77,9 @@ final class AssistantChatItem extends ChatItem {
 
   /// The turn was cancelled mid-stream; [text] is the delivered prefix.
   final bool interrupted;
+
+  /// The committed message contains explicitly marked final-answer text.
+  final bool isFinalAnswer;
   final TokenUsage? usage;
   final String? model;
 
@@ -155,10 +159,13 @@ final class NoticeChatItem extends ChatItem {
 }
 
 class ChatTranscript {
-  ChatTranscript({this.showSyntheticUserMessages = false});
+  ChatTranscript({this.showSyntheticUserMessages = false, this.shareStreamingHistory = false});
 
   /// Show injected context (`runtime-context`, `skill-catalog`, ...) too.
   final bool showSyntheticUserMessages;
+
+  /// Return read-only snapshots that share unchanged history with the chat UI.
+  final bool shareStreamingHistory;
 
   final SplayTreeMap<int, SessionLogEvent> _log = SplayTreeMap();
   final Map<String, _Draft> _drafts = {};
@@ -166,11 +173,14 @@ class ChatTranscript {
   final Map<String, UserQuestionRequest> _questions = {};
   Map<String, List<Message>> _inbox = const {'next-turn': [], 'next-step': []};
   List<ChatItem>? _durable;
+  // The live projection also stays stable until its durable base or drafts change.
+  List<ChatItem>? _items;
   _DurableFold? _durableFold;
   final List<SessionLogEvent> _durableTail = [];
   bool? _derivedRunning;
   List<TurnTrace>? _traces;
   List<TurnTrace> _previousTraces = const [];
+  List<TurnTrace>? _completedTracePrefix;
   ({List<TodoItem>? todos})? _todos;
   ({GoalProjection? goal})? _goal;
   bool? _runningOverride;
@@ -216,9 +226,31 @@ class ChatTranscript {
 
   Iterable<SessionLogEvent> get events => _log.values;
 
+  /// Loaded events at or after [seq], in sequence order.
+  Iterable<SessionLogEvent> eventsFrom(int seq) => _traceEventsAfter(seq - 1);
+
   /// Where each loaded turn's time went ([traceTurns] over the merged log).
   /// Finished turns keep their [TurnTrace] instance across later events.
-  List<TurnTrace> get turns => _traces ??= traceTurns(_log.values, reuse: _previousTraces);
+  List<TurnTrace> get turns => _traces ??= _buildTraces();
+
+  List<TurnTrace> _buildTraces() {
+    final prefix = _completedTracePrefix;
+    final traces = prefix == null || prefix.isEmpty
+        ? traceTurns(_log.values, reuse: _previousTraces)
+        : [...prefix, ...traceTurns(_traceEventsAfter(prefix.last.endSeq!), reuse: _previousTraces)];
+    // Own this list: callers may mutate the growable result returned by turns.
+    // An implicit interrupted turn has no endSeq and cannot bound a prefix.
+    _completedTracePrefix = traces.takeWhile((trace) => trace.endSeq != null).toList(growable: false);
+    return traces;
+  }
+
+  Iterable<SessionLogEvent> _traceEventsAfter(int boundary) sync* {
+    var seq = _log.firstKeyAfter(boundary);
+    while (seq != null) {
+      yield _log[seq]!;
+      seq = _log.firstKeyAfter(seq);
+    }
+  }
 
   /// The session's current todo list, as the Host's `todos` projection has
   /// it ([foldTodos]): the latest `todo/write`, cleared when the next turn
@@ -243,6 +275,7 @@ class ChatTranscript {
 
   void _logChanged({SessionLogEvent? appended}) {
     if (appended == null) {
+      _completedTracePrefix = null;
       _durableFold = null;
       _durableTail.clear();
       _derivedRunning = null;
@@ -253,26 +286,50 @@ class ChatTranscript {
         if (appended is TurnEndedEvent) _derivedRunning = false;
       }
     }
-    _durable = null;
+    // An appended event the fold ignores (turn start, usage, model, title…)
+    // keeps the built items, and the list: nothing shown changed.
+    if (appended == null || _DurableFold.folds(appended, showSyntheticUserMessages)) {
+      _durable = null;
+      _items = null;
+    }
     if (_traces case final traces?) _previousTraces = traces;
     _traces = null;
-    _todos = null;
-    _goal = null;
+    // Only these appended events change the two projections. Snapshots,
+    // history and replacements still invalidate both through appended == null.
+    if (appended == null || appended is TodoWriteEvent || appended is TurnStartedEvent) _todos = null;
+    if (appended == null ||
+        appended.type == 'goal/change' ||
+        (appended.type == 'user/message' && asMap(appended.data['source'])?['kind'] == 'goal')) {
+      _goal = null;
+    }
   }
 
+  /// Snapshot of the loaded history and current drafts.
   List<ChatItem> get items {
-    final durable = _durable ??= _build();
+    final durable = _durable ??= shareStreamingHistory ? UnmodifiableListView(_build()) : _build();
     if (_drafts.isEmpty) return durable;
+    if (_items case final cached?) return cached;
     // A draft shares its step's row key with the message it commits to; keys stay unique when a step
     // is already committed or has more than one live attempt (the latest keeps the key).
-    final used = {for (final item in durable) item.key};
-    final latest = {for (final draft in _drafts.values) draft.rowKey: draft};
-    return [
-      ...durable,
+    final committed = shareStreamingHistory
+        ? _durableFold!.messageKeys
+        : {for (final item in durable.whereType<AssistantChatItem>()) item.key};
+    final latest = {
       for (final draft in _drafts.values)
-        ...draft.items(useRowKey: !used.contains(draft.rowKey) && identical(latest[draft.rowKey], draft)),
+        if (!committed.contains(draft.rowKey)) draft.rowKey: draft,
+    };
+    final drafts = [
+      for (final draft in _drafts.values) ...draft.items(useRowKey: identical(latest[draft.rowKey], draft)),
     ];
+    return _items = shareStreamingHistory ? _StreamingChatItems(durable, drafts) : [...durable, ...drafts];
   }
+
+  /// Number of leading items that two streaming snapshots are known to share.
+  /// A history change returns zero so callers compare from the beginning.
+  static int sharedHistoryLength(List<ChatItem> previous, List<ChatItem> current) =>
+      previous is _StreamingChatItems && current is _StreamingChatItems && identical(previous.history, current.history)
+      ? current.history.length
+      : 0;
 
   /// Applies one event; returns `true` when [items] may have changed.
   bool apply(DshEvent event) {
@@ -319,6 +376,7 @@ class ChatTranscript {
             _runningOverride = false;
           case AssistantMessageEvent(:final turn, :final step) || AssistantAttemptEvent(:final turn, :final step):
             _drafts.removeWhere((_, d) => d.turn == turn && d.step == step && d.startedAfterSeq < event.seq);
+            _items = null;
           default:
             break;
         }
@@ -326,12 +384,14 @@ class ChatTranscript {
         return true;
       case AssistantStreamStarted():
         _drafts[event.attemptId] = _Draft(event.attemptId, event.turn, event.step, event.startedAfterSeq);
+        _items = null;
         return true;
       case AssistantChunkEvent():
         final draft = _drafts[event.attemptId];
         if (draft == null || event.index < draft.nextIndex) return false;
         draft.apply(event.chunk);
         draft.nextIndex = event.index + 1;
+        _items = null;
         return true;
       case AssistantStreamEnded():
         final draft = _drafts[event.attemptId];
@@ -342,17 +402,22 @@ class ChatTranscript {
         } else {
           draft.streaming = false;
         }
+        _items = null;
         return true;
       case ApprovalRequestedEvent(:final request):
         _approvals[request.eventId] = request;
         _durable = null;
+        _items = null;
         return true;
       case UserQuestionRequestedEvent(:final request):
         _questions[request.eventId] = request;
         return true;
       case HostRequestCancelledEvent(:final eventId):
         final removed = _approvals.remove(eventId) != null || _questions.remove(eventId) != null;
-        if (removed) _durable = null;
+        if (removed) {
+          _durable = null;
+          _items = null;
+        }
         return removed;
       case SessionStatusEvent(:final running):
         _runningOverride = running;
@@ -424,6 +489,25 @@ class ChatTranscript {
   };
 }
 
+class _StreamingChatItems extends ListBase<ChatItem> {
+  _StreamingChatItems(this.history, this._drafts);
+
+  final List<ChatItem> history;
+  final List<ChatItem> _drafts;
+
+  @override
+  int get length => history.length + _drafts.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Chat items are read-only');
+
+  @override
+  ChatItem operator [](int index) => index < history.length ? history[index] : _drafts[index - history.length];
+
+  @override
+  void operator []=(int index, ChatItem value) => throw UnsupportedError('Chat items are read-only');
+}
+
 // Folded prefix of the log, extended by strictly appended events. Tools stay global:
 // late results and approvals can still update a row from an ended turn.
 class _DurableFold {
@@ -435,6 +519,19 @@ class _DurableFold {
   final approvalCalls = <String, String>{};
   final messageKeys = <String>{};
   final unresolved = <_ToolBuilder>{};
+
+  /// Whether [apply] can change what [build] gives for [event].
+  static bool folds(SessionLogEvent event, bool showSyntheticUserMessages) => switch (event) {
+    UserMessageEvent() => event.isHumanPrompt || showSyntheticUserMessages,
+    AssistantMessageEvent() ||
+    ToolCallEvent() ||
+    ToolResultEvent() ||
+    ApprovalAskedEvent(callId: _?) ||
+    ApprovalDecidedEvent() ||
+    TurnEndedEvent() ||
+    LlmRetryEvent() => true,
+    _ => false,
+  };
 
   _ToolBuilder tool(String callId, String name, String arguments, int seq) {
     return tools.putIfAbsent(callId, () {
@@ -461,7 +558,9 @@ class _DurableFold {
           ),
         );
       case AssistantMessageEvent(:final message):
-        if (message.text.trim().isNotEmpty || message.reasoning.trim().isNotEmpty || event.interrupted) {
+        final text = message.text;
+        final reasoning = message.reasoning;
+        if (text.trim().isNotEmpty || reasoning.trim().isNotEmpty || event.interrupted) {
           final rowKey = 'm${event.turn}.${event.step}';
           items.add(
             AssistantChatItem(
@@ -469,9 +568,10 @@ class _DurableFold {
               rowKey: messageKeys.add(rowKey) ? rowKey : null,
               seq: event.seq,
               time: event.time,
-              text: message.text,
-              reasoning: message.reasoning,
+              text: text,
+              reasoning: reasoning,
               interrupted: event.interrupted,
+              isFinalAnswer: message.isFinalAnswer,
               usage: event.usage,
               model: message.source.model,
             ),
@@ -547,6 +647,11 @@ class _ToolBuilder {
   ApprovalOutcome? approvalOutcome;
   ToolResultEvent? result;
 
+  /// The last item built, and the result it was built from: a call nothing
+  /// happened to since keeps its item.
+  ToolChatItem? _item;
+  ToolResultEvent? _itemResult;
+
   ToolChatItem build(ApprovalRequest? pending) {
     final result = this.result;
     final ToolStatus status;
@@ -560,7 +665,18 @@ class _ToolBuilder {
     } else {
       status = ToolStatus.running;
     }
-    return ToolChatItem(
+    final built = _item;
+    if (built != null &&
+        built.status == status &&
+        identical(_itemResult, result) &&
+        // Read from the event's data each time, not kept with it.
+        identical(built.meta, result?.meta) &&
+        identical(built.pendingApproval, pending) &&
+        built.approvalOutcome == approvalOutcome) {
+      return built;
+    }
+    _itemResult = result;
+    return _item = ToolChatItem(
       callId: callId,
       name: name,
       arguments: arguments,
@@ -1078,9 +1194,9 @@ class _TurnTracer {
             lastToken: bounds.last,
             retries: failures.length,
             retryFailures: List.unmodifiable(failures.where((f) => f.isNotEmpty)),
-            hasText: message.text.trim().isNotEmpty,
-            hasReasoning: message.reasoning.trim().isNotEmpty,
-            toolCalls: message.toolCalls.length,
+            hasText: message.parts.any((p) => p is TextPart && p.text.trim().isNotEmpty),
+            hasReasoning: message.parts.any((p) => p is ReasoningPart && p.text.trim().isNotEmpty),
+            toolCalls: message.parts.whereType<ToolCallPart>().length,
             interrupted: event.interrupted,
           ),
         );

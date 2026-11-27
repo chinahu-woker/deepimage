@@ -22,7 +22,10 @@ test('account changes revoke and disconnect; restart restores only the matching 
   await controller.close()
   const restarted = new MobileController(directory, account, () => runtime, fetcher)
   await restarted.restore(); assert.equal(opened, 2)
+  await assert.rejects(restarted.checkAccount(8), /当前账号/)
+  assert.equal((await restarted.status()).enabled, true)
   current = 8
+  await assert.rejects(restarted.checkAccount(7), /当前账号/)
   assert.equal((await restarted.status()).enabled, false)
   assert.equal(revoked, 1); assert.equal(closed, 2)
   const wrongAccount = new MobileController(directory, account, () => runtime, fetcher)

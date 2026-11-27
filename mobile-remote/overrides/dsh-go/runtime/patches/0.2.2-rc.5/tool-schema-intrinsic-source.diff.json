@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-tools/lib/shared-DGx6D7zk.js": [
+  [
+   "\tconst constructor = Object.getOwnPropertyDescriptor(prototype, \"constructor\")?.value;\n\tif (typeof constructor !== \"function\") return false;\n\ttry {\n\t\treturn constructor.name === name && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`;\n\t} catch {\n\t\treturn false;\n\t}\n",
+   "\tconst constructor = Object.getOwnPropertyDescriptor(prototype, \"constructor\")?.value;\n\tif (typeof constructor !== \"function\") return false;\n\ttry {\n\t\treturn constructor.name === name && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === (name === \"Object\" ? \"function Object() { [native code] }\" : \"function Array() { [native code] }\");\n\t} catch {\n\t\treturn false;\n\t}\n"
+  ]
+ ]
+}

@@ -148,6 +148,7 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'schedule/run',
   'deepOperationMedia/capabilities',
   'deepOperationMedia/read',
+  'deepOperationWeChat/read',
   'session/attachment',
   'session/cancel',
   'session/canOpenWorkspacePath',

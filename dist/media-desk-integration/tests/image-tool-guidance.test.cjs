@@ -14,6 +14,7 @@ const assert = require('node:assert/strict')
   }
   const ctx = {
     tools,
+    on() {},
     inject(dependencies, callback) {
       if (dependencies.includes('systemPrompt')) callback({ tools, systemPrompt: { section(value) { guidance.set(value.name, value) } } })
     },

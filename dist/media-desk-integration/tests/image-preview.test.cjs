@@ -40,7 +40,10 @@ const React = {
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
 }
 const h = (type, props, ...children) => ({ type, props: props || {}, children })
-const ui = { React, h, Date, Math, Array, JSON, setInterval, clearInterval }
+React.createElement = h
+React.useId = () => 'image-preview-loading'
+const DoHandwriting = require('../shared/do-handwriting.js').createDoHandwriting(React)
+const ui = { React, h, DoHandwriting, Date, Math, Array, JSON, setInterval, clearInterval }
 vm.runInNewContext(source.slice(componentsStart, componentsEnd) + '\nglobalThis.TurnGeneratedImages = TurnGeneratedImages; globalThis.ImageToolView = ImageToolView', ui)
 const loader = Object.assign(() => Promise.resolve('https://example.com/image.png'), { peek: () => 'https://example.com/image.png' })
 const conversation = { imageUrl: () => loader(), peekImageUrl: () => loader.peek() }

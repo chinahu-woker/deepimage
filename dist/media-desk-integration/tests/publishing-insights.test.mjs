@@ -4,13 +4,34 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { computeInsights } from '../media-desk/src/learn.js'
+import { computeInsights, proposeRules } from '../media-desk/src/learn.js'
 import { importPosts, normalizePosts } from '../media-desk/src/monid.js'
 import { PublishingInsights, publishingSnapshot } from '../media-desk/src/publishing-insights.js'
 import { Store } from '../media-desk/src/store.js'
 import { XiaohongshuService } from '../xiaohongshu-plugin/src/publisher.js'
 
 const empty = () => ({ items: [], metrics: [], accounts: [], skills: [] })
+test('只有单平台点赞也能给出带依据的建议，缺失指标和示例不参与比较', () => {
+  const state = empty()
+  state.items = [
+    { id: 'a', title: '作品甲', platform: '小红书', imported: true },
+    { id: 'b', title: '作品乙', platform: '小红书', imported: true },
+    { id: 'sample', title: '示例', platform: '小红书', sample: true },
+  ]
+  state.metrics = [{ itemId: 'a', likes: 40, views: 1000 }, { itemId: 'b', likes: 4 }, { itemId: 'sample', likes: 999, sample: true }]
+  const [suggestion] = proposeRules(state)
+  assert.match(suggestion.rule, /作品甲/)
+  assert.match(suggestion.evidence, /2 篇/)
+  assert.match(suggestion.evidence, /点赞 40/)
+  assert.doesNotMatch(suggestion.evidence, /999|1000|NaN/)
+  state.skills.push({ ...suggestion, status: 'proposed' })
+  assert.deepEqual(proposeRules(state), [])
+  state.skills = []
+  state.metrics[0].likes = state.metrics[1].likes = 0
+  assert.deepEqual(proposeRules(state), [])
+  state.metrics = []
+  assert.deepEqual(proposeRules(state), [])
+})
 const account = { platform: 'xiaohongshu', name: '笔记账号', id: 'slot' }
 const noteId = '0123456789abcdef01234567'
 function profile(likes, followers = '0') {
@@ -51,6 +72,29 @@ test('同步保留编辑，忽略缺失的计数，基线后的净变化按天�
   assert.deepEqual(state.items.map(item => [item.id, item.title]), [[id, '手动编辑']])
   assert.equal(state.accounts.length, 1)
   assert.equal(state.metrics.length, 1)
+})
+
+test('同步改变高互动内容时，待确认建议的正文和依据一起刷新', async () => {
+  const state = empty()
+  let secondLikes = 4
+  const publisher = { publishingAccounts: () => [account], async accountProfile() {
+    const result = profile('40')
+    result.feeds[0].noteCard.displayTitle = '作品甲'
+    result.feeds.push({ id: '1123456789abcdef01234567', noteCard: { displayTitle: '作品乙', user: { userId: 'author' }, interactInfo: { likedCount: String(secondLikes) } } })
+    return { profile: result }
+  } }
+  const sync = new PublishingInsights({ mutate: async (_label, change) => change(state) }, publisher, '/isolated/profile')
+  const key = sync.key(account)
+  await sync.collect(account, key, { confirmed: true })
+  const rule = state.skills.find(skill => skill.name === '延伸小红书高互动选题')
+  assert.match(rule.rule, /作品甲/)
+  secondLikes = 100
+  state.reviewSync[key].fetchedAt = '2000-01-01T00:00:00Z'
+  await sync.collect(account, key, { confirmed: true })
+  assert.equal(state.skills.find(skill => skill.id === rule.id), rule)
+  assert.match(rule.rule, /作品乙/)
+  assert.match(rule.evidence, /作品乙.*100/)
+  assert.doesNotMatch(rule.rule, /作品甲/)
 })
 
 test('主页范围、缺失指标、真实零作品和跨平台排行', () => {
@@ -148,6 +192,7 @@ test('采集使用账号时定时发布保持排队', async () => {
   const post = {id:'post',accountId:'slot',status:'scheduled',scheduledAt:'2026-01-01T00:00:00Z'}
   service.descriptor = ()=>({value:{posts:[post],douyinPosts:[post]}})
   service.activeAccounts = new Set(['slot'])
+  service.forgetting = new Set()
   service.douyinActive = new Set(['slot'])
   const calls = []
   service.publish = async()=>calls.push('小红书')

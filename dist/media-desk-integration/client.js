@@ -1,6 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-media-generation',
   factory(require) {
+    /* @do-handwriting-factory */
     const React = require('react')
     const { createPortal } = require('react-dom')
     const { Menu, MenuItemButton, Tooltip } = require('@deepseek-ai/dsh-client-ui-primitives')
@@ -510,9 +511,12 @@ window.__ModuleLoader__.load({
       return ['登录会话已失效，请重新登录。', '未找到可恢复的登录会话，请重新登录。', '登录会话无效，请重新登录。', '账户信息已变化，请重新登录。'].includes(error?.message)
     }
 
+    const DoHandwriting = createDoHandwriting(React)
+
     const operationNoticeListeners = new Set()
-    let operationNotices = { login: null, mobile: null, error: null }
+    let operationNotices = { login: null, mobile: null, error: null, update: null, updateResult: null }
     let openPluginGateway
+    let openPluginUpdates
     function subscribeOperationNotices(listener) {
       operationNoticeListeners.add(listener)
       return () => operationNoticeListeners.delete(listener)
@@ -525,9 +529,9 @@ window.__ModuleLoader__.load({
       if (operationNotices.error?.title === title && operationNotices.error.message === message) return
       setOperationNotice('error', { title, message })
     }
-    function notifyLoginRequired(accountId, message = '请在模型配置中重新登录。') {
+    function notifyLoginRequired(accountId, message = accountId ? '请在模型配置中重新登录。' : '登录账户后，即可同步模型并使用账户服务。') {
       if (operationNotices.login?.accountId === accountId) return
-      setOperationNotice('login', { accountId, title: '账户登录已失效', message })
+      setOperationNotice('login', { accountId, title: accountId ? '账户登录已失效' : '登录 deepOperation', message })
     }
     function notifyAccountSignedOut(accountId) {
       if (operationNotices.login?.accountId === accountId && operationNotices.login.signedOut) return
@@ -536,10 +540,57 @@ window.__ModuleLoader__.load({
     function resolveLoginNotice(accountId) {
       if (operationNotices.login && (accountId === undefined || operationNotices.login.accountId === accountId)) setOperationNotice('login', null)
     }
+    function dismissLoginNotice() {
+      if (operationNotices.login && !operationNotices.login.dismissed) setOperationNotice('login', { ...operationNotices.login, dismissed: true })
+    }
+    function watchPluginUpdates() {
+      const retryDelay = 5 * 60_000
+      let active = true, checking = false, nextCheck = 0, nextStatus = 0, observedRemote
+      const check = async () => {
+        if (!active || checking || document.hidden || !updateRemote?.deepImageUpdate) return
+        const remote = updateRemote
+        if (remote !== observedRemote) { observedRemote = remote; nextCheck = 0; nextStatus = 0 }
+        checking = true
+        try {
+          if (Date.now() >= nextStatus) {
+            const current = await updateRequest({ action: 'status' })
+            if (!active || remote !== updateRemote) return
+            if (!updateOperationInProgress) recoverUpdateResult(current)
+            nextStatus = Date.now() + (readPendingUpdate() ? 5000 : 60_000)
+          }
+          if (Date.now() < nextCheck) return
+          const release = await checkPluginRelease()
+          if (!active || document.hidden || remote !== updateRemote) return
+          if (release.available) {
+            const { claimed } = await updateRequest({ action: 'claimNotice', version: release.latest })
+            if (claimed && remote === updateRemote) setOperationNotice('update', {
+              title: `deepOperation ${release.latest} 可更新`,
+              message: `当前版本为 ${release.version}，可在插件管理中查看并安装更新。`,
+            })
+          } else if (operationNotices.update) {
+            setOperationNotice('update', null)
+          }
+          nextCheck = Date.now() + 4 * 60 * 60_000
+        } catch {
+          nextCheck = Date.now() + retryDelay
+        } finally { checking = false }
+      }
+      updateRemoteListeners.add(check)
+      document.addEventListener('visibilitychange', check)
+      const timer = setInterval(check, 5000)
+      void check()
+      return () => {
+        active = false
+        clearInterval(timer)
+        updateRemoteListeners.delete(check)
+        document.removeEventListener('visibilitychange', check)
+      }
+    }
     function OperationNotices() {
       const notices = React.useSyncExternalStore(subscribeOperationNotices, () => operationNotices, () => operationNotices)
+      React.useEffect(watchPluginUpdates, [])
       const login = notices.login?.dismissed ? null : notices.login
-      if (!login && !notices.mobile && !notices.error) return null
+      if (!login && !notices.mobile && !notices.error && !notices.update && !notices.updateResult) return null
       return createPortal(h('aside', { className: 'dop-notices', 'aria-label': 'deepOperation 通知' },
         h('style', null, `
           .dop-notices{position:fixed;z-index:100;inset-inline-end:16px;inset-block-start:64px;display:grid;gap:8px;width:min(360px,calc(100% - 32px));max-height:calc(100dvh - 80px);overflow:auto;pointer-events:none;font:var(--dsw-font-s-14,14px/22px sans-serif);color:var(--dsw-alias-label-primary,#151820)}
@@ -553,11 +604,12 @@ window.__ModuleLoader__.load({
           .dop-notice-action:hover,.dop-notice-action:active{background:var(--dsw-alias-button-primary-hover,#303236)}
           .dop-notice button:focus-visible{outline:2px solid var(--dsw-alias-link,#4263d9);outline-offset:2px}
         `),
-        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error]].filter(([, notice]) => notice).map(([kind, notice]) => {
+        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error], ['update', notices.update], ['updateResult', notices.updateResult]].filter(([, notice]) => notice).map(([kind, notice]) => {
           const dismiss = () => setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
-          const action = kind === 'login' && openPluginGateway ? { run: openPluginGateway, label: '重新登录' } : notice.action
+          const action = kind === 'login' && openPluginGateway ? { run: openPluginGateway, label: notice.accountId && !notice.signedOut ? '重新登录' : '前往登录' }
+            : (kind === 'update' || kind === 'updateResult') && openPluginUpdates ? { run: openPluginUpdates, label: '查看更新' } : notice.action
           return h('section', { key: kind, className: 'dop-notice', 'aria-label': notice.title },
-            h('div', { role: 'alert' }, h('strong', null, notice.title), h('p', null, notice.message)),
+            h('div', { role: kind === 'update' || (kind === 'updateResult' && !notice.failed) ? 'status' : 'alert' }, h('strong', null, notice.title), h('p', null, notice.message)),
             h('button', { type: 'button', className: 'dop-notice-close', 'aria-label': `关闭通知：${notice.title}`, onClick: dismiss }, '×'),
             action && h('button', { type: 'button', className: 'dop-notice-action', onClick: () => { action.run(); dismiss() } }, action.label))
         })), document.body)
@@ -600,10 +652,127 @@ window.__ModuleLoader__.load({
       return routeError
     }
 
-    function NewApiLogin({ form, credentials, modelForm, modelReady, account, onBusyChange, background = false, loginRequest }) {
+    function LoginIcon({ name }) {
+      const paths = {
+        arrow: 'M5 12h14m-5-5 5 5-5 5',
+        eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
+        hidden: 'm3 3 18 18M10.6 6.1 12 6c6.5 0 10 6 10 6a19 19 0 0 1-3.1 3.5M6.2 6.2A20 20 0 0 0 2 12s3.5 6 10 6c1.7 0 3.3-.4 4.7-1.1',
+      }
+      return h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: paths[name] || paths.arrow }))
+    }
+
+    function LoginRibbon() {
+      const videoRef = React.useRef(null)
+      const [playing, setPlaying] = React.useState(false)
+      const [failed, setFailed] = React.useState(false)
+      React.useEffect(() => {
+        const video = videoRef.current
+        if (!video || failed) return
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+        let visible = false
+        let disposed = false
+        let requested = false
+        video.muted = true
+        const syncPlayback = () => {
+          if (!visible || reducedMotion.matches || document.hidden) {
+            video.pause()
+            setPlaying(false)
+          } else {
+            if (video.readyState < 1) {
+              if (!requested) { requested = true; video.preload = 'auto'; video.load() }
+              return
+            }
+            video.play()?.catch(() => { if (!disposed) setPlaying(false) })
+          }
+        }
+        const observer = new IntersectionObserver(entries => {
+          visible = entries[0].isIntersecting
+          syncPlayback()
+        })
+        observer.observe(video)
+        reducedMotion.addEventListener('change', syncPlayback)
+        document.addEventListener('visibilitychange', syncPlayback)
+        video.addEventListener('loadedmetadata', syncPlayback)
+        return () => {
+          disposed = true
+          observer.disconnect()
+          reducedMotion.removeEventListener('change', syncPlayback)
+          document.removeEventListener('visibilitychange', syncPlayback)
+          video.removeEventListener('loadedmetadata', syncPlayback)
+          video.pause()
+        }
+      }, [failed])
+      return h(React.Fragment, null,
+        h('img', { className: 'dop-login-ribbon', src: '/media-desk/operation-assets/login-glass-ribbon.webp?v=motion1', alt: '', draggable: false }),
+        !failed && h('video', { ref: videoRef, className: `dop-login-ribbon dop-login-ribbon-video${playing ? ' is-playing' : ''}`, src: '/media-desk/operation-assets/login-glass-ribbon.mp4', muted: true, loop: true, playsInline: true, preload: 'none', tabIndex: -1, onPlaying: () => setPlaying(true), onError: () => setFailed(true) }))
+    }
+
+    function LoginPageStyles() {
+      return h('style', null, `
+        .operation-shell.is-model-config:has(.dop-login-page){max-width:none}
+        .media-settings:has(.dop-login-page){container-type:inline-size;max-width:none;padding:16px 24px 24px;display:block;overflow-y:auto}
+        .media-settings:has(.dop-login-page)>h2{display:none}
+        .media-settings:has(.dop-login-page):not(.shows-model-config)>:is(.media-tabs,[role=tabpanel]){display:none}
+        .media-settings.is-login-page{box-sizing:border-box;display:grid;align-items:center;min-height:100%;max-width:none;padding:24px;container-type:inline-size}
+        .media-settings.is-login-page:has(.dop-login-page){display:grid;padding:24px}
+        .media-settings.is-login-page>.dop-login-slot{width:100%;min-width:0}
+        .dop-login-page.media-newapi{--login-ink:#182520;--login-muted:#77827b;--login-paper:#fff;--login-field:#f5f7f5;--login-line:#e4eae5;color-scheme:light;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:0;max-width:1080px;min-height:600px;margin:0 auto;padding:8px;border:1px solid #e5ebe6;border-radius:28px;background:#eef3ef;color:var(--login-ink);box-shadow:0 20px 64px #16291c08;overflow:hidden;isolation:isolate}
+        .dop-login-paper{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;padding:28px 36px 24px;border-radius:21px;background:var(--login-paper)}
+        .dop-login-paper.is-authenticating>:not(.dop-login-progress){visibility:hidden}
+        .dop-login-progress{position:absolute;inset:0;z-index:2;display:grid;place-items:center;border-radius:inherit;background:var(--login-paper)}
+        .dop-login-progress .dop-auth-loading{flex-direction:column;gap:20px;text-align:center}
+        .dop-login-brand{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:30px}
+        .dop-login-brand .dop-auth-loading{gap:9px;min-width:0;font-size:14px;font-weight:600;letter-spacing:-.02em;line-height:22px}
+        .dop-login-brand .dop-auth-loading svg{width:46px;height:25px}
+        .dop-login-body{width:100%;max-width:340px;align-self:center;display:flex;flex:1;flex-direction:column;justify-content:center;padding:36px 0}
+        .dop-login-page .dop-login-heading{margin:0 0 32px;font-size:clamp(28px,3.2cqw,38px);line-height:1.3;font-weight:600;letter-spacing:-.045em;color:var(--login-ink)}
+        .dop-login-fields{display:grid;gap:18px}
+        .dop-login-page .dop-login-field{display:grid;gap:8px;font-size:12px;font-weight:500;line-height:18px;color:#59675f}
+        .dop-login-input{position:relative;display:flex;align-items:center;min-width:0}
+        .dop-login-page .dop-login-input input{width:100%;min-width:0;min-height:48px;margin:0;padding:13px 16px;border:1px solid transparent;border-radius:12px;background:var(--login-field);color:var(--login-ink);font-size:14px;line-height:20px;box-shadow:none;transition:background .16s,border-color .16s}
+        .dop-login-page .dop-login-input input::placeholder{color:#a2aca5;font-size:13px}
+        .dop-login-page .dop-login-input input:hover{background:#f0f4f0}
+        .dop-login-page .dop-login-input input:focus{outline:none;border-color:#8da697;background:#fff}
+        .dop-login-page .dop-login-input input:disabled{color:#5a695f;opacity:.75;cursor:wait}
+        .dop-login-page .dop-login-input.has-action input{padding-inline-end:48px}
+        .dop-login-page .dop-login-reveal{position:absolute;inset-inline-end:6px;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:8px;background:transparent;color:#7b8980;cursor:pointer}
+        .dop-login-page .dop-login-reveal:hover{background:#e6ece6}
+        .dop-login-page .dop-login-reveal:disabled{opacity:.4;cursor:wait}
+        .dop-login-page .media-newapi-remember{display:flex;align-items:flex-start;gap:8px;margin-top:20px;color:var(--login-muted);font-size:11px;font-weight:400;line-height:18px}
+        .dop-login-page .media-newapi-remember input[type=checkbox]{flex:none;appearance:auto;width:13px;height:13px;margin:3px 0 0;accent-color:var(--login-ink)}
+        .dop-login-page .media-newapi-actions{display:flex;align-items:center;gap:10px;margin-top:24px}
+        .dop-login-page .dop-login-submit{display:flex;align-items:center;justify-content:space-between;gap:16px;flex:1;min-height:48px;padding:7px 8px 7px 22px;border:0;border-radius:999px;background:var(--login-ink);color:#fff!important;font-size:13px;font-weight:500;line-height:20px;opacity:1;cursor:pointer;transition:background .16s}
+        .dop-login-page .dop-login-submit:hover:not(:disabled){background:#30483b}
+        .dop-login-page .dop-login-submit:active:not(:disabled){background:#0d1811}
+        .dop-login-page .dop-login-submit:disabled{background:#64736a;color:#fff!important;opacity:1;cursor:wait}
+        .dop-login-arrow{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;background:#fff;color:#1d3025}
+        .dop-login-submit:disabled .dop-login-arrow{opacity:.55}
+        .dop-login-page .dop-login-secondary{min-height:44px;padding:8px 12px;border:0;border-radius:999px;background:#edf2ed;color:#526257;font-size:12px}
+        .dop-login-page :is(button,input,a):focus-visible{outline:2px solid #6a8a75;outline-offset:3px}
+        .dop-login-page .dop-login-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:10px;line-height:18px;color:#8b968e}
+        .dop-login-page .media-gateway-link{display:inline-flex;align-items:center;gap:4px;color:#53675b;font-size:11px;text-decoration:none}
+        .dop-login-page .media-gateway-link:hover{text-decoration:underline}
+        .dop-login-page .media-error{margin-top:16px!important;padding:10px 12px;border-radius:10px;background:#fff3f0;color:#aa493a;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+        .dop-login-page p[role=status]{margin-top:14px;color:var(--login-muted);font-size:12px;line-height:1.6}
+        .dop-login-art{position:relative;min-width:0;overflow:hidden;border-radius:20px;background:#e6f0eb}
+        .dop-login-ribbon{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none}
+        .dop-login-ribbon-video{opacity:0}
+        .dop-login-ribbon-video.is-playing{opacity:1}
+        .media-login-config-toggle{display:block;margin:14px auto 0;padding:5px 12px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280);font-size:11px!important;cursor:pointer}
+        .shows-model-config .media-tabs{flex-wrap:wrap;gap:8px 20px;margin-top:28px}
+        @container(max-width:700px){.dop-login-page.media-newapi{grid-template-columns:1fr;min-height:560px;max-width:480px}.dop-login-art{display:none}.dop-login-paper{padding:24px 28px}.dop-login-body{padding:36px 0}.dop-login-page .dop-login-heading{font-size:32px}}
+        @container(max-width:380px){.dop-login-page.media-newapi{padding:5px;border-radius:22px;min-height:540px}.dop-login-paper{padding:22px 20px;border-radius:17px}.dop-login-page .dop-login-heading{font-size:28px}}
+        @media(max-height:760px) and (min-width:900px){.dop-login-page.media-newapi{min-height:520px}.dop-login-paper{padding-block:22px}.dop-login-body{padding-block:24px}}
+        @media(prefers-reduced-motion:reduce){.dop-login-ribbon-video{display:none}.dop-login-page :is(input,button){transition:none}}
+      `)
+    }
+
+    function NewApiLogin({ form, credentials, modelForm, modelReady, account, onBusyChange, background = false, loginRequest, onAuthenticated, onRequestLogin, onCancel }) {
       const [username, setUsername] = React.useState('')
       const [password, setPassword] = React.useState('')
+      const [showPassword, setShowPassword] = React.useState(false)
       const [rememberPassword, setRememberPassword] = React.useState(false)
+      const rememberEdited = React.useRef(false)
       const [automaticLogin, setAutomaticLogin] = React.useState(null)
       const [accountMenu, setAccountMenu] = React.useState(false)
       const [confirmExistingAccount, setReauthenticate] = React.useState(false)
@@ -611,7 +780,9 @@ window.__ModuleLoader__.load({
       const [code, setCode] = React.useState('')
       const [challenge, setChallenge] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [authAction, setAuthAction] = React.useState('')
       const busyRef = React.useRef(false)
+      const loginForm = React.useRef(null)
       const retryAccount = React.useRef(null)
       const setAccountBusy = value => { setBusy(value); onBusyChange(value) }
       const [notice, setNotice] = React.useState(() => ({ text: newApiNotice, error: Boolean(newApiNotice) }))
@@ -625,7 +796,9 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         if (busyRef.current) return
         busyRef.current = true
+        setAuthAction(challenge ? 'verify' : 'login')
         setAccountBusy(true); setMessage('')
+        let authenticated = false
         try {
           await withNewApiLock(async () => {
           const response = challenge
@@ -646,6 +819,7 @@ window.__ModuleLoader__.load({
               setAutomaticLogin(newApiSession.rememberPassword)
               setReauthenticate(false); setSessionExpired(false)
               setMessage(newApiSession.rememberPassword ? '已保存密码，会话失效后会自动尝试重新登录。' : '已重新登录。')
+              authenticated = true
               return
             }
             let result
@@ -663,6 +837,7 @@ window.__ModuleLoader__.load({
             setSessionExpired(false)
             setMessage(result.chatError ? `登录成功。图片、视频和语音合成模型已配置，对话模型同步失败：${result.chatError}` : `登录成功。已同步 ${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
             if (result.chatError) notifyOperationError('对话模型同步失败', result.chatError)
+            authenticated = true
           }
           })
         } catch (error) {
@@ -671,11 +846,11 @@ window.__ModuleLoader__.load({
           const message = `${error.message || '请稍后重试。'}${challenge ? ' 请重新登录并获取验证码。' : ''}`
           setMessage(`${failure}。${message}`, true)
           notifyOperationError(failure, message)
-        } finally { busyRef.current = false; setAccountBusy(false) }
+        } finally { busyRef.current = false; setAccountBusy(false); setAuthAction(''); if (authenticated) onAuthenticated?.() }
       }
       const refresh = async (mode = 'restore') => {
         if (busyRef.current) return
-        busyRef.current = true; setAccountBusy(true); setMessage(mode === 'sync' ? '正在同步模型…' : mode === 'balance' ? '正在刷新余额…' : mode === 'token' ? '正在刷新令牌…' : '')
+        busyRef.current = true; setAccountBusy(true); setAuthAction(mode === 'restore' ? 'restore' : ''); setMessage(mode === 'sync' ? '正在同步模型…' : mode === 'balance' ? '正在刷新余额…' : mode === 'token' ? '正在刷新令牌…' : '')
         try {
           await withNewApiLock(async () => {
           if (form.getSnapshot().value?.newApiAccount?.id !== account.id) return
@@ -742,10 +917,11 @@ window.__ModuleLoader__.load({
           } else setSessionExpired(null)
           const title = { sync: '模型同步失败', balance: '刷新余额失败', token: '刷新令牌失败' }[mode]
           setMessage(error.message || title || '无法验证账户登录状态，请稍后重试。', true, loginRequired ? undefined : title)
-        } finally { busyRef.current = false; setAccountBusy(false) }
+        } finally { busyRef.current = false; setAccountBusy(false); setAuthAction('') }
       }
       const changeAutomaticLogin = async () => {
         if (!automaticLogin || sessionExpired) {
+          if (onRequestLogin) { onRequestLogin({ rememberPassword: true }); return }
           setUsername(account?.username || ''); setRememberPassword(true)
           setReauthenticate(true); setMessage('')
           return
@@ -763,7 +939,8 @@ window.__ModuleLoader__.load({
       const logout = async () => {
         if (busyRef.current) return
         if (!form.getSnapshot().writable) { setMessage('当前配置不可写，无法退出登录。', true, '退出登录失败'); return }
-        busyRef.current = true; setAccountBusy(true); setMessage('')
+        busyRef.current = true; setAccountBusy(true); setAuthAction('logout'); setMessage('')
+        let signedOut = false
         try {
           await withNewApiLock(async () => {
           await newApiRequest('/api/user/auth/logout', { body: { userId: account.id } })
@@ -786,9 +963,14 @@ window.__ModuleLoader__.load({
           if (!form.getSnapshot().value?.newApiAccount) notifyAccountSignedOut(account.id)
           setChallenge(null); setPassword(''); setCode(''); setSessionExpired(false)
           setMessage('已退出登录。')
+          signedOut = true
           })
         } catch (error) { newApiSession = null; setSessionExpired(true); setMessage(error.message || '请稍后重试。', true, '退出登录失败') }
-        finally { busyRef.current = false; setAccountBusy(false) }
+        finally {
+          busyRef.current = false; setAccountBusy(false); setAuthAction('')
+          const navigate = onRequestLogin || openPluginGateway
+          if (signedOut && navigate) { dismissLoginNotice(); navigate() }
+        }
       }
       React.useEffect(() => { if (account?.id) void refresh() }, [account?.id])
       React.useEffect(() => {
@@ -804,13 +986,24 @@ window.__ModuleLoader__.load({
         }
       }, [account?.id, account?.chatSyncVersion, account?.catalogVersion, modelReady, busy])
       React.useEffect(() => {
-        if (!loginRequest || !account?.id) return
+        if (!loginRequest) return
+        rememberEdited.current = false
+        if (!account?.id) {
+          loginForm.current?.querySelector('input[autocomplete="username"]')?.focus()
+          return
+        }
         setUsername(account.username || '')
         setPassword(''); setCode(''); setChallenge(null)
-        setRememberPassword(automaticLogin === true)
         setReauthenticate(true)
       }, [loginRequest])
-      if (account && !reauthenticate) {
+      React.useEffect(() => {
+        if (loginRequest && !rememberEdited.current) setRememberPassword(loginRequest.rememberPassword ?? automaticLogin === true)
+      }, [loginRequest, automaticLogin])
+      if (background) return null
+      if (!account && onRequestLogin) return h('section', { className: 'media-newapi' }, h('button', { type: 'button', className: 'media-form-button', onClick: () => onRequestLogin() }, '登录 deepOperation'))
+      const authenticating = busy && authAction
+      const authLabel = authAction === 'verify' ? '正在验证…' : authAction === 'restore' ? '正在验证登录状态…' : authAction === 'logout' ? '正在退出登录…' : '正在登录…'
+      if (account && !reauthenticate && !(busy && (authAction === 'login' || authAction === 'verify'))) {
         const name = account.username || '模型服务用户'
         const connection = sessionExpired === null ? (busy ? '正在验证登录状态…' : '登录状态待确认') : sessionExpired ? '需要重新登录' : '已登录'
         const updated = Number.isFinite(account.updatedAt) ? new Date(account.updatedAt).toLocaleString('zh-CN', { hour12: false }) : ''
@@ -823,8 +1016,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'media-account-identity' },
               h('span', { className: 'media-account-avatar', 'aria-hidden': true }, Array.from(name.trim())[0]?.toUpperCase() || '?'),
               h('div', { className: 'media-account-name' }, h('strong', null, name),
-                h('span', { className: 'media-account-status', role: 'status' },
-                  h('i', { className: `media-account-indicator ${sessionExpired === false ? 'is-connected' : sessionExpired === true ? 'is-expired' : ''}`, 'aria-hidden': true }), connection))),
+                h('span', { className: 'media-account-status', role: authenticating ? undefined : 'status' }, authenticating ? h(DoHandwriting, { label: authLabel, compact: true }) :
+                  h(React.Fragment, null, h('i', { className: `media-account-indicator ${sessionExpired === false ? 'is-connected' : sessionExpired === true ? 'is-expired' : ''}`, 'aria-hidden': true }), connection)))),
             h('div', { className: 'media-account-balance' }, h('span', { className: 'media-account-label' }, '可用余额'), h('strong', null, formatNewApiBalance(account)),
               updated && h('span', { className: 'media-account-updated' }, `更新于 ${updated}`)),
             !background && h('div', { className: 'media-account-actions' },
@@ -837,16 +1030,23 @@ window.__ModuleLoader__.load({
                 menuAction('退出登录', logout, !form.getSnapshot().writable)))),
           feedback)
       }
-      return h('form', { className: 'media-newapi', onSubmit: submit },
-        h('a', { className: 'media-gateway-link', href: newApiBase, target: '_blank', rel: 'noopener noreferrer' }, '打开账户中心 ↗'),
-        h('p', { role: 'status' }, challenge ? '此账号需要两步验证。' : reauthenticate ? '请确认账户密码。' : '账户未登录'),
-        challenge ? h('label', null, '两步验证码或备用码', h('input', { required: true, autoComplete: 'one-time-code', value: code, onChange: e => setCode(e.target.value) }))
-          : h(React.Fragment, null,
-              h('label', null, '用户名或邮箱', h('input', { required: true, autoComplete: 'username', readOnly: reauthenticate, value: username, onChange: e => setUsername(e.target.value) })),
-              h('label', null, '密码', h('input', { required: true, type: 'password', autoFocus: Boolean(reauthenticate && loginRequest), autoComplete: 'current-password', value: password, onChange: e => setPassword(e.target.value) })),
-              h('label', { className: 'media-newapi-remember' }, h('input', { type: 'checkbox', checked: rememberPassword, onChange: e => setRememberPassword(e.target.checked) }), '在本机记住密码并自动登录')),
-        h('div', { className: 'media-newapi-actions' }, (challenge || reauthenticate) && h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: () => { if (!challenge) setReauthenticate(false); setChallenge(null); setCode(''); setPassword('') } }, '返回'), h('button', { type: 'submit', className: 'media-form-button media-form-primary', disabled: busy }, busy ? (challenge ? '正在验证…' : '正在登录…') : challenge ? '验证并连接' : reauthenticate ? '确认登录' : '登录并连接')),
-        feedback)
+      return h('form', { className: 'media-newapi dop-login-page', ref: loginForm, onSubmit: submit, 'aria-busy': Boolean(authenticating), 'aria-label': '登录 deepOperation' },
+        h(LoginPageStyles),
+        h('section', { className: `dop-login-paper${authenticating ? ' is-authenticating' : ''}` },
+          authenticating && h('div', { className: 'dop-login-progress' }, h(DoHandwriting, { label: authLabel })),
+          h('header', { className: 'dop-login-brand' }, h(DoHandwriting, { label: 'deepOperation', compact: true, still: true })),
+          h('div', { className: 'dop-login-body' },
+            h('h1', { className: 'dop-login-heading' }, challenge ? '两步验证' : reauthenticate ? '确认登录' : '登录'),
+            h('div', { className: 'dop-login-fields' }, challenge
+              ? h('label', { className: 'dop-login-field' }, '两步验证码或备用码', h('span', { className: 'dop-login-input' }, h('input', { required: true, disabled: busy, autoFocus: true, autoComplete: 'one-time-code', placeholder: '输入验证码或备用码', value: code, onChange: e => setCode(e.target.value) })))
+              : h(React.Fragment, null,
+                h('label', { className: 'dop-login-field' }, '用户名或邮箱', h('span', { className: 'dop-login-input' }, h('input', { required: true, disabled: busy, autoFocus: Boolean(loginRequest && !reauthenticate), autoComplete: 'username', placeholder: '输入你的用户名或邮箱', readOnly: reauthenticate, value: username, onChange: e => setUsername(e.target.value) }))),
+                h('label', { className: 'dop-login-field' }, '密码', h('span', { className: 'dop-login-input has-action' }, h('input', { required: true, disabled: busy, type: showPassword ? 'text' : 'password', 'aria-label': '密码', autoFocus: Boolean(reauthenticate && loginRequest), autoComplete: 'current-password', placeholder: '输入你的密码', value: password, onChange: e => setPassword(e.target.value) }), h('button', { type: 'button', className: 'dop-login-reveal', disabled: busy, 'aria-label': showPassword ? '隐藏密码' : '显示密码', 'aria-pressed': showPassword, onClick: () => setShowPassword(value => !value) }, h(LoginIcon, { name: showPassword ? 'hidden' : 'eye' })))))),
+            !challenge && h('label', { className: 'media-newapi-remember' }, h('input', { type: 'checkbox', disabled: busy, checked: rememberPassword, onChange: e => { rememberEdited.current = true; setRememberPassword(e.target.checked) } }), '在本机记住密码并自动登录'),
+            h('div', { className: 'media-newapi-actions' }, (challenge || reauthenticate) && h('button', { type: 'button', className: 'dop-login-secondary', disabled: busy, onClick: () => { if (!challenge) { setReauthenticate(false); onCancel?.() }; setChallenge(null); setCode(''); setPassword(''); setShowPassword(false) } }, '返回'), h('button', { type: 'submit', className: 'dop-login-submit', disabled: busy }, h('span', null, busy ? (challenge ? '正在验证…' : '正在登录…') : challenge ? '验证并连接' : reauthenticate ? '确认登录' : '登录并连接'), h('span', { className: 'dop-login-arrow' }, h(LoginIcon, { name: 'arrow' })))),
+            feedback),
+          h('footer', { className: 'dop-login-footer' }, h('a', { className: 'media-gateway-link', href: newApiBase, target: '_blank', rel: 'noopener noreferrer' }, 'AIKNA 账户中心 ↗'))),
+        h('aside', { className: 'dop-login-art', 'aria-hidden': true }, h(LoginRibbon)))
     }
 
     function NewApiSessionMonitor({ form, credentials, modelForm }) {
@@ -862,6 +1062,8 @@ window.__ModuleLoader__.load({
         if (previousId && !accountId) {
           if (newApiSession?.id === previousId) newApiSession = null
           if (operationNotices.login?.accountId !== previousId) notifyAccountSignedOut(previousId)
+        } else if (!accountId && !operationNotices.login) {
+          notifyLoginRequired(null)
         } else if (accountId && previousId !== undefined && previousId !== accountId) {
           resolveLoginNotice()
         }
@@ -887,15 +1089,58 @@ window.__ModuleLoader__.load({
     const updatePendingKey = 'deepimage-update-pending'
     function readPendingUpdate() {
       try {
-        const value = JSON.parse(sessionStorage.getItem(updatePendingKey) || 'null')
+        const value = JSON.parse(localStorage.getItem(updatePendingKey) || sessionStorage.getItem(updatePendingKey) || 'null')
         return typeof value?.version === 'string' && /^\d+\.\d+\.\d+$/.test(value.version) ? value : null
       } catch { return null }
     }
     function writePendingUpdate(value) {
-      try { if (value) sessionStorage.setItem(updatePendingKey, JSON.stringify(value)); else sessionStorage.removeItem(updatePendingKey) } catch {}
+      try {
+        if (value) localStorage.setItem(updatePendingKey, JSON.stringify(value))
+        else localStorage.removeItem(updatePendingKey)
+        sessionStorage.removeItem(updatePendingKey)
+      } catch {}
     }
 
     let updateActivity = { progress: null, result: '' }
+    let lastUpdateResult = ''
+    function recoverUpdateResult(current) {
+      const pending = readPendingUpdate()
+      const state = current.updateState
+      const matching = state && (!pending || (pending.version === state.version && (!pending.id || pending.id === state.id)))
+      let message = '', failed = false, key = ''
+      if (matching && state.stage === 'failed' && current.version !== state.version) {
+        message = state.message + (state.logPath ? `\n更新日志：${state.logPath}` : '')
+        failed = true; key = state.id + ':failed'
+      } else if ((matching && state.stage === 'succeeded' && current.version === state.version) || (pending && current.version === pending.version)) {
+        message = `已更新到 ${current.version}。`
+        key = current.version + ':succeeded'
+      } else if (matching && !['succeeded', 'failed'].includes(state.stage)) return state.message
+      else if (pending) return pending.scheduled ? '更新包已就绪，请从系统托盘完全退出 Harness，安装结果将在完成后提示。' : '更新已提交，正在等待 Harness 确认。请重启后检查版本；如仍未更新，可重试或使用官网安装器。'
+      if (!message) return ''
+      if (pending) writePendingUpdate(null)
+      if (operationNotices.error?.title === '更新结果待确认') setOperationNotice('error', null)
+      let seen = lastUpdateResult === key
+      try { seen ||= localStorage.getItem('deepoperation-update-result-seen') === key } catch {}
+      if (!seen) {
+        lastUpdateResult = key
+        try { localStorage.setItem('deepoperation-update-result-seen', key) } catch {}
+        setUpdateActivity(null, message)
+        setOperationNotice('updateResult', { title: failed ? '插件更新失败' : '插件更新成功', message, failed })
+      }
+      return message
+    }
+    const releaseListeners = new Set()
+    let releaseCheck
+    function checkPluginRelease() {
+      const remote = updateRemote
+      if (releaseCheck && releaseCheck.remote === remote) return releaseCheck.promise
+      const promise = updateRequest({ action: 'check' }).then(release => {
+        if (remote === updateRemote) for (const listener of releaseListeners) listener(release)
+        return release
+      }).finally(() => { if (releaseCheck?.promise === promise) releaseCheck = null })
+      releaseCheck = { remote, promise }
+      return promise
+    }
     const updateProgressListeners = new Set()
     function subscribeUpdateProgress(listener) {
       updateProgressListeners.add(listener)
@@ -934,11 +1179,11 @@ window.__ModuleLoader__.load({
         : null
       const size = bytes => `${(bytes / 1_000_000).toFixed(1)} MB`
       return h('div', { className: 'media-update-progress' },
-        h('p', { className: 'media-update-message' }, h('span', { role: 'status' }, label),
+        h('p', { className: 'media-update-message' }, h(DoHandwriting, { label, compact: true }),
           progress.stage === 'downloading' && h('span', null, percent === null
             ? ` · 已下载 ${size(progress.received)}`
             : ` · ${percent}%（${size(progress.received)} / ${size(progress.total)}）`)),
-        h('progress', { max: 100, ...(percent !== null && { value: percent }), 'aria-label': label,
+        percent !== null && h('progress', { max: 100, value: percent, 'aria-label': label,
           style: { display: 'block', width: '100%', height: 8, margin: '8px 0 0', accentColor: 'var(--dsw-alias-brand-text, #4263d9)' } }))
     }
 
@@ -989,24 +1234,14 @@ window.__ModuleLoader__.load({
       const { progress, result: updateResult } = React.useSyncExternalStore(subscribeUpdateProgress, getUpdateActivity, getUpdateActivity)
       const busyRef = React.useRef(false)
       React.useEffect(() => {
-        const pending = readPendingUpdate()
-        if (!pending) return
-        let active = true, timer, attempts = 0
-        setPendingMessage('正在确认更新结果…')
+        let active = true, timer
         const recover = async () => {
           try {
             const current = await updateRequest({ action: 'status' })
             if (!active) return
-            if (current.version === pending.version) {
-              writePendingUpdate(null)
-              setPendingMessage(`已更新到 ${pending.version}。`)
-              return
-            }
-          } catch {}
-          if (!active) return
-          if (++attempts < 12) timer = setTimeout(recover, 250)
-          else if (pending.scheduled) setPendingMessage('已安排更新，请从托盘完全退出 Harness，等待更新完成后再打开。')
-          else { writePendingUpdate(null); setPendingMessage('未能确认更新结果，请重新检查版本。') }
+            if (!updateOperationInProgress) setPendingMessage(recoverUpdateResult(current))
+          } catch { if (active && readPendingUpdate()) setPendingMessage('更新结果暂时无法确认，连接恢复后会自动重试。') }
+          if (active) timer = setTimeout(recover, 5000)
         }
         void recover()
         return () => { active = false; clearTimeout(timer) }
@@ -1016,9 +1251,7 @@ window.__ModuleLoader__.load({
         if (interactive) setUpdateActivity(null)
         busyRef.current = true; setBusy(true); setMessage('')
         try {
-          const value = await updateRequest({ action: 'check' })
-          setStatus(value)
-          setMessage(value.linked ? '当前是本地开发链接；请更新源码后重启开发预览。' : value.available ? `发现新版本 ${value.latest}。` : `当前已是最新版本 ${value.version}。`)
+          await checkPluginRelease()
         } catch (error) {
           try { const current = await updateRequest({ action: 'status' }); setStatus(old => old || current) } catch {}
           const message = error.message || '检查更新失败，请重试。'
@@ -1028,15 +1261,21 @@ window.__ModuleLoader__.load({
         finally { busyRef.current = false; setBusy(false) }
       }
       React.useEffect(() => {
+        const showRelease = value => {
+          setStatus(value)
+          setMessage(value.linked ? '当前是本地开发链接；请更新源码后重启开发预览。' : value.available ? `发现新版本 ${value.latest}。` : `当前已是最新版本 ${value.version}。`)
+        }
+        releaseListeners.add(showRelease)
         const ready = () => { if (updateRemote?.deepImageUpdate) void check() }
         updateRemoteListeners.add(ready)
         ready()
-        return () => { updateRemoteListeners.delete(ready) }
+        return () => { updateRemoteListeners.delete(ready); releaseListeners.delete(showRelease) }
       }, [])
       const install = async () => {
         if (busyRef.current || updateOperationInProgress || uninstallScheduled || !status?.available) return
         const version = status.latest
         updateOperationInProgress = true
+        if (operationNotices.update) setOperationNotice('update', null)
         setPendingMessage('')
         setMessage('')
         setUpdateActivity({ version, stage: 'starting' })
@@ -1047,25 +1286,29 @@ window.__ModuleLoader__.load({
           const prepared = await preparation
           stopWatching()
           if (prepared.scheduled) {
-            writePendingUpdate({ version: prepared.version, scheduled: true })
+            writePendingUpdate({ version: prepared.version, scheduled: true, id: prepared.id })
             setStatus(old => ({ ...old, available: false }))
             outcome = `已准备 ${prepared.version}。请从托盘完全退出 Harness，等待更新完成后再打开。更新日志保存在 ${prepared.logPath}`
+            setOperationNotice('updateResult', { title: '更新包已就绪，等待退出', message: outcome })
             return
           }
           if (!updateManager) throw new Error('当前 Harness 未提供插件管理服务。')
           setUpdateActivity({ version, stage: 'installing' })
           writePendingUpdate({ version: prepared.version })
           const result = await updateManager.installBundle(prepared.path, { enabled: prepared.enabled })
-          if (!result.ok) throw new Error(result.error?.message || '插件更新失败。')
+          if (!result.ok) { writePendingUpdate(null); throw new Error(result.error?.message || '插件更新失败。') }
           const value = result.value
-          if (value.application === 'failed' || value.application === 'cancelled' || value.error) throw new Error(value.error?.message || '插件更新失败，请在插件管理器中查看详情。')
+          if (value.application === 'failed' || value.application === 'cancelled' || value.error) { writePendingUpdate(null); throw new Error(value.error?.message || '插件更新失败，请在插件管理器中查看详情。') }
           setStatus(null)
-          if (value.application !== 'applied') writePendingUpdate(null)
+          if (value.application === 'overridden') writePendingUpdate(null)
           outcome = value.application === 'applied' ? `已更新到 ${prepared.version}。` : value.application === 'overridden' ? '更新已保存，但被其他配置覆盖，请在插件管理器中检查。' : `已安装 ${prepared.version}，请重启 DeepSeek Harness 以完成更新。`
+          if (value.application === 'applied') recoverUpdateResult({ version: prepared.version })
+          else setOperationNotice('updateResult', { title: '插件更新结果', message: outcome })
         } catch (error) {
           outcome = error.message || '请稍后重试。'
-          writePendingUpdate(null)
-          notifyOperationError('更新插件失败', outcome)
+          const uncertain = Boolean(readPendingUpdate())
+          if (uncertain) outcome += '\n更新结果待确认，重新连接后会自动检查。'
+          notifyOperationError(uncertain ? '更新结果待确认' : '更新插件失败', outcome)
         }
         finally {
           stopWatching()
@@ -1094,7 +1337,7 @@ window.__ModuleLoader__.load({
         return () => { active = false }
       }, [attachment, loadImage])
       return url && !failed ? h('img', { className: 'deepimage-result-image', src: url, alt, onError: () => setFailed(true) })
-        : h('p', null, failed ? '图片加载失败，请查看工具详情。' : '正在加载图片…')
+        : failed ? h('p', null, '图片加载失败，请查看工具详情。') : h(DoHandwriting, { label: '正在加载图片…', compact: true })
     }
 
     function GeneratedUrlImage({ url, alt = '生成的图片' }) {
@@ -1226,7 +1469,7 @@ window.__ModuleLoader__.load({
       }, [video.key, ready])
       return h('div', { className: 'deepimage-video-preview' }, url
         ? h('video', { controls: true, playsInline: true, preload: 'metadata', src: url, onError: () => setError('视频无法播放，请检查视频格式或链接。') })
-        : h('p', { role: 'status' }, error || (unavailable ? '视频预览服务不可用，请查看工具返回的文件。' : ready ? `正在加载视频${progress ? ` ${progress}%` : '…'}` : '正在连接视频预览服务…')),
+        : error || unavailable ? h('p', { role: 'status' }, error || '视频预览服务不可用，请查看工具返回的文件。') : h(DoHandwriting, { label: ready ? `正在加载视频${progress ? ` ${progress}%` : '…'}` : '正在连接视频预览服务…', compact: true }),
         url && error && h('p', { role: 'alert' }, error))
     }
     function TurnGeneratedVideos({ turn, sessionId, useChat }) {
@@ -1271,19 +1514,11 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'deepimage-tool' },
         h('style', null, `
           .deepimage-tool{max-width:356px;margin:8px 0;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/22px sans-serif)}
-          .deepimage-loading{position:relative;overflow:hidden;width:100%;aspect-ratio:1;border-radius:30px;background:var(--dsw-alias-settings-card-fill,#f2f2f2)}
-          .deepimage-dots{position:absolute;inset:0;background-image:radial-gradient(circle,rgba(90,97,110,.43) 1px,transparent 1.2px);background-size:12px 12px;mask-image:radial-gradient(ellipse at 67% 48%,#000 0%,transparent 70%);-webkit-mask-image:radial-gradient(ellipse at 67% 48%,#000 0%,transparent 70%);animation:deepimage-pulse 3s ease-in-out infinite alternate}
-          .deepimage-status{position:absolute;right:28px;bottom:28px;display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:112px;min-height:58px;padding:6px 14px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l4,#dedede);border-radius:999px;background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 4px 12px rgba(0,0,0,.06);color:var(--dsw-alias-brand-text,#0068cf)}
-          .deepimage-percent{font-size:28px;line-height:30px;font-variant-numeric:tabular-nums}.deepimage-estimate{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary,#6b7280)}
+          .deepimage-loading{position:relative;display:grid;place-items:center;overflow:hidden;width:100%;aspect-ratio:1;border-radius:30px;background:var(--dsw-alias-settings-card-fill,#f2f2f2)}
           .deepimage-result{overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,inherit)}.deepimage-result p{margin:4px 0;white-space:pre-wrap}.deepimage-result-image{display:block;max-width:100%;height:auto;border-radius:12px;margin:8px 0}.deepimage-inspect{font:inherit;color:inherit;background:transparent;border:0;padding:4px 0;cursor:pointer;text-decoration:underline}
-          @keyframes deepimage-pulse{from{opacity:.45;transform:scale(.98)}to{opacity:1;transform:scale(1.02)}}
-          @media(prefers-reduced-motion:reduce){.deepimage-dots{animation:none}}
         `),
         phase !== 'result'
-          ? h('div', { className: 'deepimage-loading', role: 'status', 'aria-label': phase === 'start' ? (video ? `正在生成视频，已等待 ${elapsedText}` : '正在生成图片，显示的百分比为估算进度') : `正在准备生成${label}` },
-              h('div', { className: 'deepimage-dots', 'aria-hidden': true }),
-              h('div', { className: 'deepimage-status', 'aria-hidden': true },
-                phase === 'start' ? (video ? h(React.Fragment, null, h('span', null, '视频生成中'), h('span', { className: 'deepimage-estimate' }, `已等待 ${elapsedText}`)) : h(React.Fragment, null, h('span', { className: 'deepimage-percent' }, `${progress}%`), h('span', { className: 'deepimage-estimate' }, '估算进度'))) : h('span', null, '准备中…')))
+          ? h('div', { className: 'deepimage-loading' }, h(DoHandwriting, { label: phase === 'start' ? (video ? `视频生成中 · 已等待 ${elapsedText}` : `正在生成图片 · ${progress}%（估算）`) : `正在准备生成${label}` }))
           : h('div', { className: 'deepimage-result' },
               h('strong', null, failed ? `${label}生成失败` : completed ? `${label}生成完成` : '视频任务尚未完成'),
               ...content.filter(part => (block.isError || (part?.type !== 'image' && (!video || part?.type !== 'file'))) && !(video && part?.type === 'text' && /^Video outcome: /.test(part.text || ''))).map((part, index) => part?.type === 'image' && part.attachment
@@ -1507,7 +1742,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'submit', className: 'md-btn', disabled: busy }, '搜索'))),
               error && h('p', { role: 'alert', className: 'skill-message' }, error),
               message && h('p', { role: 'status', className: 'skill-message' }, message),
-              busy && h('p', { role: 'status', className: 'skill-message' }, '正在读取技能…'),
+              busy && h('p', { className: 'skill-message' }, h(DoHandwriting, { label: '正在读取技能…', compact: true })),
               !busy && !error && tab === 'installed' && !items.length && h('p', { className: 'skill-message' }, '暂无技能。'),
               !busy && !error && tab === 'catalog' && catalog && !catalog.items.length && h('p', { className: 'skill-message' }, !searched ? '官网暂未发布技能。' : '没有找到相关技能。'),
               tab === 'installed' && h('div', { className: 'skill-grid' }, ...items.map(item =>
@@ -1544,11 +1779,123 @@ window.__ModuleLoader__.load({
     const mobileAuthorizationTitle = '手机访问授权已失效'
     const mobileAuthorizationMessage = '重新授权后即可恢复手机访问。如原配对失效，请在手机上重新扫码。'
 
+    function WechatSyncSettings({ remote, userId, clients }) {
+      const [status, setStatus] = React.useState(null)
+      const [operation, setOperation] = React.useState('status')
+      const [error, setError] = React.useState('')
+      const [deviceId, setDeviceId] = React.useState('')
+      const [files, setFiles] = React.useState([])
+      const [fileFeedback, setFileFeedback] = React.useState('')
+      const revision = React.useRef(0)
+      const inFlight = React.useRef(false)
+      const callWechat = async (name, selection) => {
+        const result = await remote.deepOperationMobile.request({ action: `wechat-${name}`, userId, ...(selection && { selection }) })
+        if (!result.ok) throw new Error(result.error?.message || '微信同步暂不可用。')
+        return result.value
+      }
+      const request = async (name, selection, onSuccess) => {
+        if (inFlight.current && name !== 'disable') return
+        const current = ++revision.current
+        inFlight.current = true
+        setOperation(name)
+        setError('')
+        try {
+          let result
+          if (name === 'files' || name === 'messages') {
+            const { id } = await callWechat('file-start', {
+              deviceId, files: files.map(({ name, size }) => ({ name, size })), messages: name === 'messages',
+            })
+            for (const [index, file] of files.entries()) {
+              for (let offset = 0; offset < file.size || (offset === 0 && file.size === 0); offset += 48 * 1024) {
+                if (current !== revision.current) return
+                const bytes = new Uint8Array(await file.slice(offset, offset + 48 * 1024).arrayBuffer())
+                if (current !== revision.current) return
+                result = await callWechat('file-chunk', { id, index, offset, data: btoa(String.fromCharCode(...bytes)) })
+              }
+            }
+            if (!result?.completed) throw new Error('微信文件未准备完成。')
+          } else {
+            result = await callWechat(name, selection)
+          }
+          if (current !== revision.current) return
+          onSuccess(result)
+        } catch (e) {
+          if (current === revision.current) setError(e.message || '微信同步暂不可用。')
+        } finally {
+          if (current === revision.current) {
+            setOperation('')
+            inFlight.current = false
+          }
+        }
+      }
+      React.useEffect(() => {
+        inFlight.current = false
+        setStatus(null)
+        setDeviceId('')
+        setFiles([])
+        setFileFeedback('')
+        void request('status', null, setStatus)
+        return () => { revision.current++ }
+      }, [remote, userId])
+      const disable = () => request('disable', null, value => {
+        setStatus(value)
+        setFileFeedback('')
+      })
+      const canPrepare = !operation && files.length > 0 && clients.some(client => client.deviceId === deviceId)
+      const prepareFiles = name => {
+        setFileFeedback('')
+        void request(name, null, result => {
+          if (name === 'messages') {
+            setStatus(previous => ({ ...previous, batch: { count: result.count } }))
+          } else {
+            setFileFeedback(`已准备 ${files.length} 个文件。请在目标手机的「本地知识库 → 微信同步」选择「导入电脑微信文件」。`)
+          }
+        })
+      }
+      const actionButton = (title, onClick, disabled) => h('button', { type: 'button', className: 'md-btn is-small', onClick, disabled }, title)
+      return h('section', { className: 'dop-mobile-pairing dop-wechat', 'aria-label': '微信同步' },
+        h('div', { className: 'dop-mobile-head' },
+          h('h3', null, '微信同步'),
+          status?.enabled
+            ? actionButton(operation === 'disable' ? '正在关闭…' : '关闭微信同步', disable, operation === 'disable')
+            : status && actionButton(operation === 'enable' ? '正在开启…' : '开启微信同步', () => request('enable', null, setStatus), !!operation)),
+        !status && operation === 'status' && h(DoHandwriting, { label: '正在读取同步设置…', compact: true }),
+        !status && error && actionButton('重试', () => request('status', null, setStatus), !!operation),
+        error && h('p', { role: 'alert' }, error),
+        status?.enabled && h(React.Fragment, null,
+          status.batch && h('p', { role: 'status' }, `已准备 ${status.batch.count} 条消息。请在目标手机的「本地知识库 → 微信同步」选择「导入微信消息」。`),
+          h('div', { className: 'dop-wechat-form' },
+            h('label', null, '目标手机', h('select', { value: deviceId, onChange: e => setDeviceId(e.target.value), disabled: !!operation },
+              h('option', { value: '' }, clients.length ? '选择已配对手机' : '暂无已配对手机'),
+              ...clients.map(client => h('option', { key: client.deviceId, value: client.deviceId }, `${client.name} · ${client.deviceId.slice(-6)}`)))),
+            h('label', null, '聊天记录或微信文件', h('input', { type: 'file', multiple: true, disabled: !!operation, onChange: e => {
+              setFiles(Array.from(e.target.files || [])); setFileFeedback('')
+            } })),
+            h('p', null, '已导出的 JSON 聊天记录可导入为消息。其他文件可作为资料同步至手机。'),
+            h('div', { className: 'dop-mobile-actions' },
+              actionButton(operation === 'messages' ? '正在解析记录…' : '准备聊天记录', () => prepareFiles('messages'),
+                !canPrepare || files.some(file => !/\.json$/i.test(file.name))),
+              actionButton(operation === 'files' ? '正在准备文件…' : '准备文件同步', () => prepareFiles('files'), !canPrepare)),
+            fileFeedback && h('p', { role: 'status' }, fileFeedback))))
+    }
+
     function MobileBinding({ mediaForm, onLogin }) {
       const remote = React.useSyncExternalStore(subscribeMobileRemote, () => mobileRemote, () => mobileRemote)
+      const subscribe = React.useCallback(listener => mediaForm.subscribe(listener), [mediaForm])
+      const getSnapshot = React.useCallback(() => mediaForm.getSnapshot(), [mediaForm])
+      const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+      const status = snapshot.status
+      const userId = status === 'ready' ? snapshot.value?.newApiAccount?.id : undefined
+      return h(MobileDevices, { key: userId ?? 'signed-out', remote, status, userId, onLogin })
+    }
+
+    function MobileDevices({ remote, status, userId, onLogin }) {
       const [state, setState] = React.useState(null), [error, setError] = React.useState(null), [busy, setBusy] = React.useState(false)
       const [statusError, setStatusError] = React.useState('')
       const [pairing, setPairing] = React.useState(null)
+      const [now, setNow] = React.useState(Date.now)
+      const [pairingMessage, setPairingMessage] = React.useState('')
+      const [edit, setEdit] = React.useState(null)
       const [retrySeconds, setRetrySeconds] = React.useState(0)
       const retryAt = error?.retryAt
       React.useEffect(() => {
@@ -1560,42 +1907,82 @@ window.__ModuleLoader__.load({
         }, 1000)
         return () => clearInterval(timer)
       }, [retryAt])
-      const subscribe = React.useCallback(listener => mediaForm.subscribe(listener), [mediaForm])
-      const getSnapshot = React.useCallback(() => mediaForm.getSnapshot(), [mediaForm])
-      const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-      const account = snapshot.status === 'ready' ? snapshot.value?.newApiAccount : null
-      const userId = account?.id
-      const mounted = React.useRef(true), inflight = React.useRef(false), actionInFlight = React.useRef(false)
+      const mounted = React.useRef(true), reading = React.useRef(null), actionInFlight = React.useRef(false)
+      const savingName = React.useRef(false), requestVersion = React.useRef(0)
+      const currentRemote = React.useRef(remote)
+      currentRemote.current = remote
+      const isMounted = () => mounted.current && currentRemote.current === remote
+      const activePairing = React.useRef(null), renewal = React.useRef(null)
+      const updatePairing = value => {
+        activePairing.current = value
+        setPairing(value)
+        setNow(Date.now())
+        if (!value) setError(current => current?.renewal ? null : current)
+      }
+      const finishPairing = phase => {
+        updatePairing(null)
+        setPairingMessage(phase === 'approved' ? '手机已配对。' : '配对码已更新，请重新打开二维码。')
+      }
       const call = async input => {
         if (!remote?.deepOperationMobile) throw new Error('手机绑定服务尚未就绪，请稍后重试。')
         const result = await remote.deepOperationMobile.request(input)
         if (!result.ok) throw new Error(result.error?.message || '手机访问服务暂不可用。')
         return result.value
       }
-      const refresh = async () => {
-        if (inflight.current) return
-        inflight.current = true
-        try { const value = await call({ action: 'status' }); if (mounted.current) { setState(value); setStatusError('') } }
-        catch (e) { if (mounted.current) setStatusError(e.message || '请稍后重试。') }
-        finally { inflight.current = false }
+      const refresh = async (force = false) => {
+        if (!force && (reading.current !== null || actionInFlight.current)) return
+        const version = ++requestVersion.current
+        reading.current = version
+        const id = activePairing.current?.id
+        const isCurrent = () => isMounted() && version === requestVersion.current
+        try {
+          const value = await call({ action: 'status', ...(id && { id }) })
+          if (!isCurrent()) return
+          setState(value); setStatusError('')
+          if (id && id === activePairing.current?.id && (value.pairing === 'approved' || value.pairing === 'replaced')) {
+            finishPairing(value.pairing)
+          }
+        } catch (e) {
+          if (isCurrent()) setStatusError(e.message || '请稍后重试。')
+        } finally {
+          if (reading.current === version) reading.current = null
+        }
       }
       React.useEffect(() => {
-        mounted.current = true; void refresh()
-        const timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, 5000)
-        return () => { mounted.current = false; clearInterval(timer) }
+        mounted.current = true; void refresh(true)
+        const visibleRefresh = () => { if (document.visibilityState === 'visible') void refresh() }
+        const timer = setInterval(visibleRefresh, 5000)
+        document.addEventListener('visibilitychange', visibleRefresh)
+        return () => {
+          mounted.current = false; requestVersion.current++
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', visibleRefresh)
+        }
       }, [remote])
       const action = async input => {
         const authAction = input.action === 'enable' || input.action === 'reauthorize'
         if (actionInFlight.current || (authAction && retrySeconds > 0)) return
         actionInFlight.current = true
-        setBusy(true); setError(null); setRetrySeconds(0)
+        requestVersion.current++
+        const renewing = input.action === 'pair' && !!input.id
+        setBusy(true); if (!renewing) setError(null); setRetrySeconds(0)
         try {
-          const result = await call(input)
-          if (!mounted.current) return
-          if (input.action === 'pair') setPairing(result)
-          else if (authAction || input.action === 'disable') {
+          const result = await call({ ...input, userId })
+          if (!isMounted()) return
+          if (input.action === 'pair') {
+            setError(null)
+            if (result.phase === 'approved' || result.phase === 'replaced') {
+              finishPairing(result.phase)
+            } else if (result.phase === 'active') {
+              updatePairing({ ...activePairing.current, expiresAt: result.expiresAt })
+            } else {
+              updatePairing(result)
+              setPairingMessage('')
+            }
+            await refresh(true)
+          } else if (authAction || input.action === 'disable') {
             setState(result); setStatusError('')
-            if (input.action !== 'enable') setPairing(null)
+            if (input.action !== 'enable') { updatePairing(null); setPairingMessage('') }
             if (input.action === 'enable' && operationNotices.error?.title === '开启手机访问失败') setOperationNotice('error', null)
             if (input.action === 'reauthorize') {
               if (result.authorizationRequired) {
@@ -1604,11 +1991,22 @@ window.__ModuleLoader__.load({
                 notifyOperationError('重新授权失败', message)
               } else if (operationNotices.error?.title === '重新授权失败') setOperationNotice('error', null)
             }
-          } else await refresh()
+          } else {
+            await refresh(true)
+            if (!isMounted()) return
+            if (input.action === 'decision' && result.approved) {
+              if (activePairing.current?.id === input.id) finishPairing('approved')
+              setPairingMessage('手机已配对。')
+            }
+          }
         } catch (e) {
-          if (mounted.current) {
+          if (isMounted()) {
             const failure = { enable: '开启手机访问失败', reauthorize: '重新授权失败', disable: '关闭手机访问失败', pair: '生成配对码失败', decision: '处理配对请求失败', revoke: '撤销手机访问失败' }[input.action]
             const message = e.message || '请稍后重试。'
+            if (renewing) {
+              setError({ message: '暂时无法刷新配对码，将自动重试。', renewal: true })
+              return
+            }
             if (authAction && /HTTP 429\b/.test(message)) {
               const seconds = Number(/(\d+)\s*秒后重试/.exec(message)?.[1] || 60)
               setRetrySeconds(seconds)
@@ -1624,18 +2022,70 @@ window.__ModuleLoader__.load({
         }
         finally { actionInFlight.current = false; if (mounted.current) setBusy(false) }
       }
-      const enabled = state?.enabled === true
-      const authorizationRequired = state?.authorizationRequired === true && state.userId === userId
+      const enabled = !!userId && state?.enabled === true && state.userId === userId
+      const authorizationRequired = enabled && state.authorizationRequired === true
       const pending = enabled ? state.pending || [] : []
       const clients = enabled ? state.clients || [] : []
-      const formUnavailable = snapshot.status !== 'ready' && snapshot.status !== 'loading'
-      const needsLogin = snapshot.status === 'ready' && (!userId || error?.loginRequired)
+      const computers = enabled ? state.computers : undefined
+      const formUnavailable = status !== 'ready' && status !== 'loading'
+      const needsLogin = status === 'ready' && (!userId || error?.loginRequired)
+      const pairingAction = React.useRef(action)
+      pairingAction.current = action
+      React.useEffect(() => {
+        if (!pairing || !enabled || authorizationRequired || needsLogin) return
+        const tick = () => {
+          if (activePairing.current !== pairing) return
+          const time = Date.now()
+          setNow(time)
+          const retryAt = renewal.current?.id === pairing.id ? renewal.current.retryAt : 0
+          if (time >= Math.max(pairing.expiresAt, retryAt) && document.visibilityState === 'visible' && !actionInFlight.current) {
+            renewal.current = { id: pairing.id, retryAt: time + 10_000 }
+            void pairingAction.current({ action: 'pair', id: pairing.id })
+          }
+        }
+        const timer = setInterval(tick, 1000)
+        document.addEventListener('visibilitychange', tick)
+        return () => {
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', tick)
+        }
+      }, [pairing, enabled, authorizationRequired, needsLogin])
+      React.useEffect(() => {
+        if (!enabled || authorizationRequired || needsLogin) {
+          if (activePairing.current) updatePairing(null)
+          setEdit(null)
+          setPairingMessage('')
+        }
+      }, [enabled, authorizationRequired, needsLogin, userId])
+      const saveName = async event => {
+        event.preventDefault()
+        if (!edit || savingName.current) return
+        const { deviceId, value } = edit
+        const name = value.trim()
+        if (!name || new TextEncoder().encode(name).length > 128 || /\p{Cc}/u.test(name)) {
+          setEdit({ ...edit, error: '请输入有效名称，最多 128 字节。' })
+          return
+        }
+        savingName.current = true
+        setEdit({ ...edit, saving: true, error: '' })
+        try {
+          const changed = await call({ action: 'rename', id: deviceId, name, userId })
+          if (!isMounted()) return
+          requestVersion.current++
+          const applyName = items => items?.map(item => item.deviceId === changed.deviceId ? changed : item)
+          setState(previous => previous && { ...previous, computers: applyName(previous.computers), clients: applyName(previous.clients) })
+          setEdit(current => current?.deviceId === deviceId ? null : current)
+          await refresh(true)
+        } catch (e) {
+          if (isMounted()) setEdit(current => current?.deviceId === deviceId
+            ? { ...current, saving: false, error: e.message || '保存名称失败，请重试。' } : current)
+        } finally { savingName.current = false }
+      }
       const reauthorize = () => action({ action: 'reauthorize', userId })
       const recoveryAction = React.useRef(reauthorize)
       recoveryAction.current = reauthorize
       React.useEffect(() => {
         if (!authorizationRequired || needsLogin) return
-        setPairing(null)
         const notice = { title: mobileAuthorizationTitle, message: mobileAuthorizationMessage,
           action: { label: '重新授权这台电脑', run: () => recoveryAction.current() } }
         setOperationNotice('mobile', notice)
@@ -1644,10 +2094,10 @@ window.__ModuleLoader__.load({
       const computerOnline = enabled && state.host?.online && !statusError && !authorizationRequired
       const computerStatus = authorizationRequired ? '授权已失效'
         : statusError ? '状态待确认'
-        : snapshot.status === 'loading' || (userId && !state) ? '正在读取状态…'
+        : status === 'loading' || (userId && !state) ? '正在读取状态…'
         : !enabled ? '手机访问未开启'
-        : computerOnline ? '已连接'
-        : state.host?.reconnecting ? '正在重连' : '未连接'
+        : computerOnline ? '在线'
+        : state.host?.reconnecting ? '正在重连' : '离线'
       const button = (label, onClick, variant = '', disabled = false) =>
         h('button', { type: 'button', className: `md-btn ${variant}`, disabled: busy || disabled, onClick }, label)
       const deviceIcon = computer => h('span', { className: 'dop-mobile-device-icon', 'aria-hidden': true },
@@ -1655,13 +2105,30 @@ window.__ModuleLoader__.load({
           computer
             ? h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), h('path', { d: 'M12 17v3m-4 0h8' }))
             : h(React.Fragment, null, h('rect', { x: 7, y: 3, width: 10, height: 18, rx: 2 }), h('path', { d: 'M11 17.5h2' }))))
-      const deviceRow = ({ key, name, status, tone, computer, controls }) =>
+      const deviceRow = ({ key, deviceId, name, status, tone, computer, isCurrent, platform, lastSeenAt, controls, editable }) =>
         h('li', { key, className: 'dop-mobile-row' },
           deviceIcon(computer),
           h('div', { className: 'dop-mobile-device-name' },
-            h('strong', null, name),
-            h('span', { className: `dop-mobile-status ${tone || ''}`, role: computer ? 'status' : undefined }, status)),
-          controls && h('div', { className: 'dop-mobile-actions' }, ...controls))
+            h('strong', null, name, isCurrent && h('small', null, '这台电脑')),
+            h('span', { className: `dop-mobile-status ${tone || ''}` }, [status, platform].filter(Boolean).join(' · ')),
+            deviceId && h('span', { className: 'dop-mobile-device-id' }, '设备 ID ', h('code', null, deviceId)),
+            status === '离线' && lastSeenAt > 0 && h('span', { className: 'dop-mobile-device-id' }, '最近连接 ', new Date(lastSeenAt).toLocaleString()),
+            editable && edit?.deviceId === deviceId && h('form', { className: 'dop-mobile-rename', onSubmit: saveName },
+              h('div', { className: 'dop-mobile-actions' },
+                h('input', { value: edit.value, maxLength: 128, disabled: edit.saving, autoFocus: true, 'aria-label': '设备名称',
+                  onChange: event => setEdit({ ...edit, value: event.target.value, error: '' }),
+                  onKeyDown: event => { if (event.key === 'Escape' && !edit.saving) { event.stopPropagation(); setEdit(null) } } }),
+                h('button', { type: 'submit', className: 'md-btn is-small is-primary', disabled: edit.saving || edit.value.trim() === name }, edit.saving ? '正在保存…' : '保存'),
+                h('button', { type: 'button', className: 'md-btn is-small', disabled: edit.saving, onClick: () => setEdit(null) }, '取消')),
+              edit.error && h('p', { role: 'alert' }, edit.error))),
+          (controls || editable) && h('div', { className: 'dop-mobile-actions' },
+            editable && edit?.deviceId !== deviceId && button('编辑名称', () => setEdit({ deviceId, value: name }), 'is-small', edit?.saving),
+            ...(controls || [])))
+      const currentDeviceId = enabled ? state.identity?.deviceId : undefined
+      const deviceStatus = item => statusError ? '状态待确认' : item.online ? '在线' : '离线'
+      const platformName = platform => ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android', ios: 'iOS' })[platform] || platform
+      const secondsLeft = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0
+      const pairingPending = pairing && pending.some(item => item.id === pairing.id)
       return h('section', { className: 'dop-mobile', 'aria-label': '手机绑定' },
         h('style', null, `
           .dop-mobile{display:grid;gap:20px;padding:24px;color:var(--ink,var(--dsw-alias-label-primary))}
@@ -1679,17 +2146,25 @@ window.__ModuleLoader__.load({
           .dop-mobile-device-icon{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:var(--r-sm,8px);background:var(--hover,var(--dsw-alias-interactive-bg-hover));color:var(--ink2,var(--dsw-alias-label-secondary))}
           .dop-mobile-device-name{display:grid;flex:1;min-width:0;gap:2px;overflow-wrap:anywhere}
           .dop-mobile-device-name strong{font-weight:600}
-          .dop-mobile-status,.dop-mobile-empty,.dop-mobile-pairing p{color:var(--ink2,var(--dsw-alias-label-secondary));font-size:12px}
+          .dop-mobile-device-name small{font-weight:400;margin-inline-start:8px}
+          .dop-mobile-device-id,.dop-mobile-device-name small,.dop-mobile-status,.dop-mobile-empty,.dop-mobile-pairing p{color:var(--ink2,var(--dsw-alias-label-secondary));font-size:12px}
+          .dop-mobile-device-id code{user-select:all}
           .dop-mobile-status{display:flex;align-items:center;gap:6px}
           .dop-mobile-status::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink3,var(--dsw-alias-label-tertiary))}
           .dop-mobile-status.is-online::before{background:#159764}
           .dop-mobile-status.is-pending::before{background:#c4831b}
           .dop-mobile .dop-mobile-empty{padding:12px 16px}
           .dop-mobile-pairing{display:flex;align-items:center;flex-wrap:wrap;gap:16px;padding:16px}
-          .dop-mobile-pairing img{display:block;width:120px;max-width:100%;height:auto;border-radius:var(--r-sm,8px);background:#fff}
+          .dop-mobile-qr{display:grid;place-items:center;width:120px;aspect-ratio:1;max-width:100%;border-radius:var(--r-sm,8px);background:var(--hover,var(--dsw-alias-interactive-bg-hover))}
+          .dop-mobile-qr img{display:block;width:100%;height:auto;border-radius:inherit;background:#fff}
           .dop-mobile-pairing-copy,.dop-mobile-feedback{display:grid;gap:6px;justify-items:start}
+          .dop-mobile .dop-wechat,.dop-wechat-form{display:grid;gap:12px}
+          .dop-wechat-form label{display:flex;gap:8px;align-items:center;min-width:0;font-size:13px}
+          .dop-wechat-form :is(input:not([type=checkbox]),select){min-width:0;max-width:100%;padding:6px;border:1px solid var(--line,var(--dsw-alias-border-l2));border-radius:var(--r-sm,8px);background:var(--bg,var(--dsw-alias-bg-layer-1));color:inherit}
+          .dop-mobile-rename{display:grid;gap:6px;margin-top:6px}
+          .dop-mobile-rename input{min-width:0;width:min(100%,230px);padding:6px 9px;border:1px solid var(--line,var(--dsw-alias-border-l2));border-radius:var(--r-sm,8px);background:var(--bg,var(--dsw-alias-bg-layer-1));color:inherit;font:inherit}
           .dop-mobile [role=alert]{color:var(--dsw-alias-label-danger,#b43f3f);overflow-wrap:anywhere}
-          @media(max-width:520px){.dop-mobile{padding:16px}.dop-mobile-row{flex-wrap:wrap}.dop-mobile-row .dop-mobile-actions{flex-basis:100%;padding-left:48px}}
+          @media(max-width:520px){.dop-mobile{padding:16px}.dop-mobile-row{flex-wrap:wrap}.dop-mobile-row > .dop-mobile-actions{flex-basis:100%;padding-left:48px}}
         `),
         h('header', { className: 'dop-mobile-head' },
           h('h2', null, '手机绑定'),
@@ -1699,7 +2174,7 @@ window.__ModuleLoader__.load({
                 button('关闭手机访问', () => action({ action: 'disable' })),
                 authorizationRequired
                   ? button(busy ? '正在重新授权…' : retrySeconds > 0 ? `${retrySeconds} 秒后重试` : '重新授权这台电脑', reauthorize, 'is-primary', retrySeconds > 0)
-                  : button(pairing ? '更新配对码' : '配对手机', () => action({ action: 'pair' }), 'is-primary'))
+                  : button(pairing ? '更新配对码' : '配对手机', () => action({ action: 'pair' }), 'is-primary', pairingPending))
               : state && userId && button(busy ? '正在开启…' : retrySeconds > 0 ? `${retrySeconds} 秒后重试` : '开启手机访问', () => action({ action: 'enable', serverUrl: defaultMobileServerUrl, userId }), 'is-primary', retrySeconds > 0))),
         (authorizationRequired || error || statusError || formUnavailable || (needsLogin && newApiNotice)) &&
           h('div', { className: 'dop-mobile-feedback' },
@@ -1708,25 +2183,43 @@ window.__ModuleLoader__.load({
             !error && needsLogin && newApiNotice && h('p', { role: 'alert' }, newApiNotice),
             formUnavailable && h('p', { role: 'alert' }, '无法读取账户登录状态。'),
             statusError && h('p', { role: 'alert' }, statusError),
-            statusError && !authorizationRequired && button('重试', refresh, 'is-small')),
+            statusError && !authorizationRequired && button('重试', () => refresh(), 'is-small')),
+        pairingMessage && enabled && h('p', { role: 'status' }, pairingMessage),
         enabled && !authorizationRequired && pairing && h('section', { className: 'dop-mobile-pairing', 'aria-label': '配对手机' },
-          h('img', { src: pairing.qr, alt: '手机配对二维码' }),
+          h('div', { className: 'dop-mobile-qr' }, secondsLeft > 0
+            ? h('img', { src: pairing.qr, alt: '手机配对二维码' })
+            : h('p', null, busy ? '正在刷新…' : '配对码已过期')),
           h('div', { className: 'dop-mobile-pairing-copy' },
             h('h3', null, '使用手机 App 扫码'),
-            h('p', null, '用同一账号登录手机 App，扫码后在设备列表中确认。'),
-            h('p', null, '有效期至 ', new Date(pairing.expiresAt).toLocaleTimeString()),
-            button('复制配对码', () => navigator.clipboard.writeText(pairing.uri).catch(() => setError({ message: '复制失败，请使用二维码。' })), 'is-small'))),
-        h('section', { className: 'dop-mobile-devices', 'aria-label': '设备列表' },
-          h('h3', null, '设备列表'),
+            h('p', null, pairingPending ? '已扫码，请在下方确认手机。' : '用同一账号登录手机 App。二维码到期后自动刷新。'),
+            secondsLeft > 0 && h('p', null, `还剩 ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`),
+            h('div', { className: 'dop-mobile-actions' },
+              secondsLeft > 0 && !pairingPending && button('复制配对码', () => navigator.clipboard.writeText(pairing.uri).catch(() => setError({ message: '复制失败，请使用二维码。' })), 'is-small'),
+              button('关闭二维码', () => updatePairing(null), 'is-small')))),
+        enabled && !authorizationRequired && h(WechatSyncSettings, { remote, userId, clients }),
+        h('section', { className: 'dop-mobile-devices', 'aria-label': '同账号电脑' },
+          h('h3', null, '同账号电脑'),
           h('ul', { role: 'list' },
-            deviceRow({ key: 'computer', name: '这台电脑', status: computerStatus, tone: computerOnline ? 'is-online' : '', computer: true }),
-            ...pending.map(item => deviceRow({ key: `pending-${item.id}`, name: item.client.name, status: '待确认配对', tone: 'is-pending',
+            !computers?.some(item => item.deviceId === currentDeviceId) &&
+              deviceRow({ key: 'computer', deviceId: currentDeviceId, name: '这台电脑', status: computerStatus, tone: computerOnline ? 'is-online' : '', computer: true }),
+            ...(computers || []).slice().sort((a, b) => Number(b.deviceId === currentDeviceId) - Number(a.deviceId === currentDeviceId)
+              || a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId))
+              .map(item => deviceRow({ ...item, key: item.deviceId, isCurrent: item.deviceId === currentDeviceId, computer: true, editable: true,
+                platform: platformName(item.platform), status: item.deviceId === currentDeviceId ? computerStatus : deviceStatus(item),
+                tone: !statusError && (item.deviceId === currentDeviceId ? computerOnline : item.online) ? 'is-online' : '' }))),
+          enabled && !authorizationRequired && !statusError && !computers &&
+            h('p', { className: 'dop-mobile-empty' }, '中继服务更新后可查看其他电脑并编辑设备名称。')),
+        h('section', { className: 'dop-mobile-devices', 'aria-label': '本机配对的手机' },
+          h('h3', null, '本机配对的手机'),
+          h('ul', { role: 'list' },
+            ...pending.map(item => deviceRow({ key: `pending-${item.id}`, deviceId: item.client.deviceId, name: item.client.name,
+              platform: platformName(item.client.platform), status: '待确认配对', tone: 'is-pending',
               controls: [
                 button('拒绝', () => action({ action: 'decision', id: item.id, approve: false }), 'is-small'),
                 button('允许配对', () => action({ action: 'decision', id: item.id, approve: true }), 'is-small'),
               ] })),
-            ...clients.map(item => deviceRow({ key: `client-${item.deviceId}`, name: item.name,
-              status: statusError ? '状态待确认' : item.online ? '在线' : '离线', tone: item.online && !statusError ? 'is-online' : '',
+            ...clients.map(item => deviceRow({ ...item, key: `client-${item.deviceId}`, editable: !!computers,
+              platform: platformName(item.platform), status: deviceStatus(item), tone: item.online && !statusError ? 'is-online' : '',
               controls: [button('撤销访问', () => action({ action: 'revoke', id: item.deviceId }), 'is-small')] }))),
           !pending.length && !clients.length && !statusError && !authorizationRequired && (state || needsLogin) &&
             h('p', { className: 'dop-mobile-empty' }, needsLogin ? '登录后可配对手机' : enabled ? '暂无已配对手机' : '开启手机访问后可配对手机')))
@@ -1737,8 +2230,12 @@ window.__ModuleLoader__.load({
         const [screen, setScreen] = React.useState('home')
         const [visited, setVisited] = React.useState([])
         const [returnToMobile, setReturnToMobile] = React.useState(false)
-        const open = (key, fromMobile = false) => { setVisited(old => old.includes(key) ? old : [...old, key]); setReturnToMobile(fromMobile); setScreen(key) }
-        React.useEffect(() => { if (props.openSettings && props.WorkbenchSettings) { open('workbench'); props.onSettingsOpened?.() } }, [props.openSettings, props.WorkbenchSettings])
+        const open = (key, fromMobile = false) => {
+          const login = props.onLogin || openPluginGateway
+          if (key === 'gateway' && !props.form.getSnapshot().value?.newApiAccount?.id && login) { login(); return }
+          setVisited(old => old.includes(key) ? old : [...old, key]); setReturnToMobile(fromMobile); setScreen(key)
+        }
+        React.useEffect(() => { if (props.openSettings && props.WorkbenchSettings) { open(props.openSettings === 'management' ? 'management' : 'workbench'); props.onSettingsOpened?.() } }, [props.openSettings, props.WorkbenchSettings])
         const [loginRequest, setLoginRequest] = React.useState(null)
         React.useEffect(() => {
           if (!props.gatewayRequest) return
@@ -1942,7 +2439,7 @@ window.__ModuleLoader__.load({
         )
     }
 
-    function MediaSettings({ form, credentials, modelForm, title = 'deepOperation', showManagement = true, embedded = false, loginRequest }) {
+    function MediaSettings({ form, credentials, modelForm, title = 'deepOperation', showManagement = true, embedded = false, loginRequest, loginOnly = false, onAuthenticated }) {
       const snapshot = React.useSyncExternalStore(form.subscribe.bind(form), form.getSnapshot.bind(form), form.getSnapshot.bind(form))
       const modelSnapshot = React.useSyncExternalStore(modelForm.subscribe.bind(modelForm), modelForm.getSnapshot.bind(modelForm), modelForm.getSnapshot.bind(modelForm))
       const [editor, setEditor] = React.useState(null)
@@ -1953,6 +2450,8 @@ window.__ModuleLoader__.load({
       const [openMenu, setOpenMenu] = React.useState(null)
       const [activeKind, setActiveKind] = React.useState('catalog')
       const [accountBusy, setAccountBusy] = React.useState(false)
+      const [showModelConfig, setShowModelConfig] = React.useState(false)
+      React.useEffect(() => { if (loginRequest) setShowModelConfig(false) }, [loginRequest])
       const value = snapshot.value || {}
       const shownKind = activeKind
       const open = (kind, provider, index) => {
@@ -2055,7 +2554,7 @@ window.__ModuleLoader__.load({
               (kind === 'image' || kind === 'audio') && (kind === 'image' ? value.defaultImageProvider : value.defaultAudioProvider) !== provider.id && h(MenuItemButton, { onSelect: () => { setOpenMenu(null); setDefault(kind, provider.id) } }, '设为默认'),
               h(MenuItemButton, { onSelect: () => { setOpenMenu(null); remove(kind, index) } }, '删除服务商')))))) : h('div', { className: 'media-empty' }, '暂无服务商，添加后即可使用。'))
       }
-      return h('div', { className: `media-settings${embedded ? ' is-embedded' : ''}` },
+      return h('div', { className: `media-settings${embedded ? ' is-embedded' : ''}${showModelConfig ? ' shows-model-config' : ''}${loginOnly ? ' is-login-page' : ''}` },
         h('style', null, `
           .model-help-trigger{display:inline-grid;place-items:center;margin-inline-start:6px;padding:0;min-width:18px;height:18px;line-height:1;border-radius:50%;border:1px solid var(--dsw-alias-settings-card-stroke,#aaa);background:transparent;color:inherit;font:500 12px/1 system-ui;cursor:help;vertical-align:middle}
           .model-catalog-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.model-catalog-filters :is(input,select){min-width:0;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,transparent);border:1px solid var(--dsw-alias-settings-card-stroke,#ccc);border-radius:8px;padding:6px 8px}.model-catalog-filters input{flex:1 1 12em}
@@ -2112,9 +2611,11 @@ window.__ModuleLoader__.load({
           @container(max-width:260px){.media-account-main{grid-template-columns:minmax(0,1fr)}.media-account-actions{justify-content:flex-start}}
           @media(max-width:600px){.media-settings{padding:16px}.media-card-meta{grid-template-columns:1fr;gap:8px}.media-heading{align-items:flex-start}.media-section-description{max-width:28ch}}
         `),
-        !embedded && h('h2', null, title),
-        !embedded && snapshot.status === 'ready' && h('div', { hidden: !!editor && !loginRequest }, h(NewApiLogin, { form, credentials, modelForm, modelReady: modelSnapshot.status === 'ready' && modelSnapshot.writable, account: value.newApiAccount, onBusyChange: setAccountBusy, loginRequest })),
-        !editor && snapshot.status === 'ready' && h('div', { className: 'media-tabs', role: 'tablist', 'aria-label': 'deepOperation 页面' },
+        loginOnly && h(LoginPageStyles),
+        !loginOnly && !embedded && h('h2', null, title),
+        !embedded && snapshot.status === 'ready' && h('div', { className: 'dop-login-slot', hidden: !!editor && !loginRequest }, h(NewApiLogin, { form, credentials, modelForm, modelReady: modelSnapshot.status === 'ready' && modelSnapshot.writable, account: value.newApiAccount, onBusyChange: setAccountBusy, loginRequest, onAuthenticated, onCancel: onAuthenticated, onRequestLogin: loginOnly ? undefined : openPluginGateway })),
+        !loginOnly && !embedded && snapshot.status === 'ready' && !value.newApiAccount?.id && h('button', { type: 'button', className: 'media-login-config-toggle', disabled: accountBusy, 'aria-expanded': showModelConfig, onClick: () => setShowModelConfig(value => !value) }, showModelConfig ? '收起模型配置 ↑' : '手动配置模型服务商 ↗'),
+        !loginOnly && !editor && snapshot.status === 'ready' && h('div', { className: 'media-tabs', role: 'tablist', 'aria-label': 'deepOperation 页面' },
           ...[['catalog', '目录'], ['text', '对话'], ['image', '图片'], ['video', '视频'], ['audio', '音频'], ['workflow', '工作流'], ...(showManagement ? [['settings', '设置']] : [])].map(([kind, label]) => h('button', {
             key: kind, id: `media-tab-${kind}`, type: 'button', className: 'media-tab', role: 'tab', 'aria-selected': shownKind === kind,
             'aria-controls': kind === 'settings' ? 'media-settings-panel' : 'media-provider-panel', tabIndex: shownKind === kind ? 0 : -1,
@@ -2128,7 +2629,7 @@ window.__ModuleLoader__.load({
               e.currentTarget.parentElement.querySelector(`[data-media-kind="${next}"]`)?.focus()
             }, 'data-media-kind': kind,
           }, label))),
-        snapshot.status !== 'ready' ? h('p', null, snapshot.status === 'loading' ? '正在加载配置…' : '配置暂不可用。') : !editor && shownKind !== 'settings' && h('div', { id: 'media-provider-panel', role: 'tabpanel', 'aria-labelledby': `media-tab-${shownKind}` }, shownKind === 'workflow' ? h(WorkflowList, { account: value.newApiAccount }) : shownKind === 'catalog' ? h(CatalogModels, { account: value.newApiAccount }) : shownKind === 'text' ? h(TextModelSettings, { modelForm, modelSnapshot, credentials, account: value.newApiAccount, embedded }) : section(shownKind, shownKind === 'image' ? '绘图服务商' : shownKind === 'audio' ? '音频服务商' : '视频服务商')),
+        snapshot.status !== 'ready' ? (snapshot.status === 'loading' ? h(DoHandwriting, { label: '正在加载配置…', compact: !loginOnly }) : h('p', null, '配置暂不可用。')) : !loginOnly && !editor && shownKind !== 'settings' && h('div', { id: 'media-provider-panel', role: 'tabpanel', 'aria-labelledby': `media-tab-${shownKind}` }, shownKind === 'workflow' ? h(WorkflowList, { account: value.newApiAccount }) : shownKind === 'catalog' ? h(CatalogModels, { account: value.newApiAccount }) : shownKind === 'text' ? h(TextModelSettings, { modelForm, modelSnapshot, credentials, account: value.newApiAccount, embedded }) : section(shownKind, shownKind === 'image' ? '绘图服务商' : shownKind === 'audio' ? '音频服务商' : '视频服务商')),
         showManagement && snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', role: 'tabpanel', 'aria-labelledby': 'media-tab-settings', hidden: !!editor || shownKind !== 'settings' }, h(UpdatePanel)),
         error && h('p', { className: 'media-error', role: 'alert' }, error),
         editor && h('form', { className: 'media-form', onSubmit: save },

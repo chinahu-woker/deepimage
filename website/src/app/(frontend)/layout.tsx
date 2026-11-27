@@ -1,12 +1,63 @@
 import type { Metadata } from 'next'
+import Image from 'next/image'
 import Link from 'next/link'
+import { ArrowDownToLine } from 'lucide-react'
 import { getHomeTheme } from '@/home/getHomeTheme'
+import SiteHeader from '@/home/SiteHeader'
 import './globals.css'
 import './warm.css'
+import './operation.css'
 
 export const dynamic = 'force-dynamic'
-export const metadata: Metadata = { title: 'deepOperation — 把灵感变成作品', description: '为 DeepSeek Harness 带来图像与视频创作能力。' }
+
+export const metadata: Metadata = {
+  title: 'DeepOperation — 运营营销 AI 工具',
+  description: 'DeepOperation 将选题策划、图文视频生成、发布排期和数据复盘带入一个 AI 工作台。',
+}
+
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const theme = await getHomeTheme()
-  return <html lang="zh-CN"><body className={theme === 'warm-studio' ? 'warm-theme' : undefined}><header className="site-nav"><nav className={theme === 'warm-studio' ? 'warm-nav' : 'nav-inner liquid-glass'}>{theme === 'warm-studio' ? <><Link href="/" className="warm-nav-brand">deepOperation<span>✳</span></Link><div className="warm-nav-links"><Link href="/#about">关于</Link><Link href="/#features">功能</Link><Link href="/guides">使用教程</Link><Link href="/skills">技能商店</Link><Link href="/downloads">下载中心</Link></div><Link href="/downloads" className="warm-nav-cta">开始创作 ↗</Link></> : <><Link href="/" className="brand"><img src="/art/icon.png" alt="" /> deep<span>Operation</span></Link><div className="nav-links"><Link href="/#features">功能</Link><Link href="/guides">使用教程</Link><Link href="/skills">技能商店</Link><Link href="/downloads">下载中心</Link></div><Link className="nav-action" href="/downloads">开始使用 <span>↗</span></Link></>}</nav></header>{children}<footer className="footer"><div><Link className="brand" href="/">deep<span>Operation</span></Link><p>让每个想法，都有新的可能。</p></div><div className="footer-links"><Link href="/guides">使用教程</Link><Link href="/skills">技能商店</Link><Link href="/downloads">下载中心</Link><a href="https://github.com/chinahu-woker/deepimage">GitHub ↗</a><Link href="/admin">管理后台</Link></div><small>© {new Date().getFullYear()} deepOperation · Built for curious minds.</small></footer></body></html>
+
+  return (
+    <html lang="zh-CN">
+      <body className={theme === 'warm-studio' ? 'warm-theme' : 'cosmos-theme'}>
+        <SiteHeader homeOwnsHeader={theme === 'warm-studio'}>
+          <header className="op-site-header">
+            <nav className="op-container op-nav" aria-label="主导航">
+              <Link href="/" className="op-wordmark">
+                <Image src="/art/do-mark.png" alt="" width={44} height={44} />
+                <span>DeepOperation</span>
+              </Link>
+              <div className="op-nav-links">
+                <Link href="/#features">产品</Link>
+                <Link href="/guides">使用教程</Link>
+                <Link href="/skills">技能商店</Link>
+              </div>
+              <Link href="/downloads" className="op-nav-download">
+                <ArrowDownToLine size={16} aria-hidden="true" /> 下载
+              </Link>
+            </nav>
+          </header>
+        </SiteHeader>
+        {children}
+        <footer className="op-site-footer">
+          <div className="op-container op-footer-content">
+            <Link href="/" className="op-wordmark">
+              <Image src="/art/do-mark.png" alt="" width={36} height={36} />
+              <span>DeepOperation</span>
+            </Link>
+            <div className="op-footer-links">
+              <Link href="/downloads#mobile">手机 App</Link>
+              <Link href="/downloads#desktop">桌面插件</Link>
+              <Link href="/guides">使用教程</Link>
+              <Link href="/skills">技能商店</Link>
+              <a href="https://github.com/chinahu-woker/deepimage">GitHub</a>
+              <Link href="/admin">管理后台</Link>
+            </div>
+            <small>© {new Date().getFullYear()} DeepOperation</small>
+          </div>
+        </footer>
+      </body>
+    </html>
+  )
 }

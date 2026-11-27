@@ -9,6 +9,8 @@ import { projectBoard } from '../media-desk/src/project-board.js'
 import { Store } from '../media-desk/src/store.js'
 import { storyboardEditor } from '../media-desk/src/storyboard-editor.js'
 import { getShotVideoVersions } from '../media-desk/src/video-versions.js'
+import { createVideoStoryboard } from '../media-desk/src/video-storyboard.js'
+import { requestsProjectVideo } from '../media-desk/src/project-input.js'
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'storyboard-editor-'))
@@ -46,6 +48,92 @@ const tools = (tool, args) => ({ mode: 'tools', calls: [{tool, args}] })
 const done = { mode: 'done', reply: '已检查。' }
 const read = tools('readStoryboard', { numbers: [1, 2] })
 const patch = edits => input => tools('patchStoryboard', { revision: input.results.at(-1).result.revision, edits })
+
+test('a project conversation reads and edits its produced storyboard before video nodes exist', async t => {
+  const { store, id, graph, bridge } = await setup(t)
+  await store.mutate('', state => {
+    const item = state.items.find(row => row.id === id)
+    item.production = { status: 'done', article: '当前稿件全文。', shots: [{ visual: '雨夜车站', voice: '原口播', prompt: 'rain', seconds: 4, status: 'done', src: 'media-desk/files/frame.png' }] }
+    item.videoProject.shots = []
+    item.videoProject.toonflow.shots = {}
+  })
+  const editor = storyboardEditor(store, id)
+  const read = await editor.read({ view: 'outline' })
+  assert.equal(read.total, 1)
+  assert.equal(read.source, 'production')
+  const details = await editor.read({ numbers: [1] })
+  await editor.patch({ revision: details.revision, edits: [{ number: 1, fields: { voice: '改好的口播' } }] })
+  const saved = (await new Store(store.root).read()).items.find(row => row.id === id)
+  assert.equal(saved.production.shots[0].voice, '改好的口播')
+  assert.equal(saved.videoProject.shots.length, 0)
+  await runCanvasAgent({}, bridge, { item: saved, canvasId: graph.canvasId, message: '检查当前分镜的衔接', receipts: [], storyboard: storyboardEditor(store, id) }, async (_, { user }) => {
+    const context = JSON.parse(user)
+    assert.equal(context.script, '当前稿件全文。')
+    assert.equal(context.shotCount, 1)
+    assert.equal(context.storyboardSource, 'production')
+    assert.equal(context.storyboardOutline.shots[0].voice, '改好的口播')
+    return { text: JSON.stringify(done), model: 'test' }
+  })
+})
+
+test('continuing video from a saved draft prepares its existing shots before the agent reads them', async t => {
+  const { store, id } = await setup(t)
+  await store.mutate('', state => {
+    const item = state.items.find(row => row.id === id)
+    item.production = { status: 'done', article: '当前完整稿件', shots: [{ visual: '原画面', voice: '原台词', prompt: 'existing scene', seconds: 7, src: 'media-desk/files/frame.png' }] }
+    item.videoProject.shots = []
+    item.videoProject.toonflow.shots = {}
+  })
+  let planned = 0
+  const deps = {
+    async planStoryboard(options) {
+      planned++
+      assert.equal(options.source, 'production')
+      assert.equal(options.syncCanvas, true)
+      const state = await store.read()
+      const item = state.items.find(row => row.id === id)
+      const plan = await createVideoStoryboard({ state, item, settings: { imageCount: 0, shotCountMode: 'auto' }, options,
+        callText: () => assert.fail('existing storyboard does not require a new plan') })
+      return store.mutate('', state => {
+        const item = state.items.find(row => row.id === id)
+        item.videoProject = { ...item.videoProject, ...plan }
+      })
+    },
+    async canvasAgent({ item, storyboard }) {
+      assert.equal(item.videoProject.shots.length, 1)
+      assert.equal(item.videoProject.shots[0].seconds, 7)
+      assert.equal(item.videoProject.shots[0].src, 'media-desk/files/frame.png')
+      assert.equal((await storyboard.read({ view: 'outline' })).total, 1)
+      return { mode: 'done', reply: '已沿用原稿和画稿。' }
+    },
+  }
+  const request = { focusId: id, message: '根据分镜设计生成一段视频，时长你来定，我发抖音的', canvasId: 'main' }
+  const result = await creativeChatTurn({}, store, {}, request, deps)
+  assert.deepEqual(result.answer.errors, [])
+  assert.equal(planned, 1)
+  assert.equal((await store.read()).items.find(row => row.id === id).production.article, '当前完整稿件')
+  await creativeChatTurn({}, store, {}, request, deps)
+  assert.equal(planned, 1, 'an existing executable storyboard is not rebuilt on the next request')
+})
+
+test('draft-to-video preparation excludes questions, scripts and explicit prohibitions', () => {
+  for (const message of ['根据现有稿件生成视频', '把当前稿件做成一条视频', '根据分镜设计生成一段视频，时长你来定', '不要重新生成分镜，沿用现有画稿生成视频']) assert.equal(requestsProjectVideo(message), true, message)
+  for (const message of ['如何根据现有稿件生成视频？', '先别生成视频，只检查分镜', '根据稿件生成视频脚本', '我基于当前稿件继续生成视频就不行了？',
+    '生成视频需要多久？', '请解释生成视频的流程', '我想了解如何生成视频', '不需要生成视频，只聊聊方案', '无需生成视频', '不可以生成视频', '我不想生成视频',
+    '我只是想了解生成视频的流程', '先讨论生成视频的方案，之后再开始', '等我确认后再生成视频']) assert.equal(requestsProjectVideo(message), false, message)
+})
+
+test('continuing video does not freeze an old frame while its redraw is running', async t => {
+  const { store, id } = await setup(t)
+  await store.mutate('', state => {
+    const item = state.items.find(row => row.id === id)
+    item.production = { status: 'done', article: '当前稿件', shots: [{ visual: '新画面', prompt: 'new', status: 'running', src: 'old.png' }] }
+    item.videoProject.shots = []
+  })
+  await assert.rejects(creativeChatTurn({}, store, {}, { focusId: id, message: '沿用画稿生成视频', canvasId: 'main' }, {
+    planStoryboard: () => assert.fail('do not freeze a frame whose replacement is in flight'),
+  }), /画稿仍在生成或重画/)
+})
 
 test('multi-shot edit survives reload, returns field-level receipts and projects to the existing canvas cards', async t => {
   const { chat, item, graph, calls } = await setup(t)

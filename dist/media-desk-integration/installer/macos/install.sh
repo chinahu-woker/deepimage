@@ -24,6 +24,10 @@ if [ ! -f "$permanent" ]; then
 else
   cmp -s "$package" "$permanent" || { echo '已保存的插件包校验失败。' >&2; exit 1; }
 fi
-ELECTRON_RUN_AS_NODE=1 "$node" "$script_dir/desktop-runtime.cjs" "$script_dir/canvas.tgz"
-ELECTRON_RUN_AS_NODE=1 "$node" "$script_dir/cache-account-browser.cjs" "$script_dir/macos-arm64.dmg"
+set -- "$script_dir/desktop-runtime.cjs"
+if [ -f "$script_dir/canvas.tgz" ]; then set -- "$@" "$script_dir/canvas.tgz"; fi
+ELECTRON_RUN_AS_NODE=1 "$node" "$@"
+set -- "$script_dir/cache-account-browser.cjs"
+if [ -f "$script_dir/macos-arm64.dmg" ]; then set -- "$@" "$script_dir/macos-arm64.dmg"; fi
+ELECTRON_RUN_AS_NODE=1 "$node" "$@"
 ELECTRON_RUN_AS_NODE=1 "$node" "$script_dir/update-runtime.cjs" "$permanent"

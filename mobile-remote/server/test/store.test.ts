@@ -52,16 +52,41 @@ test('database failure prevents subsequent authorization and successful acknowle
   assert.equal(store.ready, false)
   assert.throws(() => store.owner('anything'), /STORAGE_UNAVAILABLE/)
 })
-test('PostgreSQL restart preserves token digests and rejects a second server instance', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+test('PostgreSQL restart preserves token digests and device names and rejects a second server instance', { skip: !process.env.TEST_DATABASE_URL }, async () => {
   const connection = process.env.TEST_DATABASE_URL!
   let store = await Store.postgres(connection)
   const owner = `test-${randomUUID()}`
   try {
     await assert.rejects(Store.postgres(connection), /Only one/)
     const account = store.account(owner)
+    const computer = descriptor('host')
+    const access = store.register(computer, owner)
+    store.renameDevice(computer.deviceId, computer.deviceId, '剪辑工作站')
     await store.flush()
     await store.close()
     store = await Store.postgres(connection)
     assert.equal(store.owner(account.token), owner)
+    assert.equal(store.authenticate(access.accessToken).descriptor.name, '剪辑工作站')
+    assert.equal(store.authenticate(access.accessToken).descriptor.deviceId, computer.deviceId)
   } finally { await store.close() }
+})
+
+test('a lost refresh reply survives restart and cannot be reused after rotation or revocation', async () => {
+  const state = { version: 1 as const, devices: {}, tokens: {}, pairs: {}, grants: [] }
+  let store = new Store(state, async () => {})
+  const phone = descriptor('client'), original = store.register(phone, 'alice')
+  const key = 'a'.repeat(64), nextKey = 'b'.repeat(64)
+  const lost = store.refresh(phone.deviceId, original.refreshToken, key)
+  await store.flush()
+  assert.ok(!JSON.stringify(state).includes(lost.refreshToken))
+  store = new Store(structuredClone(state), async () => {})
+  assert.throws(() => store.refresh(phone.deviceId, original.refreshToken, nextKey), /AUTH_INVALID/)
+  const recovered = store.refresh(phone.deviceId, original.refreshToken, key)
+  assert.deepEqual(recovered, lost)
+  assert.equal(store.authenticate(recovered.accessToken).owner, 'alice')
+  store.refresh(phone.deviceId, recovered.refreshToken, nextKey)
+  assert.throws(() => store.refresh(phone.deviceId, original.refreshToken, key), /AUTH_INVALID/)
+  store.revoke(phone.deviceId, 'alice')
+  assert.throws(() => store.refresh(phone.deviceId, recovered.refreshToken, nextKey), /AUTH_INVALID|DEVICE_REVOKED/)
+  await store.close()
 })

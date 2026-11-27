@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../media-desk/src/store.js'
@@ -81,4 +81,56 @@ test('canvas node commands can reconnect to the original board without picking a
   })
   assert.deepEqual(await bridge.canvasTarget('it','expected'),{connectionId:'new-connection',directory:'/tmp/projects/it',canvasId:'expected'})
   await assert.rejects(bridge.canvasTarget('it','another'),/画布已切换/)
+})
+
+test('existing storyboard artwork connects to video input once without a duplicate image generator', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'draft-video-input-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new Store(root)
+  const src = 'media-desk/files/frame.png'
+  const graph = { directory: join(root, 'project'), canvasId: 'main', textNode: 'brief', textInitialized: true,
+    shots: {}, initialized: {}, imageNodes: { [src]: 'drawing' }, mediaReady: { [src]: 'drawing' } }
+  await store.mutate('', state => { state.items = [{ id: 'project', title: '原稿', body: '原简报',
+    production: { status: 'done', article: '原稿正文', shots: [{ src, visual: '已有画稿' }] },
+    videoProject: { ratio: '9:16', seconds: 5, toonflow: graph, shots: [{ src, visual: '已有画稿', prompt: '保留原镜头', seconds: 5 }] } }] })
+  await writeFile(join(store.filesDir, 'frame.png'), 'local fixture')
+  const nodes = new Map([['brief', 'text'], ['drawing', 'image']])
+  const edges = []
+  const added = []
+  const bridge = new Toonflow(root, { store })
+  let modelUnavailable = true
+  let configured = 0
+  bridge.call = async (tool, args) => {
+    if (tool === 'getAppState') return { workspaceRoot: root, connections: [{ id: 'tab', state: { directory: graph.directory, canvasId: 'main' } }] }
+    if (tool === 'getCanvas') return { details: { availableNodeTypes: ['remote-textNode', 'remote-videoGenerationNode'].map(type => ({ type })), viewport: { x: 20, y: 20, zoom: 2 } } }
+    if (tool === 'findCanvasNodes') return { details: { nodes: [...nodes.keys()].map(id => ({ id })) } }
+    if (tool === 'getCanvasEdges') return { details: { edges: edges.filter(edge => args.nodeIds.some(id => args.direction === 'outgoing' ? edge.source === id : edge.target === id)) } }
+    if (tool === 'addNode') { assert.equal(args.type, 'remote-videoGenerationNode'); added.push(args); nodes.set('video', 'video'); return { details: { node: { id: 'video' } } } }
+    if (tool === 'getNodeTools') return { details: { nodeTools: args.names.map(name => ({ name })) } }
+    if (tool === 'nodeTools') {
+      if (args.name === 'node:getConfig') return { details: { config: { providerId: 'deepoperation', modelId: 'default' }, models: [{ providerId: 'deepoperation', modelId: 'default', ...(modelUnavailable && { unavailableReason: '请先选择视频模型' }) }] } }
+      assert.ok(['node:setPrompt', 'node:setConfig', 'node:setText'].includes(args.name), 'preparing existing artwork must not generate media')
+      if (args.name === 'node:setConfig') { assert.equal(modelUnavailable, false); configured++ }
+      return { details: {} }
+    }
+    if (tool === 'getCanvasNodes') return { details: { nodes: args.nodeIds.map(id => ({ id, ports: nodes.get(id) === 'video'
+      ? [{ id: 'in', type: 'target', dataType: ['STRING', 'IMAGE'] }]
+      : [{ id: nodes.get(id), type: 'source', dataType: nodes.get(id) === 'image' ? 'IMAGE' : 'STRING' }] })) } }
+    if (tool === 'connectNodes') { edges.push(...args.connections); return { details: {} } }
+    assert.fail('unexpected canvas operation ' + tool)
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await bridge.importStoryboard(store, 'project', { connectionId: 'tab' })
+    assert.equal(result.graph.shotImages[0], 'drawing')
+    if (modelUnavailable) { assert.match(result.warnings[0], /请先选择视频模型/); assert.equal(configured, 0) }
+    else assert.equal(configured, 1, 'configure once when the model becomes available')
+    const item = (await store.read()).items[0]
+    const board = projectBoard(item, result.graph)
+    assert.ok(!board.cards.some(card => card.key === 'shot-image-0'), 'use the existing native image instead of creating a blank generator')
+    assert.equal(new Set(board.cards.map(card => card.id)).size, board.cards.length)
+    modelUnavailable = false
+  }
+  assert.equal(added.length, 1)
+  assert.equal(edges.filter(edge => edge.source === 'drawing' && edge.target === 'video').length, 1)
+  assert.equal(edges.filter(edge => edge.source === 'brief' && edge.target === 'video').length, 1)
 })

@@ -1,5 +1,11 @@
 # 测试部署、备份与回滚
 
+2026-11-26：服务概览的在线设备、双向转发流量和心跳 RTT 图表已部署至 `https://distance.aikna.cn/admin/`。镜像为 `deepoperation-remote:admin-monitoring-20261126T053704Z`，升级前镜像、环境配置和数据库备份保存在服务器 `/opt/deepoperation-remote/backups/admin-monitoring-20261126T053704Z/`。正式域名健康检查、静态文件校验与管理员接口鉴权检查通过，设备与配对数量保持一致。此版本不更改数据库结构；累计流量和最近一小时趋势从本次进程启动开始计算。
+
+2026-11-26 已加入同域 `/admin/` 管理台。部署必须保留私有 `.env` 中的 `ADMIN_CONFIG_ENCRYPTION_KEY`；线上备份脚本会将该环境文件以权限 600 同时保存为 `<dump>.env`。管理台及推送配置见 [中文说明](ADMIN-CONSOLE.md) / [English guide](ADMIN-CONSOLE.en.md)。此次升级的数据库和配置备份在服务器 `/opt/deepoperation-remote/backups/admin-20261126T034332Z/`，当前加密主密钥另存于其中的 `active.env`。此次仅增加表并保留原配对状态，未恢复或清空数据库。
+
+The console was added on 2026-11-26. Preserve `ADMIN_CONFIG_ENCRYPTION_KEY` with database backups; the online backup script now creates a private `<dump>.env` alongside each dump. This upgrade added tables and preserved pairing state without restoring or clearing the database. Configuration details are in the bilingual guides above.
+
 2026-11-06 已在 `103.236.64.217` 启动 Relay 和专用 PostgreSQL。两个容器均为 healthy，服务器本机 `/ready` 和 Relay API 返回 HTTP 200，`/ws/v1/connect` 握手返回 HTTP 101。Relay 监听 `127.0.0.1:7777`，New API 入口为 `https://token.aikna.cn`。
 
 用户自行配置 `https://distance.aikna.cn` 的 Nginx HTTPS 站点，反向代理到 `http://127.0.0.1:7777`。配置后访问 `https://distance.aikna.cn/ready`，再使用手机与电脑验收配对和会话。
@@ -54,3 +60,11 @@ docker image inspect deepoperation-remote:0.1.0 --format '{{.Id}}'
 - PostgreSQL 写失败会拒绝后续授权并关闭连接；需恢复数据库后重新启动服务。
 
 生产发布前仍需两个真实测试账号、Android 蜂窝网络、macOS 与 Windows 主机、媒体任务与电脑重启的人工验收。不要将本地开发 APK 的签名标作生产签名。
+
+### 手机的默认云端对话
+
+升级 Relay 镜像后，手机通过同一域名的 `/api/v1/cloud/chat` 提交文本。服务端向账号站点的 `/v1/chat/completions` 请求模型。费用计入当前用户账号。运维可设置 `CLOUD_CHAT_MODEL` 选择该站点允许的对话模型，默认值是 `deepseek-v4.1-flash`。
+
+服务优先复用当前用户在电脑插件中已启用的模型凭据。仅在用户明确授权云端且没有现有凭据时，才可在该用户账号下创建仅允许指定模型的手机凭据。手机设备的云端授权在服务内存中保留 24 小时。服务重启或授权到期后，从云端对话提示重新验证同一账号即可继续使用原有电脑配对。
+
+云端对话的正文发送到中转服务和账号的模型服务。电脑会话继续通过加密中转。手机离线对话仅加载导入的 GGUF 对话模型并在手机 CPU 上运行。

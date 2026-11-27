@@ -32,6 +32,13 @@ export function newId(prefix = 'x') {
   return `${prefix}_${Date.now().toString(36)}${counter.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
 }
 
+function removeItemConversation(state, id) {
+  for (const key of Object.keys(state.harnessSessions || {})) {
+    if (key === 'project/' + id || key.startsWith('project/' + id + '/')) delete state.harnessSessions[key]
+  }
+  state.chat = (state.chat || []).filter(row => row.itemId !== id)
+}
+
 function isHttpUrl(value) {
   try {
     const { protocol } = new URL(value)
@@ -176,7 +183,7 @@ const handlers = {
   },
   delete_item(state, op) {
     const item = findById(state.items, op.id)
-    if (state.harnessSessions) delete state.harnessSessions['project/' + item.id]
+    removeItemConversation(state, item.id)
     state.items = state.items.filter(row => row.id !== op.id)
     for (const child of state.items) if (child.parentId === op.id) child.parentId = item.parentId ?? null
     state.metrics = state.metrics.filter(row => row.itemId !== op.id)
@@ -327,6 +334,7 @@ const handlers = {
     return { text: tr('删除账号档案') }
   },
   clear_samples(state) {
+    for (const row of state.items) if (row.sample) removeItemConversation(state, row.id)
     state.items = state.items.filter(row => !row.sample)
     state.people = state.people.filter(row => !row.sample)
     state.angles = state.angles.filter(row => !row.sample)

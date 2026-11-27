@@ -1,13 +1,35 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import '../l10n/l10n.dart';
 
 /// Build-time app metadata.
 ///
 /// There is no package_info plugin in the dependency set, so the version is a
-/// constant kept in sync with `pubspec.yaml` (`version: 1.0.2+1`). Release builds can
-/// override it: `flutter build apk --dart-define=DSH_APP_VERSION=1.2.0+7`.
+/// constant kept in sync with `pubspec.yaml` (checked by tooling tests). Release builds can
+/// override it with `--dart-define=DSH_APP_VERSION=1.2.0+7`.
 abstract final class AppInfo {
   static const remoteOnly = bool.fromEnvironment('DEEP_REMOTE_ONLY');
+  static const studioLocalRuntime = remoteOnly && bool.fromEnvironment('DEEP_STUDIO_LOCAL_RUNTIME');
+
+  /// Use deepOperation's account and relay on builds with or without the local runtime.
+  static const deepOperationRelay = remoteOnly || bool.fromEnvironment('DEEP_OPERATION_RELAY');
+
+  /// Account and model traffic use TLS. Only a debug build may contact a
+  /// loopback fixture over HTTP.
+  static bool allowsServiceTransport(Uri uri) =>
+      uri.hasAuthority &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.hasQuery &&
+      !uri.hasFragment &&
+      (uri.scheme == 'https' ||
+          (kDebugMode && uri.scheme == 'http' && const {'127.0.0.1', '::1', '[::1]'}.contains(uri.host)));
+
   static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '0.1.0+1');
+
+  /// Upstream native-plugin baseline supported by this fork. The market's
+  /// `dshGo.minApp` uses upstream releases, not deepOperation's product version.
+  static const pluginCompatibilityVersion = '1.3.0';
 
   /// "1.0.0 (1)" for display.
   static String get displayVersion {

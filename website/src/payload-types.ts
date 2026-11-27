@@ -117,11 +117,13 @@ export interface Config {
     header: Header;
     footer: Footer;
     'site-appearance': SiteAppearance;
+    'download-settings': DownloadSetting;
   };
   globalsSelect: {
     header: HeaderSelect<false> | HeaderSelect<true>;
     footer: FooterSelect<false> | FooterSelect<true>;
     'site-appearance': SiteAppearanceSelect<false> | SiteAppearanceSelect<true>;
+    'download-settings': DownloadSettingsSelect<false> | DownloadSettingsSelect<true>;
   };
   locale: null;
   user: User;
@@ -785,7 +787,7 @@ export interface Form {
   createdAt: string;
 }
 /**
- * 官网展示的文件。发布到这里不会自动同步到 GitHub Releases，也不会改变已安装插件的更新来源。
+ * Android App 勾选公开下载后，同架构的旧版 App 会收到更新提示。发布到这里不会自动同步到 GitHub Releases，也不会改变已安装插件的更新来源。
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "packages".
@@ -797,9 +799,14 @@ export interface Package {
    * 例如 0.1.9；安装器和插件包分别填写各自的版本号。
    */
   version: string;
-  kind: 'installer' | 'plugin';
+  kind: 'installer' | 'plugin' | 'android';
   edition: 'open-source' | 'newapi' | 'both';
-  platform: 'macos' | 'windows' | 'all';
+  platform: 'macos' | 'windows' | 'android' | 'all';
+  /**
+   * 与 APK 中的 versionCode 一致，每次发布递增。
+   */
+  versionCode?: number | null;
+  abi?: ('arm64' | 'x64') | null;
   notes?: string | null;
   published?: boolean | null;
   /**
@@ -1465,6 +1472,8 @@ export interface PackagesSelect<T extends boolean = true> {
   kind?: T;
   edition?: T;
   platform?: T;
+  versionCode?: T;
+  abi?: T;
   notes?: T;
   published?: T;
   sha256?: T;
@@ -1859,6 +1868,26 @@ export interface SiteAppearance {
   createdAt?: string | null;
 }
 /**
+ * 统一设置官网与 App 更新的下载地址。保存后新获取的下载链接立即使用当前方式；已开始的下载继续使用原地址。
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "download-settings".
+ */
+export interface DownloadSetting {
+  id: number;
+  source: 'server' | 'cdn' | 'oss';
+  /**
+   * 填写 HTTPS 文件目录，不是单个安装包链接。例如 CDN 回源本官网时填 https://下载域名/api/packages/file/；回源 OSS 时填对应的 CDN 文件目录。文件名会自动追加。
+   */
+  cdnBaseURL?: string | null;
+  /**
+   * 填写 HTTPS 文件目录，例如 https://存储桶域名/releases/。请先将文件按原文件名上传到该目录；此处不自动上传或同步文件。
+   */
+  ossBaseURL?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+}
+/**
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "header_select".
  */
@@ -1910,6 +1939,18 @@ export interface FooterSelect<T extends boolean = true> {
  */
 export interface SiteAppearanceSelect<T extends boolean = true> {
   homeTheme?: T;
+  updatedAt?: T;
+  createdAt?: T;
+  globalType?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "download-settings_select".
+ */
+export interface DownloadSettingsSelect<T extends boolean = true> {
+  source?: T;
+  cdnBaseURL?: T;
+  ossBaseURL?: T;
   updatedAt?: T;
   createdAt?: T;
   globalType?: T;

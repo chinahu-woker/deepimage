@@ -1,108 +1,131 @@
 #!/usr/bin/env python3
-"""Generate the Flutter and Android assets for the supplied pixel logo."""
-from pathlib import Path
+"""Render the approved deepOperation wordmark for the mobile clients and plugin."""
 import math
+import re
+import shutil
 import subprocess
+import sys
+from functools import lru_cache
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-app = Path(__file__).resolve().parents[1] / 'upstream/dsh-go/app'
+from launcher_art import render as render_launcher_art
+
+root = Path(__file__).resolve().parents[2]
+app = root / 'mobile-remote/upstream/dsh-go/app'
+sys.path.insert(0, str(app / 'tool'))
+from make_brand_mark import area_centroid, f, flatten, paths
+
+plugin = root / 'dist/media-desk-integration/assets'
+source = (plugin / 'do-mark.svg').read_text()
+palette = {'mist': '#F4EEE3', 'night': '#232420', 'frost': '#E2DCE6', 'ink': '#10110F'}
+ink, cream = palette['night'], palette['mist']
 brand = app / 'assets/brand'
 res = app / 'android/app/src/main/res'
 
-# Rectangles traced from the supplied square mark, grouped by fill. Fit the
-# full silhouette inside the adaptive icon's circular safe zone.
-reference = {
-    'tail': [(550, 439, 716, 521), (715, 521, 797, 600), (797, 600, 878, 742),
-             (715, 742, 797, 821), (463, 821, 716, 903), (816, 304, 869, 358)],
-    'fin': [(459, 438, 550, 595), (460, 699, 524, 760)],
-    'belly': [(376, 595, 459, 670), (391, 760, 463, 903),
-              (763, 358, 816, 412), (869, 358, 923, 412)],
-    'bubble': [(524, 638, 587, 699), (816, 412, 869, 465)],
-}
-colors = {'tail': '#762BFA', 'fin': '#2451F6', 'belly': '#087FFA', 'bubble': '#20E9EF'}
-backgrounds = {'': '#FFFFFF', 'night': '#171B34', 'frost': '#EAF2FF', 'ink': '#161821'}
+# All launcher masters share Android's 108-unit adaptive grid. Its visible
+# square is 72 units; the entire mark fits inside the 66-unit safe circle.
+def fit(data):
+    def pair(match):
+        x, y = map(float, match.groups())
+        return f'{f(54 + (x-72)*.4)} {f(54 + (y-37.5)*.4)}'
+    return re.sub(r'(-?[\d.]+) (-?[\d.]+)', pair, data)
 
+geometry = {k: fit(d) for k, d in re.findall(r'<path id="([^"]+)"[^>]* d="([^"]+)"', source)}
+letters = ''.join(f'<path id="{k}" fill-rule="evenodd" d="{d}"/>' for k, d in geometry.items())
+tile = '<path id="tile" fill="#F4EEE3" d="M34 18 C34 18 74 18 74 18 C83 18 90 25 90 34 C90 34 90 74 90 74 C90 83 83 90 74 90 C74 90 34 90 34 90 C25 90 18 83 18 74 C18 74 18 34 18 34 C18 25 25 18 34 18 Z"/>'
+for name, color in [('glyph-light', ink), ('glyph-dark', cream), ('glyph-mono', 'currentColor'), ('tile', ink)]:
+    (brand / f'{name}.svg').write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="{color}">'
+        f'{tile if name == "tile" else ""}{letters}</svg>\n')
+subprocess.run([sys.executable, str(app / 'tool/make_brand_mark.py')], check=True)
+polys = [poly for contours in paths((brand / 'glyph-light.svg').read_text()).values()
+         for poly in flatten(contours, 48)]
 
-def grid(box):
-    x0, y0, x1, y1 = box
-    return tuple(round(54 + (value - center) * .081, 2)
-                 for value, center in zip((x0, y0, x1, y1), (649, 603, 649, 603)))
+@lru_cache(maxsize=64)
+def mark(size, grid=72, color=ink):
+    scale = size * 3 / grid
+    offset = (108-grid)/2
+    mask = Image.new('L', (size*3, size*3))
+    draw = ImageDraw.Draw(mask)
+    for points in polys:
+        draw.polygon([((x-offset)*scale, (y-offset)*scale) for x,y in points],
+                     fill=255 if area_centroid(points)[0] > 0 else 0)
+    out = Image.new('RGBA', (size, size), color)
+    out.putalpha(mask.resize(out.size, Image.Resampling.LANCZOS))
+    return out
 
-
-def rectangle(x, y, r, b):
-    return f'M{x} {y} C{x} {y} {r} {y} {r} {y} C{r} {y} {r} {b} {r} {b} C{r} {b} {x} {b} {x} {b} C{x} {b} {x} {y} {x} {y} Z'
-
-
-parts = {name: [grid(box) for box in boxes] for name, boxes in reference.items()}
-paths = {name: ' '.join(rectangle(*box) for box in boxes) for name, boxes in parts.items()}
-body = ' '.join(paths[name] for name in ('tail', 'fin', 'belly'))
-silhouette = f"{body} {paths['bubble']}"
-tile = 'M34 18 C34 18 74 18 74 18 C83 18 90 25 90 34 C90 34 90 74 90 74 C90 83 83 90 74 90 C74 90 34 90 34 90 C25 90 18 83 18 74 C18 74 18 34 18 34 C18 25 25 18 34 18 Z'
-
-
-def gradient(name, color):
-    return (
-        f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" x1="18" y1="18" x2="90" y2="90">'
-        f'<stop offset="0" stop-color="{color}"/><stop offset="1" stop-color="{color}"/>'
-        '</linearGradient>'
-    )
-
-
-svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">'
-defs = ''.join(gradient(name, color) for name, color in {**colors, 'tile-bg': backgrounds['']}.items())
-glyph = ''.join(
-    f'<path id="{identifier}" fill="url(#{fill})" d="{path}"/>'
-    for identifier, fill, path in [('body', 'tail', body), ('fin-layer', 'fin', paths['fin']),
-                                   ('belly-layer', 'belly', paths['belly']),
-                                   ('bubble-layer', 'bubble', paths['bubble'])]
-)
-for name in ('glyph-light.svg', 'glyph-dark.svg', 'tile.svg'):
-    base = f'<path id="tile" fill="url(#tile-bg)" d="{tile}"/>' if name == 'tile.svg' else ''
-    (brand / name).write_text(f'{svg}<defs>{defs}</defs>{base}{glyph}</svg>\n')
-(brand / 'glyph-mono.svg').write_text(f'{svg}<path fill="currentColor" d="{silhouette}"/></svg>\n')
-subprocess.run(['python3', str(app / 'tool/make_brand_mark.py')], check=True)
-
-
-def mark(size, background=None, monochrome=False):
-    grid_size = 108 if background is None else 72
-    inset = (108 - grid_size) / 2
-    scale = 4 * size / grid_size
-    image = Image.new('RGBA', (4 * size, 4 * size))
-    draw = ImageDraw.Draw(image)
-    if background is not None:
-        draw.rounded_rectangle((0, 0, 4 * size - 1, 4 * size - 1), radius=round(size * .85), fill=background)
-    for name, boxes in parts.items():
-        for x, y, r, b in boxes:
-            left, top, right, bottom = (round((value - inset) * scale) for value in (x, y, r, b))
-            draw.rectangle((left, top, right - 1, bottom - 1), fill='#F5F7FB' if monochrome else colors[name])
-    return image.resize((size, size), Image.Resampling.LANCZOS)
-
-
-for path in res.glob('mipmap-*/ic_launcher*.png'):
-    variant = next((name for name in ('night', 'frost', 'ink') if f'_{name}' in path.stem), '')
-    background = None if path.stem.endswith('_foreground') else backgrounds[variant]
+def write_icon(path, *, variant='mist', grid=72, shape='square'):
     with Image.open(path) as old:
         size = old.width
-    mark(size, background, monochrome=variant == 'ink').save(path)
+    color = cream if variant in ('night','ink') else ink
+    glyph = mark(size, grid, color)
+    if shape == 'layer':
+        glyph.save(path)
+        return
+    out = Image.new('RGBA', glyph.size, palette[variant])
+    out.alpha_composite(glyph)
+    if shape in ('round', 'rounded'):
+        alpha = Image.new('L', (size*3, size*3))
+        radius = size*1.5 if shape == 'round' else size*.65
+        ImageDraw.Draw(alpha).rounded_rectangle((0, 0, size*3-1, size*3-1), radius, fill=255)
+        out.putalpha(alpha.resize(out.size, Image.Resampling.LANCZOS))
+    else:
+        out = out.convert('RGB')
+    out.save(path)
 
-namespace = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-(res / 'drawable/ic_launcher_monochrome.xml').write_text(
-    f'<vector {namespace} android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">'
-    f'<path android:fillColor="#FFFFFF" android:pathData="{silhouette}"/></vector>\n'
-)
-for variant, color in backgrounds.items():
-    suffix = f'_{variant}' if variant else ''
-    (res / f'drawable/ic_launcher{suffix}_background.xml').write_text(
-        f'<shape {namespace}><solid android:color="{color}"/></shape>\n'
-    )
-sprite = mark(96)
-for level,frames in [(1,1),(2,24),(3,24),(4,36)]:
- cols=min(6,frames);image=Image.new('RGBA',(120*cols,96*math.ceil(frames/cols)))
- for i in range(frames):image.alpha_composite(sprite,(i%cols*120+12,i//cols*96))
- image.save(app/f'assets/whale/whale_{level}.png')
-# Original mascot artwork is excluded from this fork's redistributable sources.
-for directory in ['assets/pets/deepy-whale','assets/pets/whale-girl','assets/star','tool/pet_src/deepy-whale','tool/pet_src/whale-girl','tool/whale_src']:
- import shutil
- shutil.rmtree(app/directory,ignore_errors=True)
-p=app/'pubspec.yaml';p.write_text('\n'.join(l for l in p.read_text().split('\n') if 'assets/star/' not in l))
+def variant_of(name):
+    return next((n for n in ('night', 'frost', 'ink') if n in name.lower()), 'mist')
+
+for path in res.glob('mipmap-*/ic_launcher*.png'):
+    adaptive = path.stem.endswith('_foreground')
+    shape = 'layer' if adaptive else 'round' if path.stem.endswith('_round') else 'rounded'
+    write_icon(path, variant=variant_of(path.stem), grid=108 if adaptive else 72, shape=shape)
+ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+(res/'drawable/ic_launcher_monochrome.xml').write_text(
+    f'<vector {ns} android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">'
+    f'<path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="{" ".join(geometry.values())}"/></vector>\n')
+for name, color in palette.items():
+    suffix = '' if name == 'mist' else '_'+name
+    (res/f'drawable/ic_launcher{suffix}_background.xml').write_text(
+        f'<shape {ns}><solid android:color="{color}"/></shape>\n')
+
+ios = app/'ios/Runner/Assets.xcassets'
+for path in [*ios.glob('AppIcon*.appiconset/*.png'), *ios.glob('LaunchIcon*.imageset/*.png')]:
+    write_icon(path, variant=variant_of(path.parent.name),
+               shape='rounded' if path.parent.suffix == '.imageset' else 'square')
+
+for path in (app/'ohos/AppScope/resources/base/media').glob('*.png'):
+    variant = variant_of(path.stem)
+    if 'foreground' in path.stem:
+        write_icon(path, variant=variant, shape='layer')
+    elif 'background' in path.stem:
+        with Image.open(path) as old:
+            image = Image.new('RGB', old.size, palette[variant])
+        image.save(path)
+ohos_media = app/'ohos/AppScope/resources/base/media'
+for layer in ['foreground', 'background']:
+    shutil.copyfile(ohos_media/f'{layer}.png', app/f'ohos/entry/src/main/resources/base/media/{layer}.png')
+for name in ['icon', 'start_icon']:
+    write_icon(app/f'ohos/entry/src/main/resources/base/media/{name}.png', shape='rounded')
+
+render_launcher_art(app)
+
+for level, frames in [(1,1),(2,24),(3,24),(4,36)]:
+    cols = min(6, frames)
+    sheet = Image.new('RGBA', (120*cols, 96*math.ceil(frames/cols)))
+    for i in range(frames):
+        sheet.alpha_composite(mark(96), (i%cols*120+12, i//cols*96))
+    sheet.save(app/f'assets/whale/whale_{level}.png')
+
+for directory in (root/'assets', plugin):
+    for name in ('icon.png', 'deepimage-logo.png'):
+        write_icon(directory/name, shape='rounded')
+
+# Keep the existing fork policy for separately licensed upstream artwork.
+for directory in ['assets/pets/deepy-whale', 'assets/pets/whale-girl', 'assets/star',
+                  'tool/pet_src/deepy-whale', 'tool/pet_src/whale-girl', 'tool/whale_src']:
+    shutil.rmtree(app/directory, ignore_errors=True)
+pubspec = app/'pubspec.yaml'
+pubspec.write_text('\n'.join(line for line in pubspec.read_text().split('\n') if 'assets/star/' not in line))

@@ -3,6 +3,7 @@ import { zh } from '@payloadcms/translations/languages/zh'
 import { Packages } from './collections/Packages'
 import { Skills } from './collections/Skills'
 import { SiteAppearance } from './globals/SiteAppearance'
+import { DownloadSettings } from './globals/DownloadSettings'
 import sharp from 'sharp'
 import path from 'path'
 import { buildConfig, PayloadRequest } from 'payload'
@@ -65,7 +66,7 @@ export default buildConfig({
   db: sqliteAdapter({ client: { url: process.env.DATABASE_URL || 'file:./website.db' } }),
   collections: [Pages, Posts, Media, Categories, Users, Packages, Skills],
   cors: [getServerSideURL()].filter(Boolean),
-  globals: [Header, Footer, SiteAppearance],
+  globals: [Header, Footer, SiteAppearance, DownloadSettings],
   plugins,
   secret: process.env.PAYLOAD_SECRET,
   sharp,

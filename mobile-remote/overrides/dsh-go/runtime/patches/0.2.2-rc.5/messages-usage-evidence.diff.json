@@ -1,0 +1,16 @@
+{
+ "node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js": [
+  [
+   "\t\tinputTokens: 0,\n\t\toutputTokens: 0\n\t};\n\tlet started = false;\n\tlet reason;\n\tlet refused;\n\tfor await (const event of events) {\n\t\tif (event.type === \"message_start\") {\n\t\t\tif (started) return malformed(\"duplicate message_start\");\n\t\t\tupdateUsage(usage, object(event.message).usage);\n\t\t\tstarted = true;\n\t\t\tcontinue;\n\t\t}\n",
+   "\t\tinputTokens: 0,\n\t\toutputTokens: 0\n\t};\n\tconst evidence = {};\n\tfunction recordUsage(raw, delta) {\n\t\tupdateUsage(usage, raw);\n\t\tconst fields = object(raw);\n\t\tfor (const [wire, local] of Object.entries({\n\t\t\tinput_tokens: \"inputTokens\",\n\t\t\toutput_tokens: \"outputTokens\",\n\t\t\tcache_read_input_tokens: \"cacheReadTokens\",\n\t\t\tcache_creation_input_tokens: \"cacheWriteTokens\"\n\t\t})) {\n\t\t\t// message_start.output_tokens is a running count, not the final one.\n\t\t\tif (fields[wire] !== void 0 && (delta || wire !== \"output_tokens\")) evidence[local] = fields[wire];\n\t\t}\n\t}\n\tfunction usageChunk(final) {\n\t\tconst snapshot = { ...usage };\n\t\tif (final) snapshot.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);\n\t\treturn { type: \"usage\", usage: { ...snapshot, reported: { ...evidence } } };\n\t}\n\tlet started = false;\n\tlet reason;\n\tlet refused;\n\tfor await (const event of events) {\n\t\tif (event.type === \"message_start\") {\n\t\t\tif (started) return malformed(\"duplicate message_start\");\n\t\t\tif (object(event.message).usage !== void 0) {\n\t\t\t\trecordUsage(object(event.message).usage, false);\n\t\t\t\tyield usageChunk(false);\n\t\t\t}\n\t\t\tstarted = true;\n\t\t\tcontinue;\n\t\t}\n"
+  ],
+  [
+   "\t\t\tconst delta = object(event.delta);\n\t\t\tif (delta.stop_reason === \"refusal\") refused = refusal(delta.stop_details);\n\t\t\telse if (delta.stop_reason != null) reason = stopReason(delta.stop_reason);\n\t\t\tif (event.usage !== void 0) updateUsage(usage, event.usage);\n\t\t} else {\n\t\t\tusage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);\n\t\t\tif (refused !== void 0) {\n",
+   "\t\t\tconst delta = object(event.delta);\n\t\t\tif (delta.stop_reason === \"refusal\") refused = refusal(delta.stop_details);\n\t\t\telse if (delta.stop_reason != null) reason = stopReason(delta.stop_reason);\n\t\t\tif (event.usage !== void 0) {\n\t\t\t\trecordUsage(event.usage, true);\n\t\t\t\tyield usageChunk(false);\n\t\t\t}\n\t\t} else {\n\t\t\tusage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);\n\t\t\tif (refused !== void 0) {\n"
+  ],
+  [
+   "\t\t\t\t}\n\t\t\t\tobject(parsed);\n\t\t\t}\n\t\t\tyield {\n\t\t\t\ttype: \"usage\",\n\t\t\t\tusage\n\t\t\t};\n\t\t\tyield {\n\t\t\t\ttype: \"finish\",\n\t\t\t\treason,\n",
+   "\t\t\t\t}\n\t\t\t\tobject(parsed);\n\t\t\t}\n\t\t\tyield usageChunk(true);\n\t\t\tyield {\n\t\t\t\ttype: \"finish\",\n\t\t\t\treason,\n"
+  ]
+ ]
+}

@@ -12,6 +12,7 @@ import '../../state/hosts_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
+import '../companion/companion_page.dart';
 import '../onboarding/local_install.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
@@ -83,7 +84,7 @@ class HostSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final active = ref.watch(activeHostProvider);
-    final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
+    final ssh = AppInfo.deepOperationRelay ? const <SshHostConfig>[] : ref.watch(hostsProvider.select((s) => s.ssh));
     final account = ref.watch(relayAccountProvider).value;
     final relayHosts = account?.signedIn == true ? account!.hosts : const <RelayHost>[];
 
@@ -98,8 +99,10 @@ class HostSheet extends ConsumerWidget {
     }
 
     // 本机 without its runtime: the row installs it, and switches to it once
-    // installed (leaving the install page keeps the current host).
-    final localMissing = !AppInfo.remoteOnly && ref.watch(localRuntimeProvider.select((s) => s.status.runtimeMissing));
+    // installed (leaving the install page keeps the current host). A build
+    // without the runtime has no 本机 row at all.
+    final localMissing = ref.watch(localRuntimeProvider.select((s) => s.status.runtimeMissing));
+    final localAvailable = ref.watch(localRuntimeProvider.select((s) => s.available));
     void installLocal() {
       final navigator = Navigator.of(context);
       navigator.pop();
@@ -119,7 +122,7 @@ class HostSheet extends ConsumerWidget {
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
-                  if (!AppInfo.remoteOnly)
+                  if (localAvailable && !AppInfo.remoteOnly)
                     _HostRow(
                       host: HostRef.local,
                       title: l10n.commonThisPhone,
@@ -159,6 +162,17 @@ class HostSheet extends ConsumerWidget {
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
+                  if (!AppInfo.deepOperationRelay) SettingsTile(
+                    icon: AppIcons.pet,
+                    tinted: false,
+                    title: l10n.companionTitle,
+                    subtitle: l10n.companionEntrySubtitle,
+                    onTap: () {
+                      final navigator = Navigator.of(context);
+                      navigator.pop();
+                      unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true))));
+                    },
+                  ),
                   SettingsTile(
                     icon: ssh.isEmpty && relayHosts.isEmpty ? AppIcons.add : AppIcons.configure,
                     tinted: false,

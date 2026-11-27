@@ -3,15 +3,14 @@
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/l10n.dart';
+import '../../../state/android_features.dart';
 import '../../../state/app_icon_state.dart';
 import '../../common/pressable.dart';
-import '../../shell/brand_glyph.g.dart';
 import '../../theme/theme.dart';
 import '../../common/brief_notice.dart';
 
@@ -22,7 +21,7 @@ import '../../common/brief_notice.dart';
 ///   ╭───╮      ╭───╮      ╭───╮      ╭───╮
 ///  ( ◖● )     │ ◖● │     │ ◖● │     │ ◖● │    a ring [ringGap] off the chosen
 ///   ╰───╯      ╰───╯      ╰───╯      ╰───╯    icon, in the icon's own shape
-///   雾蓝        夜幕        霜白         墨
+///   墨布        折纸        雾紫         墨
 /// ```
 ///
 /// Equal columns [gap] apart, [padding] on every side; each icon is centred in
@@ -87,13 +86,17 @@ class AppIconPicker extends ConsumerWidget {
   Future<void> _select(BuildContext context, WidgetRef ref, AppIcon icon) async {
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.maybeOf(context);
+    // HarmonyOS refuses for good under a custom theme or in an app twin.
+    final failed = ref.read(operatingSystemProvider) == 'ohos'
+        ? l10n.harmonyIconChangeFailed
+        : l10n.pluginsIconChangeFailed;
     final ok = await ref.read(appIconProvider.notifier).select(icon);
     if (ok) {
-      messenger?.showBriefNotice(l10n.pluginsIconChanged);
+      messenger?.showBriefNotice(wordsForIos ? l10n.iosIconChanged : l10n.pluginsIconChanged);
     } else {
       messenger
         ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(l10n.pluginsIconChangeFailed)));
+        ..showSnackBar(SnackBar(content: Text(failed)));
     }
   }
 }
@@ -191,38 +194,8 @@ class _RingPainter extends CustomPainter {
   bool shouldRepaint(_RingPainter old) => old.color != color || old.icon != icon || old.mask != mask;
 }
 
-/// How each launcher icon is drawn: the gradient of its background layer
-/// (`res/drawable/ic_launcher[_<name>]_background.xml`, the same diagonal for
-/// all four) and its glyph.
-class AppIconArt {
-  const AppIconArt._(this.from, this.to, this.glyph, [this.mono]);
-
-  /// Top-left and bottom-right of the background gradient.
-  final Color from;
-  final Color to;
-  final AppIconGlyph glyph;
-
-  /// The flat glyph colour, for [AppIconGlyph.mono].
-  final Color? mono;
-
-  /// The gradient's ends in the launcher's 108 grid (ic_launcher_background.xml).
-  static const start = Offset(7.57, -5.87);
-  static const end = Offset(100.43, 113.87);
-
-  static AppIconArt of(AppIcon icon) => switch (icon) {
-    AppIcon.mist => const AppIconArt._(Color(0xFFFFFFFF), Color(0xFFFFFFFF), AppIconGlyph.glassLight),
-    AppIcon.night => const AppIconArt._(Color(0xFF171B34), Color(0xFF171B34), AppIconGlyph.glassDark),
-    AppIcon.frost => const AppIconArt._(Color(0xFFEAF2FF), Color(0xFFEAF2FF), AppIconGlyph.glassLight),
-    AppIcon.ink => const AppIconArt._(Color(0xFF161821), Color(0xFF161821), AppIconGlyph.mono, Color(0xFFF5F7FB)),
-  };
-}
-
-/// The brand glyph's three renderings (`assets/brand/glyph-*.svg`).
-enum AppIconGlyph { glassDark, glassLight, mono }
-
 /// [icon] as the launcher shows it: [size] square, cut to [mask] (an outline
-/// in 0…1, see [AppIconState.mask]; a rounded square when null), with a
-/// hairline inside its edge so the light icon keeps its shape on a light card.
+/// in 0…1, see [AppIconState.mask]; a rounded square when null).
 class AppIconPreview extends StatelessWidget {
   const AppIconPreview(this.icon, {super.key, this.size = AppIconPicker.maxIcon, this.mask});
 
@@ -231,63 +204,28 @@ class AppIconPreview extends StatelessWidget {
   final List<double>? mask;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(
-    size: Size.square(size),
-    painter: _IconPainter(icon, mask, Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08)),
+  Widget build(BuildContext context) => ClipPath(
+    clipper: _LauncherClip(mask),
+    child: Image.asset(
+      'assets/do/launcher-${icon.name}.jpg',
+      width: size,
+      height: size,
+      cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+      excludeFromSemantics: true,
+    ),
   );
 }
 
-class _IconPainter extends CustomPainter {
-  const _IconPainter(this.icon, this.mask, this.edge);
+class _LauncherClip extends CustomClipper<Path> {
+  const _LauncherClip(this.mask);
 
-  final AppIcon icon;
   final List<double>? mask;
-  final Color edge;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final art = AppIconArt.of(icon);
-    final clip = launcherMaskPath(mask, size.width);
-    canvas
-      ..save()
-      ..clipPath(clip)
-      ..save()
-      // The visible 72 of the 108 grid, as on the launcher.
-      ..scale(size.width / 72)
-      ..translate(-18, -18)
-      ..drawRect(
-        const Rect.fromLTWH(0, 0, 108, 108),
-        Paint()..shader = ui.Gradient.linear(AppIconArt.start, AppIconArt.end, [art.from, art.to]),
-      );
-    switch (art.glyph) {
-      case AppIconGlyph.mono:
-        final paint = Paint()..color = art.mono!;
-        canvas
-          ..drawPath(BrandGlyph.body, paint)
-          ..drawPath(BrandGlyph.bubble, paint);
-      case AppIconGlyph.glassDark || AppIconGlyph.glassLight:
-        final dark = art.glyph == AppIconGlyph.glassDark;
-        canvas
-          ..drawPath(BrandGlyph.body, Paint()..shader = dark ? BrandGlyph.tailDark : BrandGlyph.tailLight)
-          ..drawPath(BrandGlyph.fin, Paint()..shader = dark ? BrandGlyph.finDark : BrandGlyph.finLight)
-          ..drawPath(BrandGlyph.belly, Paint()..shader = dark ? BrandGlyph.bellyDark : BrandGlyph.bellyLight)
-          ..drawPath(BrandGlyph.bubble, Paint()..shader = dark ? BrandGlyph.bubbleDark : BrandGlyph.bubbleLight);
-    }
-    canvas
-      ..restore()
-      // Half of it falls outside the clip: a 1 px line just inside the edge.
-      ..drawPath(
-        clip,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..color = edge,
-      )
-      ..restore();
-  }
+  Path getClip(Size size) => launcherMaskPath(mask, size.width);
 
   @override
-  bool shouldRepaint(_IconPainter old) => old.icon != icon || old.mask != mask || old.edge != edge;
+  bool shouldReclip(_LauncherClip oldClipper) => oldClipper.mask != mask;
 }
 
 /// The launcher's icon shape at [side] × [side]: [mask] (a closed outline in

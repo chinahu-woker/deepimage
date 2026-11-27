@@ -114,12 +114,17 @@ test('real relay registration and pairing remain one row after restart, upgrade 
     assert.deepEqual(list.items.map((x: any) => x.deviceId), [id])
   }
   await pair(); await pair()
+  const renamed = await controller.renameDevice(id, '剪辑工作站')
+  assert.equal(renamed.deviceId, id)
+  assert.equal(renamed.name, '剪辑工作站')
   await controller.enable(base, 7); assert.equal((await controller.status()).identity!.deviceId, id)
   await controller.close()
   controller = new MobileController(old, account, runtime, fetcher, computerRoot)
   await controller.restore(); await pair(); await controller.close()
   controller = new MobileController(join(root, 'upgraded-profile'), account, runtime, fetcher, computerRoot)
-  assert.equal((await controller.enable(base, 7)).identity!.deviceId, id)
+  const afterUpgrade = await controller.enable(base, 7)
+  assert.equal(afterUpgrade.identity!.deviceId, id)
+  assert.deepEqual(afterUpgrade.computers, [renamed])
   await pair()
   assert.equal(registrations, 1)
   const previousAccess = (await lastApi.authenticate()).accessToken

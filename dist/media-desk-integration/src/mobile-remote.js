@@ -94245,19 +94245,30 @@ var MobileController = class {
     if (error123) throw new Error("\u672C\u673A\u8FDE\u63A5\u5DF2\u5173\u95ED\uFF0C\u4F46\u670D\u52A1\u5668\u64A4\u9500\u672A\u786E\u8BA4\uFF1B\u6062\u590D\u8054\u7F51\u540E\u8BF7\u91CD\u65B0\u68C0\u67E5\u6388\u6743\u3002");
     return { enabled: false };
   }
-  async checkAccount() {
+  async checkAccount(expectedUserId) {
     if (this.saved?.enabled && !await this.newApi.hasRemoteAccountSession(this.saved.userId)) await this.disable();
+    if (expectedUserId !== void 0 && (!this.saved?.enabled || this.saved.userId !== expectedUserId)) {
+      throw new Error("\u8BF7\u4F7F\u7528\u5F53\u524D\u8D26\u53F7\u5F00\u542F\u624B\u673A\u8BBF\u95EE\u3002");
+    }
   }
-  async status(recheckAuthorization = false) {
+  async status(recheckAuthorization = false, pairingId) {
     await this.checkAccount();
     if (!this.runtime || !this.saved?.enabled) return { enabled: false, serverUrl: this.saved?.serverUrl };
     const current = { enabled: true, serverUrl: this.saved.serverUrl, userId: this.saved.userId };
     if (this.authorizationRequired && !recheckAuthorization) return { ...current, authorizationRequired: true };
     try {
-      const devices = await this.request("/api/v1/pairings");
+      const devices = await this.request(pairingId ? "/api/v1/pairings?" + new URLSearchParams({ pairingId }) : "/api/v1/pairings");
       this.authorizationRequired = false;
       const { deviceId, fingerprint: fingerprint3 } = this.runtime.currentIdentity();
-      return { ...current, host: this.runtime.hostStatus(), identity: { deviceId, fingerprint: fingerprint3 }, pending: devices.items, clients: devices.clients };
+      return {
+        ...current,
+        host: this.runtime.hostStatus(),
+        identity: { deviceId, fingerprint: fingerprint3 },
+        pending: devices.items,
+        clients: devices.clients,
+        computers: devices.computers,
+        pairing: devices.pairing
+      };
     } catch (error123) {
       if (!(error123 instanceof ServerApiError) || !isRejectedDeviceAuthorization(error123.status, error123.code)) throw error123;
       this.authorizationRequired = true;
@@ -94273,10 +94284,14 @@ var MobileController = class {
     this.authorizationRequired = false;
     return this.status();
   }
-  async pairing() {
-    const value = await this.request("/api/v1/pairings", "POST", {});
+  async pairing(previousId) {
+    const value = await this.request("/api/v1/pairings", "POST", previousId ? { previousId } : {});
+    if (value.phase) return { phase: value.phase, expiresAt: value.expiresAt };
     const uri = `deepoperation://pair?${new URLSearchParams({ server: this.saved.serverUrl, id: value.id, code: value.code, host: value.host.deviceId, key: value.host.identityKey })}`;
-    return { uri, expiresAt: value.expiresAt, fingerprint: this.runtime.currentIdentity().fingerprint };
+    return { id: value.id, uri, expiresAt: value.expiresAt, fingerprint: this.runtime.currentIdentity().fingerprint };
+  }
+  async renameDevice(id5, name3) {
+    return this.request(`/api/v1/devices/${encodeURIComponent(id5)}/name`, "PATCH", { name: name3 });
   }
   async decision(id5, approve) {
     return this.request(`/api/v1/pairings/${encodeURIComponent(id5)}/decision`, "POST", { approve });
@@ -94286,6 +94301,183 @@ var MobileController = class {
   }
   async close() {
     await this.stop();
+  }
+};
+
+// src/wechat-sync.ts
+import { createHash as hashWxRecord, randomUUID as newWxBatchId } from "node:crypto";
+import { mkdir as mkdirWxSettings, readFile as readWxSettings, rename as replaceWxSettings, writeFile as writeWxSettings } from "node:fs/promises";
+import { join as joinWxPath } from "node:path";
+var wechatReadEndpoint = "deepOperationWeChat/read";
+var maxMessages = 5e3;
+var chunkBytes = 48 * 1024;
+var rowsPerPage = 100;
+var maxPageBytes = 256 * 1024;
+var maxTextBytes = 16 * 1024;
+var maxBatchBytes = 12 * 1024 * 1024;
+var chatId = /^[A-Za-z0-9_@][A-Za-z0-9_.@+-]{0,191}$/;
+function wxRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function wechatMessageId(value) {
+  return hashWxRecord("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function parseWechatExport(bytes) {
+  let data2;
+  try {
+    data2 = wxRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+  } catch {
+    throw new Error("\u804A\u5929\u8BB0\u5F55\u65E0\u6CD5\u89E3\u6790\uFF0C\u8BF7\u9009\u62E9 UTF-8 \u7F16\u7801\u7684 JSON \u5BFC\u51FA\u6587\u4EF6\u3002");
+  }
+  const { username, chat, messages } = data2;
+  if (typeof username !== "string" || !chatId.test(username) || typeof chat !== "string" || !Array.isArray(messages)) {
+    throw new Error("\u804A\u5929\u8BB0\u5F55\u683C\u5F0F\u4E0D\u53D7\u652F\u6301\uFF0C\u8BF7\u9009\u62E9\u5305\u542B\u4F1A\u8BDD\u4FE1\u606F\u548C\u6D88\u606F\u5217\u8868\u7684 JSON \u5BFC\u51FA\u6587\u4EF6\u3002");
+  }
+  if (messages.length > maxMessages) throw new Error("\u5355\u6279\u6700\u591A\u5BFC\u5165 5000 \u6761\u6D88\u606F\uFF0C\u8BF7\u62C6\u5206\u8BB0\u5F55\u540E\u91CD\u8BD5\u3002");
+  return messages.flatMap((value) => {
+    const { content, sender, timestamp, local_id } = wxRecord(value);
+    if (typeof content !== "string" || typeof sender !== "string" || typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp < 1 || timestamp >= 253402300800 || !(typeof local_id === "string" && local_id.length > 0 || typeof local_id === "number" && Number.isSafeInteger(local_id))) {
+      throw new Error("\u804A\u5929\u8BB0\u5F55\u5305\u542B\u65E0\u6CD5\u8BC6\u522B\u7684\u6D88\u606F\u3002");
+    }
+    if (!content.trim()) return [];
+    if (Buffer.byteLength(content) > maxTextBytes) throw new Error("\u804A\u5929\u8BB0\u5F55\u542B\u6709\u8D85\u8FC7 16 KiB \u7684\u5355\u6761\u6D88\u606F\u3002");
+    const id5 = wechatMessageId([username, timestamp, local_id]);
+    return [{ id: id5, chat: chat.trim().slice(0, 256) || username, sender: sender.slice(0, 256), time: timestamp, text: content }];
+  });
+}
+var WechatSync = class {
+  constructor(directory) {
+    this.directory = directory;
+  }
+  settings;
+  batch;
+  fileUpload;
+  fileBatch;
+  loading;
+  async load() {
+    try {
+      const data2 = wxRecord(JSON.parse(await readWxSettings(joinWxPath(this.directory, "wechat-sync.json"), "utf8")));
+      if (typeof data2.scope === "string") this.settings = { scope: data2.scope };
+    } catch (error123) {
+      if (wxRecord(error123).code !== "ENOENT") throw new Error("\u65E0\u6CD5\u8BFB\u53D6\u5FAE\u4FE1\u540C\u6B65\u8BBE\u7F6E\u3002");
+    }
+  }
+  async save(settings) {
+    await mkdirWxSettings(this.directory, { recursive: true, mode: 448 });
+    const file3 = joinWxPath(this.directory, "wechat-sync.json");
+    await writeWxSettings(file3 + ".tmp", JSON.stringify(settings ?? {}), { mode: 384 });
+    await replaceWxSettings(file3 + ".tmp", file3);
+    this.settings = settings;
+  }
+  clearBatch() {
+    this.batch = void 0;
+    this.fileUpload = void 0;
+    this.fileBatch = void 0;
+  }
+  revokeDevice(deviceId) {
+    if (this.batch?.deviceId === deviceId || this.fileBatch?.deviceId === deviceId || this.fileUpload?.deviceId === deviceId) this.clearBatch();
+  }
+  async status(scope3) {
+    await (this.loading ??= this.load());
+    return this.settings?.scope === scope3 ? { enabled: true, batch: this.batch && { count: this.batch.rows.length, time: this.batch.time, truncated: false } } : { enabled: false };
+  }
+  async setEnabled(scope3) {
+    await (this.loading ??= this.load());
+    if (scope3 && this.settings?.scope === scope3) return this.status(scope3);
+    this.clearBatch();
+    await this.save(scope3 ? { scope: scope3 } : void 0);
+    return { enabled: Boolean(scope3) };
+  }
+  async startFiles(scope3, input5, pairedDevices) {
+    await (this.loading ??= this.load());
+    if (this.settings?.scope !== scope3) throw new Error("\u8BF7\u5148\u5F00\u542F\u5FAE\u4FE1\u540C\u6B65\u3002");
+    const { deviceId, files, messages } = wxRecord(input5);
+    if (typeof deviceId !== "string" || !pairedDevices.includes(deviceId) || !Array.isArray(files) || files.length < 1 || files.length > 20) throw new Error("\u8BF7\u9009\u62E9\u5DF2\u914D\u5BF9\u624B\u673A\u548C\u8981\u540C\u6B65\u7684\u5FAE\u4FE1\u6587\u4EF6\u3002");
+    const selected = files.map((value) => {
+      const { name: name3, size: size2 } = wxRecord(value);
+      if (typeof name3 !== "string" || !name3 || name3.length > 255 || /[\\/\u0000-\u001f]/.test(name3) || typeof size2 !== "number" || !Number.isSafeInteger(size2) || size2 < 0 || size2 > 16 * 1024 * 1024) {
+        throw new Error("\u5FAE\u4FE1\u6587\u4EF6\u540D\u79F0\u6216\u5927\u5C0F\u65E0\u6548\u3002");
+      }
+      if (messages === true && !/\.json$/i.test(name3)) throw new Error("\u804A\u5929\u8BB0\u5F55\u5BFC\u5165\u4EC5\u652F\u6301 JSON \u5BFC\u51FA\u6587\u4EF6\u3002");
+      return { name: name3, size: size2 };
+    });
+    if (selected.reduce((sum, file3) => sum + file3.size, 0) > 16 * 1024 * 1024) throw new Error("\u6BCF\u6279\u6587\u4EF6\u6700\u591A 16 MiB\u3002");
+    const id5 = newWxBatchId();
+    this.fileUpload = {
+      id: id5,
+      deviceId,
+      files: selected,
+      rows: [],
+      messages: messages === true ? /* @__PURE__ */ new Map() : void 0,
+      chunks: [],
+      messageBytes: 0,
+      index: 0,
+      offset: 0
+    };
+    return { id: id5 };
+  }
+  addFileChunk(input5) {
+    const { id: id5, index, offset, data: data2 } = wxRecord(input5);
+    const upload = this.fileUpload;
+    if (!upload || upload.id !== id5 || upload.index !== index || upload.offset !== offset || typeof data2 !== "string" || data2.length > 65536) throw new Error("\u5FAE\u4FE1\u6587\u4EF6\u6279\u6B21\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u51C6\u5907\u3002");
+    const bytes = Buffer.from(data2, "base64");
+    const file3 = upload.files[upload.index];
+    if (bytes.toString("base64") !== data2 || bytes.length !== Math.min(chunkBytes, file3.size - upload.offset)) {
+      throw new Error("\u5FAE\u4FE1\u6587\u4EF6\u5206\u7247\u65E0\u6548\u3002");
+    }
+    upload.offset += bytes.length;
+    const end = upload.offset === file3.size;
+    if (upload.messages) {
+      upload.chunks.push(bytes);
+      if (end) {
+        try {
+          for (const message of parseWechatExport(Buffer.concat(upload.chunks, file3.size))) {
+            if (upload.messages.has(message.id)) continue;
+            upload.messages.set(message.id, message);
+            upload.messageBytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+            if (upload.messages.size > maxMessages || upload.messageBytes > maxBatchBytes) {
+              throw new Error("\u804A\u5929\u8BB0\u5F55\u8D85\u8FC7\u5355\u6279 5000 \u6761\u6216 12 MiB\uFF0C\u8BF7\u62C6\u5206\u540E\u91CD\u8BD5\u3002");
+            }
+          }
+        } catch (error123) {
+          this.fileUpload = void 0;
+          throw error123;
+        }
+        upload.chunks = [];
+      }
+    } else {
+      upload.rows.push({ name: file3.name, data: data2, end });
+    }
+    if (end) {
+      upload.index++;
+      upload.offset = 0;
+    }
+    const completed = upload.index === upload.files.length;
+    if (!completed) return { completed };
+    this.fileUpload = void 0;
+    if (upload.messages) {
+      const rows = [...upload.messages.values()];
+      if (!rows.length) throw new Error("\u6240\u9009\u6587\u4EF6\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u6D88\u606F\u3002");
+      rows.sort((a, b) => a.time - b.time);
+      this.batch = { id: upload.id, deviceId: upload.deviceId, rows, time: Date.now() };
+      return { completed, count: rows.length };
+    }
+    this.fileBatch = { id: upload.id, deviceId: upload.deviceId, rows: upload.rows };
+    return { completed };
+  }
+  read(scope3, peerId, payload) {
+    const { batchId, offset = 0, files } = wxRecord(wxRecord(payload).args);
+    const batch = files === true ? this.fileBatch : this.batch;
+    if (this.settings?.scope !== scope3 || batch?.deviceId !== peerId) return { version: 1, batchId: null };
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > batch.rows.length || (offset !== 0 || batchId !== void 0) && batchId !== batch.id) throw new Error("\u540C\u6B65\u6279\u6B21\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u5165\u3002");
+    const rows = [];
+    let bytes = 0;
+    for (const row of batch.rows.slice(offset, offset + rowsPerPage)) {
+      bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (bytes > maxPageBytes) break;
+      rows.push(row);
+    }
+    return { version: 1, batchId: batch.id, offset, total: batch.rows.length, rows, truncated: false };
   }
 };
 
@@ -98118,6 +98310,7 @@ var HARNESS_REMOTE_ALLOWLIST = [
   "schedule/run",
   "deepOperationMedia/capabilities",
   "deepOperationMedia/read",
+  "deepOperationWeChat/read",
   "session/attachment",
   "session/cancel",
   "session/canOpenWorkspacePath",
@@ -101433,14 +101626,14 @@ function paginateCodexNativeHistory(history, request) {
   const throughSeq = Math.min(request.throughSeq ?? history.lastSeq, history.lastSeq);
   const endSeq = Math.min(throughSeq, request.beforeSeq === void 0 ? throughSeq : request.beforeSeq - 1);
   const window2 = endSeq < 0 ? [] : history.entries.filter((entry) => entry.event.seq <= endSeq);
-  const maxMessages = request.maxMessages ?? DEFAULT_HISTORY_MESSAGES;
+  const maxMessages2 = request.maxMessages ?? DEFAULT_HISTORY_MESSAGES;
   let messages = 0;
   let cut = 0;
   for (let index = window2.length - 1; index >= 0; index -= 1) {
     const event = window2[index].event;
     if (!isSurfaceEvent(event.type) || event.surfaceOp !== "append") continue;
     messages += 1;
-    if (messages >= maxMessages) {
+    if (messages >= maxMessages2) {
       cut = Math.min(event.seq, ...event.sourceEventSeqs ?? []);
       break;
     }
@@ -108583,7 +108776,7 @@ var CodexWorkspaceBridge = class extends WorkspaceBridge {
 
 // ../upstream/ds-harness-remote/packages/plugin/src/service.ts
 var HostPluginRuntime = class {
-  constructor(config3, identities, logger2, localGateway, fileViewerHost, terminalSpawner, pluginRoutes, schedule) {
+  constructor(config3, identities, logger2, localGateway, fileViewerHost, terminalSpawner, pluginRoutes, schedule, configurePeer) {
     this.config = config3;
     this.identities = identities;
     this.logger = logger2;
@@ -108592,12 +108785,14 @@ var HostPluginRuntime = class {
     this.terminalSpawner = terminalSpawner;
     this.pluginRoutes = pluginRoutes;
     this.schedule = schedule;
+    this.configurePeer = configurePeer;
     this.terminalEnabled = config3.terminal.enabled;
     this.loopbackPorts = [...config3.loopback.ports];
     this.codex = new CodexRemoteDomain(config3.codex, logger2);
     this.acp = new AcpRemoteGateway(config3.acp ?? { enabled: false, backends: [] }, logger2, void 0, void 0, () => this.terminalEnabled, this.terminalSpawner);
     this.connections = new ConnectionController(this.identities, (context, send) => {
-      const peerGateway = this.localGateway?.createPeer?.() ?? this.localGateway;
+      const local = this.localGateway?.createPeer?.() ?? this.localGateway;
+      const peerGateway = local && this.configurePeer ? this.configurePeer(context.peerDeviceId, local) : local;
       const harnessRemote = peerGateway?.supportsCarrier === true ? new HarnessRemoteBridge(
         peerGateway,
         (event, data2) => send(createEvent(event, data2)),
@@ -109373,7 +109568,7 @@ function createOwnerPeerFactory(ctx, constructor, connection) {
 var name2 = "deepoperation-mobile";
 var inject2 = ["typert", "typertGateway", "connection", "deepImageNewApi", "profileContext", "attachments"];
 var codec3 = { mode: "strict", typeSymbol: "deepoperation#mobile-request", create: () => ({ parse(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.action !== "string" || Object.keys(value).some((k) => !["action", "serverUrl", "userId", "id", "approve"].includes(k))) throw new Error("Invalid mobile request.");
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.action !== "string" || Object.keys(value).some((k) => !["action", "serverUrl", "userId", "id", "approve", "name", "selection"].includes(k))) throw new Error("Invalid mobile request.");
   return value;
 } }) };
 var descriptor = { id: "deepoperation/mobile", service: "deepOperationMobile", namespace: "deepOperationMobile", method: "request", invocation: { kind: "direct" }, parameters: [{ name: "request", wire: "request", source: "json", codec: codec3 }], result: { mode: "strict", typeSymbol: "deepoperation#mobile-response", create: () => ({ parse: (value) => value }) } };
@@ -109402,12 +109597,15 @@ var MediaService = class extends Service3 {
 var MobileService = class extends Service3 {
   typertRemote;
   controller;
+  wechat;
   constructor(ctx) {
     super(ctx, "deepOperationMobile");
     this.typertRemote = Object.freeze({ service: this, serviceKey: this.name, namespace: this.name });
     const owner = createOwnerPeerFactory(ctx, ownerPeerConstructor(lib_exports), ctx.connection);
     const logger2 = new SafeLogger(ctx.logger, "warn");
-    this.controller = new MobileController(join16(ctx.get("profileContext").dir, "deepoperation-mobile"), ctx.get("deepImageNewApi"), (origin, directory) => {
+    const settingsDirectory = join16(ctx.get("profileContext").dir, "deepoperation-mobile");
+    this.wechat = new WechatSync(settingsDirectory);
+    this.controller = new MobileController(settingsDirectory, ctx.get("deepImageNewApi"), (origin, directory) => {
       const peer = owner();
       const gateway = new TypertGatewaySwitch(ctx.get("typertGateway"), () => peer).local();
       gateway.createPeer = () => {
@@ -109418,9 +109616,27 @@ var MobileService = class extends Service3 {
         } };
       };
       const config3 = resolveConfig({ enabled: true, role: "host", serverUrl: origin, deviceName: hostname7(), forceRelay: true, terminal: { enabled: false }, codex: { enabled: false }, cursor: { enabled: false }, acp: { enabled: false } });
-      const runtime = new HostPluginRuntime(config3, new IdentityStore({ directory }), logger2, gateway);
+      const runtime = new HostPluginRuntime(
+        config3,
+        new IdentityStore({ directory }),
+        logger2,
+        gateway,
+        void 0,
+        void 0,
+        void 0,
+        void 0,
+        (deviceId, local) => ({ ...local, dispatch: async (endpoint, payload, signal) => {
+          if (endpoint !== wechatReadEndpoint) return local.dispatch(endpoint, payload, signal);
+          try {
+            return { ok: true, value: this.wechat.read(JSON.stringify([origin, runtime.currentIdentity().deviceId]), deviceId, payload) };
+          } catch {
+            return { ok: false, error: { code: "WECHAT_BATCH_CHANGED", message: "WeChat sync batch changed.", details: {} } };
+          }
+        } })
+      );
       const close = runtime.close.bind(runtime);
       runtime.close = async () => {
+        this.wechat.clearBatch();
         try {
           await close();
         } finally {
@@ -109447,8 +109663,9 @@ var MobileService = class extends Service3 {
   async request(input5) {
     const ctx = this.ctx;
     if (ctx.invocation?.peer?.principal?.kind !== "owner") throw new Error("\u624B\u673A\u8BBF\u95EE\u8BBE\u7F6E\u4EC5\u5BF9\u7535\u8111\u6240\u6709\u8005\u5F00\u653E\u3002");
+    if (input5.action.startsWith("wechat-")) return this.wechatRequest(input5);
     return this.controller.serialize(async () => {
-      if (input5.action === "status") return this.controller.status();
+      if (input5.action === "status") return this.controller.status(false, typeof input5.id === "string" ? input5.id : void 0);
       if (input5.action === "reauthorize" && Number.isSafeInteger(input5.userId) && input5.userId > 0) {
         return this.controller.reauthorize(input5.userId, (userId, origin) => ctx.get("deepImageNewApi").authorizeRemoteAccount(userId, origin));
       }
@@ -109459,15 +109676,46 @@ var MobileService = class extends Service3 {
           () => ctx.get("deepImageNewApi").authorizeRemoteAccount(input5.userId, input5.serverUrl)
         );
       }
+      if (["disable", "pair", "decision", "revoke", "rename"].includes(input5.action)) {
+        if (input5.userId !== void 0 && (!Number.isSafeInteger(input5.userId) || input5.userId <= 0)) throw new Error("\u65E0\u6548\u7684\u624B\u673A\u8BBF\u95EE\u8D26\u53F7\u3002");
+        await this.controller.checkAccount(input5.userId);
+      }
       if (input5.action === "disable") return this.controller.disable();
       if (input5.action === "pair") {
-        const value = await this.controller.pairing();
-        return { ...value, qr: await import_qrcode.default.toDataURL(value.uri) };
+        const value = typeof input5.id === "string" ? await this.controller.pairing(input5.id) : await this.controller.pairing();
+        return "uri" in value ? { ...value, qr: await import_qrcode.default.toDataURL(value.uri) } : value;
       }
       if (input5.action === "decision" && typeof input5.id === "string" && typeof input5.approve === "boolean") return this.controller.decision(input5.id, input5.approve);
-      if (input5.action === "revoke" && typeof input5.id === "string") return this.controller.revoke(input5.id);
+      if (input5.action === "revoke" && typeof input5.id === "string") {
+        const result = await this.controller.revoke(input5.id);
+        this.wechat.revokeDevice(input5.id);
+        return result;
+      }
+      if (input5.action === "rename" && typeof input5.id === "string" && typeof input5.name === "string") return this.controller.renameDevice(input5.id, input5.name);
       throw new Error("\u65E0\u6548\u7684\u624B\u673A\u8BBF\u95EE\u64CD\u4F5C\u3002");
     });
+  }
+  async wechatRequest(input5) {
+    if (input5.action === "wechat-disable") return this.controller.serialize(() => this.wechat.setEnabled());
+    if (input5.action === "wechat-file-chunk") return this.wechat.addFileChunk(input5.selection);
+    const access2 = await this.controller.serialize(async () => {
+      if (!Number.isSafeInteger(input5.userId) || input5.userId < 1) throw new Error("\u8BF7\u5148\u767B\u5F55\u3002");
+      await this.controller.checkAccount(input5.userId);
+      const status = await this.controller.status();
+      if (!status.enabled || status.authorizationRequired || !status.identity) throw new Error("\u8BF7\u5148\u6062\u590D\u624B\u673A\u8BBF\u95EE\u6388\u6743\u3002");
+      const scope3 = JSON.stringify([status.serverUrl, status.identity.deviceId]);
+      if (input5.action === "wechat-enable") await this.wechat.setEnabled(scope3);
+      return { scope: scope3, clients: status.clients ?? [] };
+    });
+    if (input5.action === "wechat-status" || input5.action === "wechat-enable") return this.wechat.status(access2.scope);
+    if (input5.action === "wechat-file-start") {
+      const deviceIds = access2.clients.flatMap((client) => {
+        const id5 = client?.deviceId;
+        return typeof id5 === "string" ? [id5] : [];
+      });
+      return this.wechat.startFiles(access2.scope, input5.selection, deviceIds);
+    }
+    throw new Error("\u65E0\u6548\u7684\u5FAE\u4FE1\u540C\u6B65\u64CD\u4F5C\u3002");
   }
 };
 function apply2(ctx) {

@@ -1,0 +1,12 @@
+{
+ "node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js": [
+  [
+   "import { requestImageDimensions } from \"@deepseek-ai/dsh-attachment\";\nimport z from \"@deepseek-ai/schemastery\";\nimport { credentialKey, credentialKeyId, credentialKeyScope, credentialRef, isCredentialKeySegment, isCredentialRefName } from \"@deepseek-ai/dsh-credentials\";\nimport { builtinModels, builtinProviders, getAllBuiltinModels, getBuiltinModels } from \"@earendil-works/pi-ai/providers/all\";\nimport { anthropicMessagesApi } from \"@earendil-works/pi-ai/api/anthropic-messages.lazy\";\nimport { googleGenerativeAIApi } from \"@earendil-works/pi-ai/api/google-generative-ai.lazy\";\nimport { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n",
+   "import { requestImageDimensions } from \"@deepseek-ai/dsh-attachment\";\nimport z from \"@deepseek-ai/schemastery\";\nimport { credentialKey, credentialKeyId, credentialKeyScope, credentialRef, isCredentialKeySegment, isCredentialRefName } from \"@deepseek-ai/dsh-credentials\";\nimport { createModels } from \"@earendil-works/pi-ai/models\";\nimport { builtinProviders, getAllBuiltinModels, getBuiltinModels } from \"@earendil-works/pi-ai/providers/all\";\nimport { anthropicMessagesApi } from \"@earendil-works/pi-ai/api/anthropic-messages.lazy\";\nimport { googleGenerativeAIApi } from \"@earendil-works/pi-ai/api/google-generative-ai.lazy\";\nimport { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n"
+  ],
+  [
+   "}\n//#endregion\n//#region lib/types/models.js\n/** pi-ai model helpers assembled from public narrow entry points. */\n/**\n* Create an empty pi-ai collection without importing its aggregate entry point.\n* @param options - credential storage and ambient authentication integrations.\n* @returns a mutable collection with no registered providers.\n*/\nfunction createModels(options) {\n\tconst models = builtinModels(options);\n\tmodels.clearProviders();\n\treturn models;\n}\n/**\n* Create the static, single-protocol provider used by configured custom routes.\n* @param input - provider identity, models, authentication, and protocol implementation.\n",
+   "}\n//#endregion\n//#region lib/types/models.js\n/**\n* Create the static, single-protocol provider used by configured custom routes.\n* @param input - provider identity, models, authentication, and protocol implementation.\n"
+  ]
+ ]
+}

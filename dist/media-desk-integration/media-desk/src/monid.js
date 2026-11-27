@@ -438,7 +438,7 @@ export async function saveCovers(posts, platform, state, filesDir, fetchImpl = f
   return saved
 }
 
-/** 把自己账号的内容写进内容库和复盘。再抓一次只更新数字，不会重复，也不改用户动过的文字。 */
+/** 保存账号内容作为复盘证据；本地内容列表按 imported 区分。再次同步只更新数字，不改编辑过的文字。 */
 export function importPosts(draft, { account, profile, posts, covers = new Map(), now = new Date().toISOString(), observe = false, sessionKey }) {
   const { platform } = account
   const nickname = profile.nickname || platformName(platform)

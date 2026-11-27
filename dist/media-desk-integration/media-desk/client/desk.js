@@ -12,7 +12,7 @@ const BASE = 'media-desk/'
 let snapshot = {
   state: null, model: null, modelOk: null, modelError: null, canUndo: false, error: null,
   view: 'home', contentPost: null, mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
-  live: {}, projectChats: {}, videoDrafts: {}, creativeDrafts: {}, settings: null, settingsOpen: false, gatewayRequest: null, thinking: false, thinkingItemId: null, toast: null, capture: null, dialog: null,
+  live: {}, projectChats: {}, videoDrafts: {}, creativeDrafts: {}, settings: null, settingsOpen: false, gatewayRequest: null, loginReturn: null, thinking: false, thinkingItemId: null, toast: null, capture: null, dialog: null,
 }
 const listeners = new Set()
 
@@ -474,8 +474,11 @@ export async function importAccount(payload) {
 export async function learnSkills() {
   try {
     const data = await request('skills/learn', {})
-    setDesk({ state: data.state, canUndo: true })
-    toast(data.added ? t(plural(data.added, '从数据里提炼出 1 条新规则，等你确认', '从数据里提炼出 {n} 条新规则，等你确认'), { n: data.added }) : t('目前的数据还提炼不出新规则'))
+    setDesk({ state: data.state, ...(data.added ? { canUndo: true } : {}) })
+    toast(data.added ? t(plural(data.added, '从数据里提炼出 1 条新规则，等你确认', '从数据里提炼出 {n} 条新规则，等你确认'), { n: data.added })
+      : data.pending ? t('已有 {n} 条建议待确认，可查看后写进规则。', { n: data.pending })
+        : t('暂未找到新的规律。请同步至少两篇有互动数据的内容，或积累更多改稿记录后再分析。'))
+    return data
   } catch (err) {
     report(err)
   }

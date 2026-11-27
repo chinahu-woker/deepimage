@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js": [
+  [
+   "event?.preventDefault();if(event?.repeat===true)return true;if(!handlers.canSubmit())",
+   "if(!event?.ctrlKey&&!event?.metaKey&&(0,_deepseek_ai_dsh_client_ui_primitives.isMobileDevice)())return false;event?.preventDefault();if(event?.repeat===true)return true;if(!handlers.canSubmit())"
+  ]
+ ]
+}

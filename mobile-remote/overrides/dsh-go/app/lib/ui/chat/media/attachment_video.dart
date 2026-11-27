@@ -1,3 +1,4 @@
+import '../../common/do_page_loading.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -114,7 +115,7 @@ class _AttachmentVideoPageState extends State<_AttachmentVideoPage> {
         ])
       : Padding(padding: const EdgeInsets.all(24), child: _failed
         ? Column(mainAxisSize: MainAxisSize.min, children: [Text(context.l10n.deepOperationMediaFailed), TextButton(onPressed: _load, child: Text(context.l10n.commonRetry))])
-        : Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(value: _progress), const SizedBox(height: 16), Text(context.l10n.deepOperationMediaLoading)])),
+        : DoPageLoading(label: context.l10n.deepOperationMediaLoading, progress: _progress)),
     )),
   );
   }

@@ -31,7 +31,13 @@ export async function createVideoStoryboard({ state, item, settings, options, ca
   if (options?.source === 'production') {
     const plan = normalizePlan(item.production, { ...videoSettings, shotCountMode: 'auto' }, item.title)
     if (!plan.shots.length) throw Object.assign(new Error('稿件中没有可沿用的分镜。'), { status: 400 })
-    return { title: plan.title, characters: plan.characters, ratio, seconds, style, shots: plan.shots.map(shot => ({ ...shot, seconds })) }
+    const originals = (item.production.shots || []).slice(0, MAX_STORYBOARD_SHOTS).filter(row =>
+      (typeof row.prompt === 'string' && row.prompt.trim()) || (typeof row.visual === 'string' && row.visual.trim()))
+    return { title: plan.title, characters: plan.characters, ratio, seconds, style,
+      shots: plan.shots.map((shot, index) => ({ ...shot,
+        ...Object.fromEntries(['shot', 'visual', 'voice', 'prompt'].filter(key => typeof originals[index]?.[key] === 'string').map(key => [key, originals[index][key]])),
+        seconds: options.preserveTiming ? shot.seconds : seconds,
+        ...(typeof originals[index]?.src === 'string' && originals[index].src ? { src: originals[index].src } : {}) })) }
   }
   const maxBatchSize = 15
   const referenceShots = reference?.shots || []

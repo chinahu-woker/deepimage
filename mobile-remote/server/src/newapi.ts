@@ -30,6 +30,50 @@ export class NewApi {
     if (result?.success === false) throw new ApiError('NEWAPI_AUTH_FAILED', 401)
     return result?.data
   }
+  // Provision only for an authenticated user who requested model access.
+  private provisioning = new Map<string, Promise<string>>()
+  async cloudModelKey(access: string, owner: string, model: string, allowCreate: boolean, studio = false) {
+    const find = async (name: string) => {
+      const page = await this.request('/api/token/search?keyword=' + encodeURIComponent(name) + '&page_size=100', undefined, access)
+      if (!Array.isArray(page?.items) || page.total > page.items.length) throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      const items = page.items.filter((item: any) => item?.name === name)
+      if (!items.length) return undefined
+      if (items.length !== 1 || items[0].status !== 1 || !Number.isSafeInteger(items[0].id) || items[0].id < 1) throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      if (studio && (items[0].model_limits_enabled !== true || items[0].model_limits !== model)) {
+        throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      }
+      const result = await this.request('/api/token/' + items[0].id + '/key', {}, access)
+      if (typeof result?.key !== 'string' || !result.key || /[\s*]/.test(result.key)) throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      return result.key.startsWith('sk-') ? result.key : 'sk-' + result.key
+    }
+    if (!studio) {
+      const desktopKey = await find('deepImage')
+      if (desktopKey) return desktopKey
+    }
+    const name = studio ? 'deepOperation-mobile-model' : 'deepOperation-phone'
+    const provision = async () => {
+      const key = await find(name)
+      if (key) return key
+      if (!allowCreate) throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      await this.request('/api/token/', { name, expired_time: -1, unlimited_quota: true, model_limits_enabled: true, model_limits: model, group: '', allow_user_quota_query: false }, access)
+      const created = await find(name)
+      if (!created) throw new ApiError('CLOUD_KEY_UNAVAILABLE', 403)
+      return created
+    }
+    if (!allowCreate) return provision()
+    const scope = JSON.stringify([owner, name])
+    const pending = this.provisioning.get(scope)
+    if (pending) return pending
+    const request = provision()
+    this.provisioning.set(scope, request)
+    try { return await request } finally { this.provisioning.delete(scope) }
+  }
+  async profile(accessToken: string) {
+    const user=await this.request('/api/user/self',undefined,accessToken)
+    if(!Number.isSafeInteger(user?.id)||user.id<=0||(user.status!==undefined&&user.status!==1))throw new ApiError('NEWAPI_AUTH_FAILED',401)
+    return {id:Number(user.id),role:Number(user.role??1),name:String(user.display_name||user.username||user.id),owner:`newapi:${new URL(this.baseUrl).origin}:${user.id}`}
+  }
+  async logoutDashboard(accessToken:string){await this.request('/api/user/auth/logout',{},accessToken)}
   async exchange(accessToken: string) {
     const user = await this.request('/api/user/self', undefined, accessToken)
     if (!Number.isSafeInteger(user?.id) || user.id <= 0 || (user.status !== undefined && user.status !== 1)) throw new ApiError('NEWAPI_AUTH_FAILED', 401)
@@ -46,7 +90,7 @@ export class NewApi {
       return { requireVerification: true as const, challengeId, expiresAt }
     }
     if (typeof data?.access_token !== 'string') throw new ApiError('NEWAPI_AUTH_FAILED', 401)
-    return { owner: await this.exchange(data.access_token) }
+    return { owner: await this.exchange(data.access_token), access: data.access_token as string }
   }
   async verify(challengeId: string, code: string, address: string) {
     const challenge = this.challenges.get(challengeId)
@@ -54,6 +98,6 @@ export class NewApi {
     if (!challenge || challenge.expiresAt <= Date.now() || challenge.address !== address) throw new ApiError('NEWAPI_CHALLENGE_EXPIRED', 401)
     const data = await this.request('/api/user/login/verify', { flow_token: challenge.flow, method: '2fa', code })
     if (typeof data?.access_token !== 'string') throw new ApiError('NEWAPI_AUTH_FAILED', 401)
-    return this.exchange(data.access_token)
+    return { owner: await this.exchange(data.access_token), access: data.access_token as string }
   }
 }

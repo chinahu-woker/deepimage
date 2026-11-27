@@ -1,0 +1,8 @@
+{
+ "node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js": [
+  [
+   "\t\t\t\t\t\tsource\n\t\t\t\t\t});\n\t\t\t\t\tif (this.ctx.agents.get(agent.id) !== agent) throw new RemoteError(\"session/not-found\", `session \"${agent.id}\" was disposed during prompt admission`, { sessionId: agent.id });\n\t\t\t\t\tconst binding = __addDisposableResource$5(env_2, this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId), false);\n\t\t\t\t\tif (request.mode === \"steer\") agent.steer(message);\n\t\t\t\t\telse agent.followup(message);\n",
+   "\t\t\t\t\t\tsource\n\t\t\t\t\t});\n\t\t\t\t\tif (this.ctx.agents.get(agent.id) !== agent) throw new RemoteError(\"session/not-found\", `session \"${agent.id}\" was disposed during prompt admission`, { sessionId: agent.id });\n\t\t\t\t\t// A concurrent retry may have committed while attachment admission awaited.\n\t\t\t\t\tif (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true };\n\t\t\t\t\tconst binding = __addDisposableResource$5(env_2, this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId), false);\n\t\t\t\t\tif (request.mode === \"steer\") agent.steer(message);\n\t\t\t\t\telse agent.followup(message);\n"
+  ]
+ ]
+}

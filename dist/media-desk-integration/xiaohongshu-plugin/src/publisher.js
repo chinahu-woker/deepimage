@@ -32,7 +32,7 @@ async function clearAccountSession(directory) {
   }
 }
 const codec = { mode: 'strict', typeSymbol: 'xiaohongshu#request', create: () => ({ parse(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.action !== 'string' || Object.keys(value).some(k => !['action', 'accountId', 'postId', 'scheduledAt', 'itemId', 'platform', 'uploadId', 'fileName', 'fileSize', 'chunk'].includes(k))) throw new Error('Invalid request.')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.action !== 'string' || Object.keys(value).some(k => !['action', 'accountId', 'postId', 'relatedPostIds', 'scheduledAt', 'itemId', 'platform', 'uploadId', 'fileName', 'fileSize', 'chunk'].includes(k))) throw new Error('Invalid request.')
   return value
 } }) }
 export const publisherDescriptor = { id: 'xiaohongshu/request', service: 'xiaohongshuPublisher', namespace: 'xiaohongshuPublisher', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec }], result: { mode: 'strict', typeSymbol: 'xiaohongshu#response', create: () => ({ parse: value => value }) } }
@@ -136,14 +136,60 @@ export class XiaohongshuService extends Service {
     if (this.activeAccounts.has(id) || this.forgetting.has(id)) throw new Error('该账号正在操作，请稍后退出。')
     this.forgetting.add(id)
     try {
-      await this.upstream.stop(id)
-      const dir = this.ctx.get('profileContext')?.dir
-      if (!dir) throw new Error('无法确定 Harness 配置目录。')
-      await clearAccountSession(path.join(dir, 'xiaohongshu-sessions', id))
-      await clearAccountSession(path.join(dir, 'xiaohongshu-mcp', 'accounts', id))
+      await this.clearXiaohongshuSession(id)
       this.loggedOut('xiaohongshu', id)
       return { message: '已退出该账号并清除本机登录会话。' }
     } finally { this.forgetting.delete(id) }
+  }
+  async clearXiaohongshuSession(id) {
+    await this.upstream.stop(id)
+    const dir = this.ctx.get('profileContext')?.dir
+    if (!dir) throw new Error('无法确定 Harness 配置目录。')
+    await clearAccountSession(path.join(dir, 'xiaohongshu-sessions', id))
+    await clearAccountSession(path.join(dir, 'xiaohongshu-mcp', 'accounts', id))
+  }
+  async deletePublishingAccount(platform, id, relatedPostIds) {
+    if (!['xiaohongshu', 'douyin'].includes(platform)) throw new Error('发布平台无效。')
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('账号标识无效。')
+    if (!Array.isArray(relatedPostIds) || relatedPostIds.some(id => typeof id !== 'string')) throw new Error('请先确认要清理的草稿和任务。')
+    const douyin = platform === 'douyin'
+    const accountField = douyin ? 'douyinAccounts' : 'accounts'
+    const postField = douyin ? 'douyinPosts' : 'posts'
+    const lock = douyin ? this.douyinActive : this.forgetting
+    if (lock.has(id) || (!douyin && this.activeAccounts.has(id))) throw new Error('该账号有操作正在执行，请稍后继续删除。')
+    const reviewed = new Set(relatedPostIds)
+    const shouldRemove = post => post.accountId === id && post.status !== 'published'
+    const read = () => {
+      const snapshot = this.descriptor()
+      const accounts = snapshot.value?.[accountField] || []
+      if (!accounts.some(account => account.id === id)) return null
+      const posts = snapshot.value?.[postField] || []
+      const removedPostIds = posts.filter(shouldRemove).map(post => post.id)
+      if (removedPostIds.length !== reviewed.size || removedPostIds.some(id => !reviewed.has(id))) {
+        throw new Error('关联的草稿或任务已有变化，请核对弹窗后重新确认。')
+      }
+      return { snapshot, accounts, posts, removedPostIds }
+    }
+    lock.add(id)
+    try {
+      if (!read()) return { removedPostIds: [] }
+      if (douyin) await this.douyin.forget(id)
+      else await this.clearXiaohongshuSession(id)
+      for (let attempt = 0; ; attempt++) {
+        const current = read()
+        if (!current) return { removedPostIds: [] }
+        const { snapshot, accounts, posts, removedPostIds } = current
+        const changes = [{ op: 'set', path: [accountField], value: accounts.filter(account => account.id !== id) }]
+        if (removedPostIds.length) changes.push({ op: 'set', path: [postField], value: posts.filter(post => !shouldRemove(post)) })
+        try {
+          await this.ctx.settings.mutate(NS, changes, snapshot.revision)
+          this.awaitingLogin.delete(`${platform}:${id}`)
+          return { removedPostIds }
+        } catch (error) {
+          if (error?.code !== 'SETTINGS_CONFLICT' || attempt >= 3) throw error
+        }
+      }
+    } finally { lock.delete(id) }
   }
   async status(id) {
     this.account(id, false)
@@ -285,7 +331,7 @@ export class XiaohongshuService extends Service {
     this.running = true
     try {
       const posts = this.descriptor().value?.posts || []
-      for (const post of posts) if (!this.activeAccounts.has(post.accountId) && post.status === 'scheduled' && Date.parse(post.scheduledAt) <= Date.now()) {
+      for (const post of posts) if (!this.activeAccounts.has(post.accountId) && !this.forgetting.has(post.accountId) && post.status === 'scheduled' && Date.parse(post.scheduledAt) <= Date.now()) {
         try { await this.publish(post.id, post.scheduledAt) }
         catch (error) { await this.changePost(post.id, current => current.status === 'scheduled' && current.scheduledAt === post.scheduledAt ? { ...current, status: 'failed', publishError: String(error.message || error).slice(0, 300), updatedAt: new Date().toISOString() } : current).catch(() => {}) }
       }
@@ -326,6 +372,7 @@ export class XiaohongshuService extends Service {
   }
   async request(input) {
     if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('仅限设备所有者操作。')
+    if (input.action === 'deleteAccount') return this.deletePublishingAccount(input.platform, input.accountId, input.relatedPostIds)
     if (input.action === 'scheduleDesk') return this.scheduleDesk(input)
     if (input.action === 'publishDesk') return this.scheduleDesk(input)
     if (input.action === 'publishNow') return this.publishNow(input)
@@ -335,14 +382,18 @@ export class XiaohongshuService extends Service {
     if (input.action === 'douyinUploadCancel') return this.cancelDouyinUpload(input.uploadId)
     if (input.action === 'accountStatusXiaohongshu') return this.observedLogin('xiaohongshu', input.accountId, this.accountStatus(input.accountId, 'xiaohongshu'))
     if (input.action === 'accountStatusDouyin') return this.observedLogin('douyin', input.accountId, this.accountStatus(input.accountId, 'douyin'))
-    if (input.action === 'douyinLogin') { this.douyinAccount(input.accountId); if (this.douyinActive.has(input.accountId)) throw new Error('该账号正在发布。'); return this.observedLogin('douyin', input.accountId, this.douyin.login(input.accountId), true) }
-    if (input.action === 'douyinStatus') { this.douyinAccount(input.accountId); return this.observedLogin('douyin', input.accountId, this.douyin.status(input.accountId)) }
+    if (input.action === 'douyinLogin') return this.withDouyinAccount(input.accountId, id => this.observedLogin('douyin', id, this.douyin.login(id), true))
+    if (input.action === 'douyinStatus') return this.withDouyinAccount(input.accountId, id => this.observedLogin('douyin', id, this.douyin.status(id)))
     if (input.action === 'douyinProfile') return this.accountProfile(input.accountId, 'douyin')
-    if (input.action === 'douyinCancelLogin') { this.douyinAccount(input.accountId); await this.douyin.cancelLogin(input.accountId); return { message: '已关闭登录窗口。' } }
-    if (input.action === 'douyinForget') { this.douyinAccount(input.accountId); if (this.douyinActive.has(input.accountId)) throw new Error('该账号正在发布。'); await this.douyin.forget(input.accountId); this.loggedOut('douyin', input.accountId); return { message: '已退出抖音账号。' } }
+    if (input.action === 'douyinCancelLogin') return this.withDouyinAccount(input.accountId, async id => { await this.douyin.cancelLogin(id); return { message: '已关闭登录窗口。' } })
+    if (input.action === 'douyinForget') return this.withDouyinAccount(input.accountId, async id => {
+      await this.douyin.forget(id)
+      this.loggedOut('douyin', id)
+      return { message: '已退出抖音账号。' }
+    })
     if (input.action === 'douyinPublish') return this.publishDouyin(input.postId, undefined, input.accountId)
     if (input.action === 'douyinSchedule') return this.scheduleDouyin(input.postId, input.scheduledAt, input.accountId)
-    if (input.action === 'douyinCancel') { await this.changeDouyinPost(input.postId, post => { if (post.status !== 'scheduled') throw new Error('任务未处于定时状态。'); return { ...post, status: 'draft', scheduledAt: '' } }); return { message: '已取消抖音定时发布。' } }
+    if (input.action === 'douyinCancel') { await this.changeDouyinPost(input.postId, post => { if (post.status !== 'scheduled' && !(post.status === 'draft' && !post.scheduledAt)) throw new Error('任务未处于定时状态。'); return { ...post, status: 'draft', scheduledAt: '' } }); return { message: '已取消抖音定时发布。' } }
     if (input.action === 'douyinReset') { await this.changeDouyinPost(input.postId, post => { if (this.douyinActive.has(post.accountId)) throw new Error('任务仍在执行。'); if (!['unknown', 'publishing', 'preparing'].includes(post.status)) throw new Error('当前状态无需恢复。'); return { ...post, status: 'draft', publishError: '' } }); return { message: '草稿已恢复，请确认平台没有重复内容。' } }
     if (input.action === 'douyinConfirm') { await this.changeDouyinPost(input.postId, post => { if (this.douyinActive.has(post.accountId)) throw new Error('任务仍在执行。'); if (!['unknown', 'publishing'].includes(post.status)) throw new Error('当前状态无需确认。'); return { ...post, status: 'published', publishedAt: post.submittedAt || new Date().toISOString(), updatedAt: new Date().toISOString(), publishError: '' } }); return { message: '已标记为发布完成。' } }
     if (input.action === 'login') return this.observedLogin('xiaohongshu', input.accountId, this.login(input.accountId), true)
@@ -360,7 +411,7 @@ export class XiaohongshuService extends Service {
     }
     if (input.action === 'schedule') return this.schedule(input.postId, input.scheduledAt, input.accountId)
     if (input.action === 'cancel') {
-      await this.changePost(input.postId, post => { if (post.status !== 'scheduled') throw new Error('任务未处于定时状态。'); return { ...post, status: 'draft', scheduledAt: '' } })
+      await this.changePost(input.postId, post => { if (post.status !== 'scheduled' && !(post.status === 'draft' && !post.scheduledAt)) throw new Error('任务未处于定时状态。'); return { ...post, status: 'draft', scheduledAt: '' } })
       return { message: '已取消定时发布。' }
     }
     if (input.action === 'reset') {
@@ -440,6 +491,7 @@ export class XiaohongshuService extends Service {
       const post = { id, deskItemId: itemId, accountId, title, body, status: 'draft', updatedAt: new Date().toISOString(), ...(platform === 'douyin' ? { kind, mediaPaths: file, imageAttachment: '' } : { imageAttachment }) }
       for (let attempt = 0; ; attempt++) {
         const snapshot = this.descriptor()
+        if (platform === 'douyin') this.douyinAccount(accountId); else this.account(accountId)
         if ((snapshot.value?.[key] || []).some(row => row.deskItemId === itemId)) throw new Error('该内容已有平台草稿，请在内容管理中查看。')
         try { await this.ctx.settings.mutate(NS, [{ op: 'set', path: [key], value: [...(snapshot.value?.[key] || []), post] }], snapshot.revision); break }
         catch (error) { if (error?.code !== 'SETTINGS_CONFLICT' || attempt >= 3) throw error }
@@ -463,6 +515,12 @@ export class XiaohongshuService extends Service {
   douyinAccount(id, writable = true) {
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || !(this.descriptor(writable).value?.douyinAccounts || []).some(a => a.id === id)) throw new Error('抖音账号不存在。')
     return id
+  }
+  async withDouyinAccount(id, operation) {
+    this.douyinAccount(id)
+    if (this.douyinActive.has(id)) throw new Error('该账号有操作正在执行，请稍后重试。')
+    this.douyinActive.add(id)
+    try { return await operation(id) } finally { this.douyinActive.delete(id) }
   }
   async startDouyinUpload(fileName, fileSize) {
     const ext = typeof fileName === 'string' ? path.extname(fileName).toLowerCase() : ''

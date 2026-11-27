@@ -1,3 +1,4 @@
+import { Loading } from './loading.jsx'
 // 抓账号：先引导用户接好 Monid，再贴主页链接。
 import React from 'react'
 import { importAccount, monidStatus, toast, useDesk } from './desk.js'
@@ -61,7 +62,7 @@ function SetupGuide({ status, checking, onCheck }) {
       </ol>
       {status?.state === 'nokey' ? <p className="md-setup-note">{t('Monid 已经装好，还差第 3 步的密钥。')}</p> : null}
       {status?.state === 'error' ? <p className="md-setup-note is-error">{status.message}</p> : null}
-      <button type="button" className="md-btn is-primary md-setup-check" onClick={onCheck} disabled={checking}>{checking ? <span className="md-shimmer">{t('正在检查…')}</span> : t('我装好了，检查一下')}</button>
+      <button type="button" className="md-btn is-primary md-setup-check" onClick={onCheck} disabled={checking}>{checking ? <Loading label={t('正在检查…')} /> : t('我装好了，检查一下')}</button>
     </div>
   )
 }
@@ -84,7 +85,7 @@ function AccountForm({ status, onClose }) {
       <label className="md-field">
         <span>{t('你的账号主页链接')}</span>
         <textarea rows={3} required value={text} onChange={e => setText(e.target.value)} placeholder={t('小红书、抖音、B 站、TikTok、Instagram 或 X 的主页链接，App 分享出来的文字也可以')} />
-        <small>{t('请只抓自己的账号。会读取最近 20 条公开内容和互动数据，放进内容和复盘，并提炼成你的风格。')}</small>
+        <small>{t('请只抓自己的账号。会读取最近 20 条公开内容和互动数据，用于复盘和提炼风格。')}</small>
       </label>
       {saved.length ? (
         <div className="md-saved-accounts">
@@ -99,7 +100,7 @@ function AccountForm({ status, onClose }) {
         <span style={{ flex: 1 }} />
         <button type="button" className="md-btn" onClick={onClose}>{t('取消')}</button>
         <button type="submit" className="md-btn is-primary" disabled={busy}>
-          {busy ? <span className="md-shimmer">{t('正在导入和提炼…')}</span> : found ? t('导入{platform}（约 {estimate}）', { platform: t(found.platform), estimate: found.estimate }) : t('导入')}
+          {busy ? <Loading label={t('正在导入和提炼…')} /> : found ? t('导入{platform}（约 {estimate}）', { platform: t(found.platform), estimate: found.estimate }) : t('导入')}
         </button>
       </div>
     </form>
@@ -129,7 +130,7 @@ export function ConnectDialog({ onClose }) {
   const ready = status?.state === 'ready'
   return (
     <Dialog title={ready ? t('导入我的账号') : t('连接 Monid')} onClose={onClose} width={500}>
-      {!status ? <p className="md-setup-lead md-shimmer">{t('正在检查 Monid…')}</p> : null}
+      {!status ? <p className="md-setup-lead"><Loading label={t('正在检查 Monid…')} /></p> : null}
       {status && !ready ? <SetupGuide status={status} checking={checking} onCheck={check} /> : null}
       {ready ? <AccountForm status={status} onClose={onClose} /> : null}
     </Dialog>
