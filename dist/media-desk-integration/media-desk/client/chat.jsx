@@ -648,12 +648,42 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     setClearing(true)
     try { await clearChat(itemId, threadId) } finally { setClearing(false) }
   }
+  const [cancellingTurn, setCancellingTurn] = React.useState(false)
+  async function cancelActiveTurn() {
+    if (!itemId || !activity?.active?.id || cancellingTurn) return
+    setCancellingTurn(true)
+    try {
+      await request('chat/queue', { focusId: itemId, turnId: activity.active.id, threadId, action: 'cancel' })
+      toast(t('已请求停止当前任务'))
+    } catch (error) {
+      toast(error.message, { error: true })
+    } finally { setCancellingTurn(false) }
+  }
+  const activeSteps = activity?.active?.steps || []
+  const latestStepLabel = activeSteps.at(-1)?.label || progress || planning || t('正在处理当前请求…')
   return (
     <div className="md-chat">
       <header className="md-dock-head" data-window-drag="">{head}
         {creative && (choices.models?.text?.label || defaultModel) ? <span className="md-engine">{choices.models?.text?.label || defaultModel}</span> : null}
         {creative && hasChat ? <IconButton icon="trash" label={t('清空项目对话')} disabled={!canSend || busy || !!planning} onClick={clearProjectChat} /> : null}
       </header>
+      {creative && activity?.active ? (
+        <div className="md-active-turn-bar" role="status">
+          <div className="md-active-turn-head">
+            <span className="md-pulse-dot" aria-hidden="true" />
+            <span className="md-active-turn-label">{latestStepLabel}</span>
+            <button type="button" className="md-btn is-small md-stop-btn" disabled={cancellingTurn} onClick={cancelActiveTurn}>
+              {t(cancellingTurn ? '停止中…' : '停止')}
+            </button>
+          </div>
+          {activeSteps.length > 1 && (
+            <details className="md-agent-trace">
+              <summary>{t('执行步骤（{n}）', { n: activeSteps.length })}</summary>
+              <ol>{activeSteps.map((step, idx) => <li key={idx}>{step.label || step.tool || step.type}</li>)}</ol>
+            </details>
+          )}
+        </div>
+      ) : null}
       <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active} generations={activity?.generations} thinking={!project && (busy ? progress : planning)} creative={creative} fallbackTurn={fallbackTurn}
         onOpenDeliveries={onOpenDeliveries} beforeTaskNavigate={beforeTaskNavigate}
         feedback={project && <ProjectFeedback project={project} live={live} activity={busy && !activity?.active?.exportProgress ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} />} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}

@@ -312,6 +312,8 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
   const [checks,setChecks] = React.useState({})
   const [savedPicker,setSavedPicker] = React.useState(null)
   const [historyFeedback,setHistoryFeedback] = React.useState(null)
+  const [shotFilter, setShotFilter] = React.useState('all')
+  const [activeGroup, setActiveGroup] = React.useState(0)
   const busyRef = React.useRef(false)
   const shotDetails = React.useRef(new Map())
   const current = run && (!local || run.version >= local.version) ? run : local
@@ -931,10 +933,45 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
       {Array.isArray(plan.characters) && plan.characters.map((character,index) => <p key={index}>{typeof character === 'string'
         ? character : [character.name || character.title, character.description || character.appearance || character.prompt].filter(Boolean).join(' · ')}</p>)}
     </details>}
+    {shots.length > 6 && (() => {
+      const issueCount = steps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status) || s.quality?.status === 'blocked')).length
+      const doneCount = steps.filter(s => s?.status === 'completed').length
+      const groupCount = Math.ceil(shots.length / 6)
+      return <div className="md-shot-filter-bar">
+        <div className="md-shot-filter-pills" role="group" aria-label={t('按状态筛选镜头')}>
+          <button type="button" className={shotFilter === 'all' ? 'is-active' : ''} onClick={() => setShotFilter('all')}>{t('全部')} {shots.length}</button>
+          {issueCount > 0 && <button type="button" className={`is-warn${shotFilter === 'issues' ? ' is-active' : ''}`} onClick={() => setShotFilter('issues')}>{t('待处理')} {issueCount}</button>}
+          {doneCount > 0 && <button type="button" className={shotFilter === 'done' ? 'is-active' : ''} onClick={() => setShotFilter('done')}>{t('已完成')} {doneCount}</button>}
+        </div>
+        {shotFilter === 'all' && <div className="md-shot-group-tabs" role="tablist" aria-label={t('分镜场景组')}>
+          {Array.from({ length: groupCount }, (_, g) => {
+            const start = g * 6 + 1
+            const end = Math.min(shots.length, (g + 1) * 6)
+            const gSteps = steps.slice(g * 6, (g + 1) * 6)
+            const gDone = gSteps.filter(s => s?.status === 'completed').length
+            const gErr = gSteps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status))).length
+            return <button key={g} type="button" role="tab" aria-selected={activeGroup === g}
+              className={`${activeGroup === g ? 'is-active' : ''}${gErr > 0 ? ' has-issue' : ''}`}
+              onClick={() => setActiveGroup(g)}>
+              {start}–{end}{gDone > 0 ? ` (${gDone}/${gSteps.length})` : ''}
+            </button>
+          })}
+          <button type="button" role="tab" aria-selected={activeGroup === 'all'}
+            className={activeGroup === 'all' ? 'is-active' : ''}
+            onClick={() => setActiveGroup('all')}>{t('展开全部')}</button>
+        </div>}
+      </div>
+    })()}
     <ol className="md-creative-run-shots">
       {shots.map((shot,index) => {
         const step = steps[index]
         if (!step) return null
+        if (shots.length > 6) {
+          const hasIssue = Boolean(step.error || ['failed','unknown'].includes(step.status) || step.quality?.status === 'blocked')
+          if (shotFilter === 'issues' && !hasIssue) return null
+          if (shotFilter === 'done' && step.status !== 'completed') return null
+          if (shotFilter === 'all' && activeGroup !== 'all' && Math.floor(index / 6) !== activeGroup) return null
+        }
         const canEdit = editableShot(step.number)
         const canEditSoundEffects = editDesign && (canEdit || step.status === 'completed')
         const voices = narration.filter(row => row.number === step.number)

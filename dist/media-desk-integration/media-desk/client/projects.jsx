@@ -1,16 +1,16 @@
 import React from 'react'
 import brand from '../../assets/icon.png'
 import { HomeReply } from './chat.jsx'
-import { TopicRecommendations } from './planning.jsx'
+import { TopicRecommendations, useTopicRecommendationCards } from './planning.jsx'
 import { TurnChips, TurnChoices, turnPayload, turnTags, rememberChatModel, useConversationChoices } from './turn-choices.jsx'
 import { dispatchOps, getDesk, newCreationRequestId, openItem, request, sendChat, setDesk, uploadFile, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { findReferenceLink, PROJECT_WORKFLOWS, resolveProjectInput, storyboardBriefDocument } from '../src/project-input.js'
 import { projectOriginalMedia } from '../src/project-board.js'
 import { projectMaterialKey } from '../src/material-mention.js'
-import { CoverMedia, Dialog, Icon, IconButton } from './ui.jsx'
+import { Dialog, Icon, IconButton } from './ui.jsx'
 import { DOCUMENT_TYPES } from '../src/upload-limits.js'
-import { isIdea, posterOf } from './util.js'
+import { coverCandidatesOf, isIdea } from './util.js'
 
 const FILE_TYPES = [...Object.keys(DOCUMENT_TYPES), 'image/jpeg,image/png,image/webp,image/gif,.mp4,.mov,.m4v,.webm,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/ogg'].join(',')
 const ICONS = { link: 'link', image: 'image', video: 'film', audio: 'play', text: 'pen' }
@@ -185,12 +185,15 @@ export function ProjectHome({ active }) {
   const creationRequest = React.useRef(null)
   const [busy, setBusy] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
+  const [showAllSkills, setShowAllSkills] = React.useState(false)
   const mode = choices.skill?.kind === 'workflow' ? choices.skill.id : 'assistant'
   const locked = saving || thinking
   const document = storyboardBriefDocument(materials, choices.skill)
   const canStart = !busy && !locked && Boolean(brief.trim() || document || (mode !== 'inspiration' && materials.length))
   const recommended = [...PROJECT_WORKFLOWS, ...(skillCatalog?.choices || [])
     .filter(row => row.kind === 'skill' && CREATIVE_SKILL.test([row.label, row.description].join(' '))).slice(0, 8)]
+    .filter(row => row.kind !== 'workflow' || row.id !== 'brief')
+  const visibleSkills = showAllSkills ? recommended : recommended.slice(0, 4)
 
   React.useEffect(() => {
     let live = true
@@ -305,7 +308,7 @@ export function ProjectHome({ active }) {
       {error ? <p className="md-idea-hint is-error" role="alert">{error}</p> : null}
     </form>
     <div className="md-project-quick-skills" role="group" aria-label={t('推荐技能')}>
-      {recommended.filter(row => row.kind !== 'workflow' || row.id !== 'brief').map(row => {
+      {visibleSkills.map(row => {
         const picked = choices.skill?.kind === row.kind && choices.skill.id === row.id
         return <button type="button" key={row.kind + ':' + row.id} className="md-btn md-project-skill"
           aria-pressed={picked} disabled={locked || busy} title={t(row.description || row.label)}
@@ -313,38 +316,137 @@ export function ProjectHome({ active }) {
           <Icon name={row.icon || 'skill'} size={14} /><span>{t(row.label)}</span>
         </button>
       })}
+      {recommended.length > 4 ? <button type="button" className="md-btn md-project-skill is-more"
+        aria-expanded={showAllSkills} onClick={() => setShowAllSkills(v => !v)}>
+        <span>{t(showAllSkills ? '收起' : '全部技能 ▾')}</span>
+      </button> : null}
     </div>
     {active && homeTurn && <HomeReply {...homeTurn} />}
     </section>
-    <TopicRecommendations />
     <ProjectLibrary onNewProject={startBrief} disabled={locked || busy} />
   </div></div>
 }
 
+const FOLDER_FLAP_STROKE = 'M25 0.5H136.084C142.905 0.5 149.417 3.3431 154.054 8.3457L177.713 33.874C182.539 39.0808 189.317 42.04 196.416 42.04H296C309.531 42.04 320.5 53.0092 320.5 66.54V216C320.5 229.531 309.531 240.5 296 240.5H25C11.469 240.5 0.5 229.531 0.5 216V25C0.5 11.469 11.469 0.5 25 0.5Z'
+
+function FolderDocPlaceholder() {
+  return <span className="md-folder-doc" aria-hidden="true">
+    <span className="md-folder-doc-head" />
+    <span className="md-folder-doc-row"><span /><span /></span>
+    <span className="md-folder-doc-row"><span /><span /></span>
+    <span className="md-folder-doc-row"><span /><span /></span>
+    <span className="md-folder-doc-row"><span /><span /></span>
+  </span>
+}
+
+function FolderSheet({ entry, slotClass, visible }) {
+  const [failed, setFailed] = React.useState(false)
+  React.useEffect(() => { setFailed(false) }, [entry?.src, entry?.kind])
+  const showMedia = Boolean(entry?.src) && !failed
+  return <span className={`md-folder-card ${slotClass}`}>
+    {showMedia && entry.kind === 'image' ? (
+      <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
+    ) : showMedia && entry.kind === 'video' ? (
+      visible ? <>
+        <video src={entry.src} muted playsInline preload="metadata" onError={() => setFailed(true)} />
+        <span className="md-folder-badge">VIDEO</span>
+      </> : <FolderDocPlaceholder />
+    ) : <FolderDocPlaceholder />}
+  </span>
+}
+
+function ProjectFolderCard({ item }) {
+  const ref = React.useRef(null)
+  const [visible, setVisible] = React.useState(false)
+  const covers = React.useMemo(() => coverCandidatesOf(item).slice(0, 3), [item])
+  const hasVideo = covers.some(entry => entry.kind === 'video')
+
+  React.useEffect(() => {
+    if (!hasVideo || visible) return
+    const node = ref.current
+    if (!node || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) { setVisible(true); observer.disconnect() }
+    }, { rootMargin: '220px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasVideo, visible])
+
+  const shots = item.videoProject?.shots?.length
+  const status = item.production?.status === 'running' ? t('稿件生成中')
+    : shots ? `${shots} 个视频分镜`
+      : item.production?.status === 'done' || item.drafts?.script?.text ? t('已有稿件') : t('待创作')
+
+  return <button type="button" ref={ref} className="md-folder-item" onClick={() => openItem(item.id)}>
+    <span className="md-folder-stage" aria-hidden="true">
+      <span className="md-folder-rig">
+        <span className="md-folder-back" />
+        <span className="md-folder-cards">
+          <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} />
+          <FolderSheet entry={covers[1]} slotClass="is-mid" visible={visible} />
+          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} />
+        </span>
+        <span className="md-folder-flap">
+          <span className="md-folder-flap-blur" />
+          <svg width="321" height="241" viewBox="0 0 321 241" fill="none">
+            <path className="md-folder-flap-stroke" d={FOLDER_FLAP_STROKE} />
+          </svg>
+        </span>
+      </span>
+    </span>
+    <span className="md-folder-label">
+      <strong>{item.title || t('未命名项目')}</strong>
+      <small>{item.status === 'published' ? t('已发布') : status}</small>
+    </span>
+  </button>
+}
+
 function ProjectLibrary({ onNewProject, disabled }) {
   const items = useDesk(s => s.state.items)
+  const topicCards = useTopicRecommendationCards()
+  const [tab, setTab] = React.useState('projects')
   const [query, setQuery] = React.useState('')
   const ideas = React.useMemo(() => items.filter(item => isIdea(item) && !item.sample), [items])
+  const activeTab = tab === 'topics' && topicCards.length > 0 ? 'topics' : 'projects'
   const needle = query.trim().toLowerCase()
   const projects = needle ? ideas.filter(item => item.title?.toLowerCase().includes(needle)) : ideas
+
   return <section className="md-project-library" aria-labelledby="md-project-library-title">
-    <div className="md-project-library-head">
-      <h2 id="md-project-library-title">{t('创作项目')}</h2>
-      {ideas.length > 0 ? <label className="md-search"><Icon name="search" size={15} /><input aria-label={t('搜索项目')} placeholder={t('搜索项目')} value={query} onChange={event => setQuery(event.target.value)} /></label> : null}
+    <div className="md-home-bar">
+      <div className="md-home-tabs" role="tablist" aria-label={t('工作区视图')}>
+        <button type="button" id="md-project-library-title" role="tab" aria-selected={activeTab === 'projects'}
+          className={`md-home-tab${activeTab === 'projects' ? ' is-active' : ''}`}
+          onClick={() => setTab('projects')}>
+          {t('创作项目')} <span>{ideas.length}</span>
+        </button>
+        {topicCards.length > 0 ? <button type="button" role="tab" aria-selected={activeTab === 'topics'}
+          className={`md-home-tab${activeTab === 'topics' ? ' is-active' : ''}`}
+          onClick={() => setTab('topics')}>
+          {t('选题灵感')} <span>{topicCards.length}</span>
+        </button> : null}
+      </div>
+      <div className="md-home-bar-right">
+        {activeTab === 'projects' && ideas.length > 0 ? (
+          <label className="md-search md-home-search">
+            <Icon name="search" size={14} />
+            <input aria-label={t('搜索项目')} placeholder={t('搜索项目')} value={query} onChange={event => setQuery(event.target.value)} />
+          </label>
+        ) : null}
+        <button type="button" className="md-home-new" disabled={disabled} onClick={onNewProject}>
+          <Icon name="plus" size={14} /><span>{t('新建项目')}</span>
+        </button>
+      </div>
     </div>
-    <div className="md-project-grid">
-      {!needle && <button type="button" className="md-project-launch" disabled={disabled} onClick={onNewProject}>
-        <span><Icon name="plus" size={23} /></span><strong>{t('新建项目')}</strong>
-      </button>}
-      {projects.map(item => {
-      const shots = item.videoProject?.shots?.length
-      const status = item.production?.status === 'running' ? '稿件生成中' : shots ? `${shots} 个视频分镜` : item.production?.status === 'done' || item.drafts?.script?.text ? '已有稿件' : '待创作'
-      return <button type="button" key={item.id} className="md-project-card" onClick={() => openItem(item.id)}>
-        <CoverMedia item={item} fallback={<span className="md-project-card-symbol"><Icon name={item.kind === 'video' ? 'film' : 'pen'} size={20} /></span>} />
-        <strong>{item.title || '未命名项目'}</strong><small>{item.status === 'published' ? t('已发布') : status}</small>
-      </button>
-    })}</div>
-    {needle && !projects.length ? <p className="md-muted">{t('没有匹配的项目。')}</p> : null}
+
+    {activeTab === 'topics' ? (
+      <TopicRecommendations embedded />
+    ) : projects.length > 0 ? (
+      <div className="md-folder-grid">
+        {projects.map(item => <ProjectFolderCard key={item.id} item={item} />)}
+      </div>
+    ) : (
+      <p className="md-muted md-home-empty">{needle ? t('没有匹配的项目。') : t('还没有创作项目，从上方输入灵感或点击「新建项目」开始。')}</p>
+    )}
   </section>
 }
 

@@ -1238,12 +1238,21 @@ export class Toonflow {
         graph.initialized = Object.fromEntries(Object.keys(graph.shots).map(key => [key, true]))
         await checkpoint(row => { row.initialized ||= { ...graph.initialized } })
       }
+      const totalShots = item.videoProject.shots.length
+      const shotPosition = index => {
+        if (totalShots <= 6) return { x: 440, y: index * 380 }
+        const groupIdx = Math.floor(index / 6)
+        const inGroup = index % 6
+        const col = inGroup % 3
+        const row = Math.floor(inGroup / 3)
+        return { x: 440 + col * 420 + (groupIdx % 2) * 1420, y: Math.floor(groupIdx / 2) * 900 + row * 400 }
+      }
       for (const [index, shot] of item.videoProject.shots.entries()) {
         const key = String(index)
         let node = await liveNode(graph.shots[key])
         const isNewNode = !node
         if (!node) {
-          const created = await this.call('addNode', { type: 'remote-videoGenerationNode', position: { x: 440, y: index * 380 }, label: `第 ${index + 1} 镜` }, target)
+          const created = await this.call('addNode', { type: 'remote-videoGenerationNode', position: shotPosition(index), label: `第 ${index + 1} 镜` }, target)
           node = created?.details?.node?.id
           if (!node) throw new Error(`未能确定第 ${index + 1} 镜的节点。`)
           graph.shots[key] = node
@@ -1372,7 +1381,7 @@ export class Toonflow {
     if (shot.video && shot.video.status !== 'failed') throw new Error('这一镜已有视频或任务未确认，请先查看当前状态。')
     const previousUpdatedAt = shot.video?.updatedAt
     const target = await this.canvasTarget(id, project.toonflow.canvasId)
-    await prepareShotVideo({ bridge:this, target, item, index, nodeId, instruction:'生成这一镜的视频', requireProjectOutput:true, receipts:[] })
+    await prepareShotVideo({ bridge:this, target, store:this.store, item, index, nodeId, instruction:'生成这一镜的视频', requireProjectOutput:true, receipts:[] })
     const result = await this.call('nodeTools', { nodeId, name: 'node:generateVideo', args: {} }, target)
     for (let attempt = 0; attempt < 40; attempt++) {
       const current = (await this.store.read()).items.find(row => row.id === id)?.videoProject?.shots?.[index]?.video

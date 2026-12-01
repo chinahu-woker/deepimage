@@ -1,9 +1,24 @@
+import { stat } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const sameModel = (a, b) => a.providerId === b.providerId && a.modelId === b.modelId
 const imageNodeType = 'remote-imageGenerationNode'
+const VIDEO_REF_LIMIT_BYTES = 24 * 1024 * 1024
 
-export async function prepareShotVideo({ bridge, target, item, index, nodeId, signal, instruction, lockedModel, imageModel, checkPrerequisite, requireProjectOutput, receipts }) {
+async function fileExceedsVideoLimit(store, target, pathOrSrc) {
+  if (typeof pathOrSrc !== 'string' || !pathOrSrc) return false
+  const candidates = []
+  if (store?.filesDir) candidates.push(join(store.filesDir, basename(pathOrSrc)))
+  if (target?.directory) candidates.push(resolve(target.directory, pathOrSrc))
+  for (const file of candidates) {
+    const info = await stat(file).catch(() => null)
+    if (info?.size > VIDEO_REF_LIMIT_BYTES) return true
+  }
+  return false
+}
+
+export async function prepareShotVideo({ bridge, target, store, item, index, nodeId, signal, instruction, lockedModel, imageModel, checkPrerequisite, requireProjectOutput, receipts }) {
   const node = async (id, name, args = {}) => (await bridge.call('nodeTools', { nodeId:id, name:'node:' + name, args }, target))?.details
   const call = async (name, args) => (await bridge.call(name, args, target))?.details
   let details = await node(nodeId, 'getConfig')
@@ -30,6 +45,36 @@ export async function prepareShotVideo({ bridge, target, item, index, nodeId, si
         ...(other?.expectedRatio === config.ratio && binding.expectedRatio !== config.ratio && { ratio:binding.expectedRatio }),
         ...(other?.expectedDuration === config.duration && binding.expectedDuration !== config.duration && { duration:binding.expectedDuration }) })
       config = details.config
+    }
+  }
+  // Self-heal: if this shot's video node has an incoming video edge exceeding the 24 MB local reference limit,
+  // disconnect the oversized whole-video edge before submitting so single-shot generation does not fail with HTTP 413.
+  if ((details?.mediaCounts?.video || 0) > 0 && (store?.filesDir || target?.directory)) {
+    const incoming = await call('getCanvasEdges', { nodeIds: [nodeId], direction: 'incoming', limit: 200 }).catch(() => null)
+    const edges = incoming?.edges || []
+    if (edges.length) {
+      const oversizedSources = new Set()
+      for (const [src, srcNodeId] of Object.entries(item.videoProject?.toonflow?.materialVideoNodes || {})) {
+        if (edges.some(edge => edge.source === srcNodeId) && await fileExceedsVideoLimit(store, target, src)) {
+          oversizedSources.add(srcNodeId)
+        }
+      }
+      const live = await node(nodeId, 'readVideoInput').catch(() => null)
+      const videoOrigins = (live?.mediaOrigins || []).filter(origin => origin?.kind === 'video')
+      for (let i = 0; i < (live?.input?.videos || []).length; i++) {
+        const video = live.input.videos[i]
+        const origin = videoOrigins[i]
+        if (origin?.source && await fileExceedsVideoLimit(store, target, video?.path)) {
+          oversizedSources.add(origin.source)
+        }
+      }
+      const toRemove = edges.filter(edge => oversizedSources.has(edge.source) && edge.id).map(edge => edge.id)
+      if (toRemove.length) {
+        await call('deleteEdges', { edgeIds: toRemove })
+        details = await node(nodeId, 'getConfig')
+        config = details?.config || config
+        receipts?.push({ kind: 'workspace', target: 'canvas', canvasId: target.canvasId, nodeId, text: '已自动断开第 ' + (index + 1) + ' 镜超过 24 MB 的原片连线' })
+      }
     }
   }
   const requiresFrame = /(?:用|根据|使用|参考|基于|沿用).{0,12}(?:分镜图|首帧图)|图生视频/.test(instruction)

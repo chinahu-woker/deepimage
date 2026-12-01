@@ -9,25 +9,41 @@ import { platformChoices } from './util.js'
 const accountLabel = row => [row.handle || row.title, t(row.platform || '')].filter(Boolean).join(' · ')
 const topicHeadingId = topicId => `md-topic-${topicId}`
 
-export function TopicRecommendations() {
+export function useTopicRecommendationCards() {
   const accounts = useDesk(state => state.state.accounts)
-  const titleId = React.useId()
-  const cards = accounts.filter(account => !account.sample).flatMap(account =>
+  return React.useMemo(() => accounts.filter(account => !account.sample).flatMap(account =>
     (currentTopicRecommendation(account)?.topics ?? [])
-      .filter(topic => typeof topic?.title === 'string' && topic.title.trim()).map(topic => ({ account, topic })))
+      .filter(topic => typeof topic?.title === 'string' && topic.title.trim())
+      .map(topic => ({ account, topic, label: accountLabel(account) }))), [accounts])
+}
+
+export function TopicRecommendations({ embedded = false } = {}) {
+  const cards = useTopicRecommendationCards()
+  const titleId = React.useId()
   if (!cards.length) return null
+
+  const grid = <div className="md-home-topics-grid" role="list">
+    {cards.map(({ account, topic, label }, index) => (
+      <button type="button" role="listitem" key={topic.requestId} className="md-home-topic-card"
+        onClick={() => showTopicPlanning(account.id, topic.requestId)}>
+        <div>
+          <span className="md-home-topic-micro">{`${String(index + 1).padStart(2, '0')} / ${label}`}</span>
+          <strong className="md-home-topic-title">{topic.title}</strong>
+          {topic.angle ? <span className="md-home-topic-hook">{topic.angle}</span> : null}
+        </div>
+        <span className="md-home-topic-foot">
+          <span className="md-home-topic-micro">{t('查看策划')}</span>
+          <span className="md-home-topic-orb" aria-hidden="true">↗</span>
+        </span>
+      </button>
+    ))}
+  </div>
+
+  if (embedded) return grid
 
   return <section className="md-project-planning" aria-labelledby={titleId}>
     <h2 id={titleId}>{t('账号选题推荐')}</h2>
-    <ul className="md-topic-carousel" role="list">
-      {cards.map(({ account, topic }) => <li key={topic.requestId}>
-        <button type="button" className="md-topic-preview" onClick={() => showTopicPlanning(account.id, topic.requestId)}>
-          <small>{accountLabel(account)}</small>
-          <strong>{topic.title}</strong>
-          {topic.angle ? <span>{topic.angle}</span> : null}
-        </button>
-      </li>)}
-    </ul>
+    {grid}
   </section>
 }
 

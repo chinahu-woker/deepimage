@@ -623,16 +623,33 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
   }
   const exportedVideo = item.videoProject?.openfilmExport
   const hasBoard = !item.exploreProjectId || Boolean(item.videoProject?.toonflow?.textNode)
+  const hasScriptStage = Boolean(item.dramaPipeline?.script || item.drafts?.script?.text || item.production?.article)
+  const hasBibleStage = Boolean(item.dramaPipeline?.bible?.characters?.length || item.videoProject?.visualDesign?.assets?.length || item.videoProject?.visualDesign?.characters?.length)
+  const hasDeliveryStage = Boolean(exportedVideo?.src || item.creativeRuns?.some(r => r.steps?.some(s => s.status === 'completed')))
   return <>
     <header className="md-project-toolbar">
       <IconButton icon="chevL" label="返回创作项目" onClick={leave} />
       <h1 title={item.title}>{item.title || '未命名项目'}</h1>
+      <nav className="md-stage-flow" aria-label="创作阶段流程">
+        <button type="button" className={hasScriptStage ? 'is-done' : ''} onClick={() => hasBoard ? onReceipt('documents') : openCard('draft')}>
+          <i /><span>{t('1 剧本')}</span>
+        </button>
+        <span className="md-stage-sep" aria-hidden="true">›</span>
+        <button type="button" className={hasBibleStage ? 'is-done' : ''} onClick={() => openCard('plan')}>
+          <i /><span>{t('2 视觉设定')}</span>
+        </button>
+        <span className="md-stage-sep" aria-hidden="true">›</span>
+        <button type="button" className={shots.length > 0 ? 'is-current' : ''} onClick={() => hasBoard && shots.length > 0 ? onReceipt('video') : openCard('plan')}>
+          <i /><span>{shots.length > 0 ? t('3 分镜 · {n}', { n: shots.length }) : t('3 分镜')}</span>
+        </button>
+        <span className="md-stage-sep" aria-hidden="true">›</span>
+        <button type="button" className={hasDeliveryStage ? 'is-done' : ''} onClick={openDeliveries}>
+          <i /><span>{t('4 剪辑交付')}</span>
+        </button>
+      </nav>
       <nav className="md-board-links" aria-label="画布分区">
-        <button type="button" onClick={() => hasBoard ? onReceipt('materials') : openCard('materials')}>参考资料</button>
-        {hasBoard && <button type="button" onClick={() => onReceipt('documents')}>文档</button>}
-        <button type="button" onClick={openDeliveries}>{t('交付记录')}</button>
-        <button type="button" onClick={() => showWorkflows()}>工作流</button>
-        {hasBoard && shots.length > 0 && <button type="button" onClick={() => onReceipt('video')}>分镜 {shots.length}</button>}
+        <button type="button" onClick={() => hasBoard ? onReceipt('materials') : openCard('materials')}>{t('素材')}</button>
+        <button type="button" onClick={() => showWorkflows()}>{t('工作流')}</button>
       </nav>
       <select className="md-board-jump" value="" aria-label="画布导航" onChange={event => {
         const value = event.target.value

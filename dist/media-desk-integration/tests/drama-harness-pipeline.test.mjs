@@ -10,6 +10,7 @@ import { diagnoseShotRouteFailure, groupStoryboardShots, planSplitWindows, VIDEO
 import { createCreativeVideoTools } from '../media-desk/src/creativeVideoTools.js'
 import { Store } from '../media-desk/src/store.js'
 import { shouldDelegateDramaToHarness } from '../media-desk/src/harness-delegate.js'
+import { prepareShotVideo } from '../media-desk/src/prepare-shot-video.js'
 import { registerWorkbenchTools } from '../media-desk/src/workbench-tools.js'
 
 test('groupStoryboardShots groups 60 drama shots by scene and caps each group size', () => {
@@ -246,4 +247,53 @@ test('shouldDelegateDramaToHarness routes short-drama and video-remake requests 
   assert.equal(shouldDelegateDramaToHarness({
     message: '接下来有什么排期？',
   }), false)
+})
+
+test('prepareShotVideo auto-disconnects oversized (>24MB) incoming video edge on canvas before generation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'prepare-shot-selfheal-'))
+  try {
+    const store = new Store(root)
+    await store.read()
+    await writeFile(join(store.filesDir, 'huge-ref.mp4'), Buffer.alloc(VIDEO_REFERENCE_MAX_BYTES + 1024))
+    let disconnected = []
+    let videoCount = 1
+    const bridge = {
+      async call(name, args) {
+        if (name === 'nodeTools' && args.name === 'node:getConfig') {
+          return { details: { config: { providerId: 'deepoperation', modelId: 'v1', ratio: '9:16', duration: 5, other: { itemId: 'p1', index: 0, expectedPrompt: 'Shot 1', expectedRatio: '9:16', expectedDuration: 5, sourceText: '测试' } }, mediaCounts: { image: 0, video: videoCount, audio: 0 }, emptyInputs: [] } }
+        }
+        if (name === 'getCanvasEdges') {
+          return { details: { edges: [{ id: 'edge-huge', source: 'node-big-vid', target: 'node-shot-1' }] } }
+        }
+        if (name === 'deleteEdges') {
+          disconnected = args.edgeIds
+          videoCount = 0
+          return { details: { deleted: args.edgeIds } }
+        }
+        return { details: {} }
+      },
+    }
+    const receipts = []
+    await prepareShotVideo({
+      bridge,
+      target: { canvasId: 'c1' },
+      store,
+      item: {
+        id: 'p1', title: '测试', body: '',
+        videoProject: {
+          ratio: '9:16',
+          shots: [{ prompt: 'Shot 1', seconds: 5 }],
+          toonflow: { materialVideoNodes: { 'media-desk/files/huge-ref.mp4': 'node-big-vid' } },
+        },
+      },
+      index: 0,
+      nodeId: 'node-shot-1',
+      instruction: '帮我生成第一镜视频',
+      receipts,
+    })
+    assert.deepEqual(disconnected, ['edge-huge'])
+    assert.ok(receipts.some(r => /超过 24 MB/.test(r.text)))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
