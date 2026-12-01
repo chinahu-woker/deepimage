@@ -44,6 +44,26 @@ test('guidance waits for an admitted tool, takes priority over FIFO and targets 
   assert.equal(queue.status('one').active, null)
 })
 
+test('edited queued messages capture the new instruction and its remaining material references together', async () => {
+  const queue = new ProjectTurnQueue()
+  const gate = Promise.withResolvers()
+  const active = queue.submit('film',{turnId:'active'},()=>gate.promise)
+  const original = {turnId:'narration',message:'用 @片头旁白 做旁白，从 2 秒开始',materialIds:['voice'],mentionOffsets:{voice:2}}
+  const waiting = queue.submit('film',original,(_signal,_parent,job)=>job.selectionOverride)
+  const edit = (expectedText,message) => queue.update('film',{turnId:original.turnId,action:'edit',expectedText,message},
+    async()=>[{id:'voice',title:'片头旁白'}], async(_body,_message,edited)=>({message:edited.message,
+      materialIds:edited.materialIds,offsets:edited.mentionOffsets}))
+  try {
+    const changed = '请用 @片头旁白 做旁白，从 8 秒开始'
+    await edit(original.message,changed)
+    assert.deepEqual(queue.projects.get('film').waiting[0].selectionOverride,
+      {message:changed,materialIds:['voice'],offsets:{voice:3}})
+    await edit(changed,'先看看当前序列')
+  } finally { gate.resolve() }
+  await active
+  assert.deepEqual(await waiting,{message:'先看看当前序列',materialIds:[],offsets:{}})
+})
+
 test('project chat HTTP routes cancel inference, carry the original task and references, and recover accepted IDs', { timeout: 12000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'desk-chat-'))
   const previous = process.env.DSH_HOME

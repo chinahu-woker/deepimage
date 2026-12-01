@@ -46,11 +46,45 @@ function editMessage(job, message, materials) {
 export class ProjectTurnQueue {
   projects = new Map()
   removed = new Set()
+  listeners = new Map()
+
+  subscribe(projectId, listener) {
+    let set = this.listeners.get(projectId)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(projectId, set)
+    }
+    set.add(listener)
+    return () => {
+      set.delete(listener)
+      if (!set.size) this.listeners.delete(projectId)
+    }
+  }
+
+  notify(projectId) {
+    const set = this.listeners.get(projectId)
+    if (!set) return
+    for (const listener of [...set]) {
+      try { listener() } catch { /* Isolate subscriber failures from queue draining. */ }
+    }
+  }
+
+  recordProgress(projectId, turnId, event) {
+    if (!projectId || !event) return
+    const active = this.projects.get(projectId)?.active
+    if (!active || (turnId && active.id !== turnId)) return
+    const steps = active.steps ||= []
+    steps.push({ at: new Date().toISOString(), ...event })
+    if (steps.length > 24) steps.splice(0, steps.length - 24)
+    this.notify(projectId)
+  }
 
   status(projectId, threadId = 'main') {
     const line = this.projects.get(projectId)
     const belongs = job => job && (job.body.threadId || 'main') === threadId
-    const describe = ({ id, body, mode }) => ({ id, text: body.message, mode })
+    const describe = ({ id, body, mode, exportProgress, steps }) => ({ id, text: body.message, mode,
+      ...(body.briefReplyTo && {briefReplyTo:body.briefReplyTo}),...(exportProgress && {exportProgress}),
+      ...(steps?.length && { steps: steps.slice(-12) }) })
     return {
       active: belongs(line?.active) ? describe(line.active) : null,
       waiting: line?.waiting.filter(belongs).map(describe) || [],
@@ -73,11 +107,15 @@ export class ProjectTurnQueue {
     const job = { id, body, mode: 'queue', controller: new AbortController(), done, resolve, reject, run: AsyncLocalStorage.bind(execute) }
     if (steerOf) this.guide(line, job, steerOf)
     else line.waiting.push(job)
+    this.notify(projectId)
     if (!line.active) void this.drain(projectId, line)
     return done
   }
 
   guide(line, job, target) {
+    if (job.body.briefReplyTo || line.active?.id === target && line.active.body.briefReplyTo) {
+      throw conflict('创作方向补充会在原请求中处理。')
+    }
     if (line.active?.id === target && (line.active.body.threadId || 'main') !== (job.body.threadId || 'main')) throw conflict('只能引导当前对话。')
     job.mode = 'steer'
     const index = line.waiting.findIndex(entry => entry.mode !== 'steer')
@@ -88,7 +126,7 @@ export class ProjectTurnQueue {
     }
   }
 
-  async update(projectId, { turnId, action, message, expectedText, activeId, threadId }, prepareChange) {
+  async update(projectId, { turnId, action, message, expectedText, activeId, threadId }, prepareChange, captureEdit) {
     const line = this.projects.get(projectId)
     const job = line?.waiting.find(entry => entry.id === turnId)
     if (!job || (job.body.threadId || 'main') !== (threadId || 'main') || job.mode !== 'queue') throw conflict('这条消息已离开等待队列。')
@@ -100,8 +138,12 @@ export class ProjectTurnQueue {
       }
       const body = job.body
       const materials = Object.keys(body.mentionOffsets || {}).length ? await prepareChange(body, action) : []
+      const edited = {body}
+      editMessage(edited,message.trim(),materials)
+      const override = await captureEdit?.(body,edited.body.message,edited.body)
       if (!line.waiting.includes(job) || job.mode !== 'queue' || job.body !== body) throw conflict('待处理消息已更改，请查看最新内容。')
-      editMessage(job, message.trim(), materials)
+      Object.assign(job,edited)
+      if (override) job.selectionOverride = override
     } else if (action === 'remove') {
       line.waiting.splice(line.waiting.indexOf(job), 1)
       this.removed.add(projectId + '/' + turnId)
@@ -109,6 +151,7 @@ export class ProjectTurnQueue {
       job.reject(Object.assign(conflict('这条待处理消息已删除。'), { code: 'TURN_REMOVED' }))
     } else if (action === 'steer') {
       const body = job.body
+      if (body.briefReplyTo || line.active?.body.briefReplyTo) throw conflict('创作方向补充会在原请求中处理。')
       const canSteer = () => line.active?.id === activeId && (line.active.body.threadId || 'main') === (threadId || 'main') && !line.active.controller.signal.aborted &&
         line.waiting.includes(job) && job.mode === 'queue' && job.body === body
       if (!canSteer()) throw conflict('当前对话已变化，请重新选择要引导的消息。')
@@ -121,9 +164,31 @@ export class ProjectTurnQueue {
     return this.status(projectId, threadId)
   }
 
+  cancel(projectId, turnId, threadId = 'main') {
+    const line = this.projects.get(projectId)
+    if (!line) return false
+    const matches = job => job && (!turnId || job.id === turnId) && (job.body.threadId || 'main') === threadId
+    if (matches(line.active)) {
+      if (!line.active.controller.signal.aborted) {
+        line.active.controller.abort(new DOMException('任务已取消。', 'AbortError'))
+        this.notify(projectId)
+      }
+      return true
+    }
+    const index = line.waiting.findIndex(matches)
+    if (index < 0) return false
+    const [job] = line.waiting.splice(index, 1)
+    this.removed.add(projectId + '/' + job.id)
+    if (this.removed.size > 1024) this.removed.delete(this.removed.values().next().value)
+    job.reject(Object.assign(conflict('这条待处理消息已取消。'), { code: 'TURN_CANCELLED' }))
+    this.notify(projectId)
+    return true
+  }
+
   async drain(projectId, line) {
     while (line.waiting.length) {
       const job = line.active = line.waiting.shift()
+      this.notify(projectId)
       try {
         const inherited = job.parent?.interrupted ? job.parent.context : undefined
         delete job.parent
@@ -135,6 +200,7 @@ export class ProjectTurnQueue {
       }
     }
     this.projects.delete(projectId)
+    this.notify(projectId)
   }
 }
 

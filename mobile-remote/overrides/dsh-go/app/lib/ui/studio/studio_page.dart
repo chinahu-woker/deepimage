@@ -13,7 +13,6 @@ import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/studio_account_state.dart';
-import '../../state/managed_search_state.dart';
 import '../../state/studio_engine_startup.dart';
 import '../common/empty_view.dart';
 import '../fx/waves/distortion_wave.dart';
@@ -40,16 +39,21 @@ class StudioPage extends ConsumerStatefulWidget {
 
 class _StudioPageState extends ConsumerState<StudioPage> {
   late final StreamSubscription<void> _sessionKicks;
+  AppLifecycleListener? _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    if (studioDirectAccountEnabled) {
+      void setForeground(bool visible) => ref.read(studioAccountProvider.notifier).setForeground(visible);
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) setForeground(false);
+      _lifecycle = AppLifecycleListener(onHide: () => setForeground(false), onResume: () => setForeground(true));
+    }
     _sessionKicks = ref.read(networkKicksProvider).listen((_) {
       if (!mounted) return;
       if (studioDirectAccountEnabled) {
         final account = ref.read(studioAccountProvider);
-        final owner = account.value?.identity;
-        if (owner != null) ref.invalidate(managedSearchConfigProvider(owner));
         if (account.hasError && !account.hasValue) {
           ref.invalidate(studioAccountProvider);
         } else {
@@ -68,13 +72,14 @@ class _StudioPageState extends ConsumerState<StudioPage> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     unawaited(_sessionKicks.cancel());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (AppInfo.studioLocalRuntime) ref.watch(studioEngineStartupProvider);
+    if (AppInfo.studioLocalRuntime) ref.watch(studioEngineStartupProvider.select((_) => null));
     // Release the system cover as soon as Flutter can draw the startup stage.
     // Account restoration continues behind the handwritten mark.
     WidgetsBinding.instance.addPostFrameCallback((_) {

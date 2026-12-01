@@ -60,9 +60,11 @@ class AssistantMessage extends StatefulWidget {
     this.regenerating = false,
     this.onQuote,
     this.footnote,
+    this.studioProgress = false,
   });
 
   final AssistantChatItem item;
+  final bool studioProgress;
 
   /// 是否在正文下方显示复制等操作(只给一轮里最后一条助手正文)。
   final bool showActions;
@@ -199,7 +201,13 @@ class _AssistantMessageState extends State<AssistantMessage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (reasoning.isNotEmpty) ...[
-          ThinkingPill(reasoning: reasoning, active: streaming && text.isEmpty, streaming: streaming, growIn: _waited),
+          ThinkingPill(
+            reasoning: reasoning,
+            active: streaming && text.isEmpty,
+            streaming: streaming,
+            growIn: _waited,
+            studioProgress: widget.studioProgress,
+          ),
           if (text.isNotEmpty && !_textAfterThinking) const SizedBox(height: 8),
         ],
         // Always wrapped, streaming too: the Markdown subtree keeps its place

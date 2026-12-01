@@ -294,7 +294,8 @@ window.__ModuleLoader__.load({
       const route = kind === 'video'
         ? { endpoint: newApiBase + '/v1/videos', statusEndpointTemplate: newApiBase + '/v1/videos/{taskId}', protocol: 'newapi-video', taskIdPath: 'id', statusPath: 'status', successStatuses: ['completed'], failureStatuses: ['failed', 'cancelled', 'expired'] }
         : { endpoint: newApiBase + (kind === 'audio' ? '/v1/audio/speech' : '/v1/images/generations') }
-      const isManaged = p => p.id.startsWith(prefix) || (p.apiKeyEnv === ref && (!p.endpoint || p.endpoint === route.endpoint))
+      const isManaged = p => p.id.startsWith(prefix) || (p.apiKeyEnv === ref && (!p.endpoint || p.endpoint === route.endpoint)) ||
+        (kind === 'image' && p.id === `aikna-image-${p.model}` && p.apiKeyEnv === 'AIKNA_API_KEY' && p.endpoint === route.endpoint && p.requestBody === undefined)
       const managed = existing.filter(isManaged)
       const retained = existing.filter(p => !isManaged(p))
       for (const model of models) {

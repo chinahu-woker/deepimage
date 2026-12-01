@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { H3_SECTIONS } from '../src/h3-video-prompt.js'
+import { appendShotDirection, H3_SECTIONS } from '../src/h3-video-prompt.js'
 import { generateVideoWithFallback, videoRequestBuilder } from '../src/video-generation.js'
 
 const h3 = { id: 'one', model: 'minimax-h3-full-1080p', protocol: 'newapi-video', endpoint: 'https://example.test/videos' }
@@ -35,11 +35,23 @@ test('H3 用本镜和素材文档编写一次，实际请求按所用型号选�
   assert.equal(writes, 1)
 })
 
+test('试拍只为 H3 套用渲染格式，保持已确认的创作提示，无需再次调用文字模型', async () => {
+  const prompt = '镜头平移拍下白瓷杯，再停在杯柄。'
+  const rendered = await videoRequestBuilder({...args,prompt,frozenPrompt:true,shotContext:{prompt,style:'不应加入新风格'}},undefined,assert.fail)(h3)
+  assert.match(rendered.submittedPrompt,/detailed_description:\n\[Shot 1\] 镜头平移拍下白瓷杯，再停在杯柄。/)
+  assert.doesNotMatch(rendered.submittedPrompt,/不应加入新风格/)
+  assert.equal(rendered.body.prompt,rendered.submittedPrompt)
+})
+
 test('已填写的六段不重复编写，独立节点和长分镜保留全文', async () => {
   const complete = example.replace('手持车票', '灰色外套'.repeat(360) + '手持车票')
   assert.ok(complete.length > 1200)
   const build = videoRequestBuilder({ ...args, prompt: complete }, undefined, assert.fail)
   assert.equal((await build(h3)).body.prompt, complete)
+  const revised = appendShotDirection(example,'让车票保持在焦点内。')
+  const prepared = await videoRequestBuilder({ ...args,prompt:revised },undefined,assert.fail)(h3)
+  assert.match(prepared.body.prompt,/车票上。\n本次修正：让车票保持在焦点内。\n\noverall_soundscape:/)
+  assert.match(prepared.body.prompt,/non_diegetic_music:\nN\/A$/)
 })
 
 test('无文字模型时纯文字仍能提交；无效模板、虚构槽位与超出接口能力的素材不触发生成', async () => {

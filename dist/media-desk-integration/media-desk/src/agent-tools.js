@@ -16,7 +16,7 @@ export const agentToolDescriptions = {
   listWorkflowMaterials: '列出本轮上传或引用、当前项目及画布的媒体。首页可传 projectId。',
   listWorkflows: '列出当前 ComfyUI 工作流，或用 runs:true 查询项目任务。首页查任务时传 projectId。',
   describeWorkflow: 'workflowId，读取精确字段和必填项。',
-  startWorkflow: 'workflowId, inputs（媒体参数用 {materialId: 素材编号}。本轮引用按类型自动填充，首尾帧、音色等位置明确绑定）。首页可传用户指定的 projectId，未指定则创建创作项目保存产物。先检查参数，仅按本轮运行要求提交。返回 requestId。',
+  startWorkflow: '运行选中的工作流节点时传 nodeId，沿用节点配置。独立项目任务才传 workflowId, inputs（媒体参数用 {materialId: 素材编号}。本轮引用按类型自动填充，首尾帧、音色等位置明确绑定）。首页可传用户指定的 projectId，未指定则创建创作项目保存产物。先检查参数，仅按本轮运行要求提交。返回 requestId。',
   workflowStatus: 'requestId，查询已提交任务。首页传 projectId。',
 }
 
@@ -128,7 +128,9 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
           }, provider)
           return { status:'submitting', projectId:target.id, shotNumber:index+1, model:selected?.label || fallback?.label }
         }
-        paidCalls.set(key, generate())
+        const pending = generate()
+        paidCalls.set(key, pending)
+        pending.catch(() => { if (paidCalls.get(key) === pending) paidCalls.delete(key) })
       }
       return paidCalls.get(key)
     }
@@ -156,6 +158,7 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
     if (tool === 'listWorkflows') return args.runs ? workflowRunner.history((await project(args.projectId)).id) : workflowRunner.list()
     if (tool === 'describeWorkflow') return workflowRunner.describe(args.workflowId)
     if (tool === 'workflowStatus') return workflowRunner.status((await project(args.projectId)).id,args.requestId)
+    if (tool !== 'startWorkflow') throw new Error('未知的工具操作。')
     let title
     if (!item) {
       const spec = await workflowRunner.describe(args.workflowId)
@@ -164,7 +167,8 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
       title = spec.name
     }
     const target = await project(args.projectId, title)
-    const value = await workflowRunner.start({ id:target.id, expectedAccountId:accountId, workflowId:args.workflowId, inputs:args.inputs },
+    const route = workflowRunner.list().rows.find(row=>row.id === args.workflowId)
+    const value = await workflowRunner.start({ id:target.id, expectedAccountId:route?.accountId || accountId, workflowId:args.workflowId, inputs:args.inputs },
       turnMaterials, turnId, signal)
     if (['queued','running','completed'].includes(value.status)) {
       if (item) receipts.push({ kind:'workspace', target:'workflows', text:'查看工作流：' + value.name })

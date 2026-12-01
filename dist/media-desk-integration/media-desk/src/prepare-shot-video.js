@@ -17,7 +17,8 @@ export async function prepareShotVideo({ bridge, target, item, index, nodeId, si
   const other = config.other
   if (config.providerId === 'deepoperation') {
     const binding = { itemId:item.id, index, expectedPrompt:shot.prompt || shot.visual, expectedRatio:item.videoProject.ratio,
-      expectedDuration:shot.seconds, sourceText:[item.title, item.body].filter(Boolean).join('\n\n') }
+      expectedDuration:shot.seconds, sourceText:[item.title, item.body].filter(Boolean).join('\n\n'),
+      ...(shot.storyboardKey && {expectedShotKey:shot.storyboardKey}) }
     if (other?.itemId && (other.itemId !== item.id || Number(other.index) !== index)) throw new Error('视频节点已绑定其他分镜。')
     if (Object.keys(binding).some(key => other?.[key] !== binding[key])) {
       if (binding.expectedPrompt && binding.expectedPrompt !== other?.expectedPrompt) {

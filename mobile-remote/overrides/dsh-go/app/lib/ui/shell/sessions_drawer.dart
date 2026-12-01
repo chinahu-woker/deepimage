@@ -92,6 +92,7 @@ class SessionsDrawer extends ConsumerWidget {
     super.key,
     required this.onClose,
     required this.onOpen,
+    this.onBrowseTrends,
     this.now,
     this.identityBarHeight,
     this.drawerMotion,
@@ -101,6 +102,7 @@ class SessionsDrawer extends ConsumerWidget {
 
   final VoidCallback onClose;
   final ValueChanged<DrawerDestination> onOpen;
+  final VoidCallback? onBrowseTrends;
   final LayerLink? brandAnchor;
   final VoidCallback? onBrandTap;
 
@@ -237,6 +239,18 @@ class SessionsDrawer extends ConsumerWidget {
         onClose: onClose,
         trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
       ),
+      if (!selecting && onBrowseTrends != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: contentEdge),
+          child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+            leading: const Icon(AppIcons.chart, size: 20),
+            title: Text(context.l10n.studioTrendsBrowse),
+            trailing: const Icon(AppIcons.disclosure, size: 16),
+            onTap: onBrowseTrends,
+          ),
+        ),
       // 伙伴小屋 has a fixed place here, whatever list or host is showing.
       if (!AppInfo.remoteOnly)
         CompanionDrawerRow(

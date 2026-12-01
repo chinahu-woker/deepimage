@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
@@ -83,21 +84,39 @@ final studioEngineModelSetupProvider = FutureProvider.autoDispose<bool>(
         input == null) {
       return false;
     }
-    return installStudioRelayModel(
-      ref,
-      client,
-      grant,
-      current: () {
-        if (!ref.mounted) return false;
-        final latest = ref.read(studioLoginModelProvider).value;
-        return ref.read(studioAccountScopeProvider) == scope &&
-            identical(ref.read(localConnectionProvider).value?.client, client) &&
-            latest != null &&
-            (latest.key, latest.model, jsonEncode(latest.availableModels)) == input;
-      },
-    );
+    try {
+      return await installStudioRelayModel(
+        ref,
+        client,
+        grant,
+        current: () {
+          if (!ref.mounted) return false;
+          final latest = ref.read(studioLoginModelProvider).value;
+          return ref.read(studioAccountScopeProvider) == scope &&
+              identical(ref.read(localConnectionProvider).value?.client, client) &&
+              latest != null &&
+              (latest.key, latest.model, jsonEncode(latest.availableModels)) == input;
+        },
+      );
+    } catch (error) {
+      if (kDebugMode) {
+        final code = switch (error) {
+          DshRemoteException(:final code) when RegExp(r'^[a-zA-Z0-9/_-]{1,80}$').hasMatch(code) => code,
+          DshHttpException(:final statusCode) => 'HTTP $statusCode',
+          _ => error.runtimeType,
+        };
+        debugPrint('Studio model engine setup failed ($code).');
+      }
+      rethrow;
+    }
   },
-  retry: (attempt, error) => attempt == 0 && error is DshTransportException ? const Duration(milliseconds: 500) : null,
+  retry: (attempt, error) {
+    if (attempt >= 2) return null;
+    if (error is DshTransportException || error is DshRemoteException && error.code == 'settings/conflict') {
+      return Duration(seconds: attempt == 0 ? 1 : 3);
+    }
+    return null;
+  },
 );
 
 /// Media setup has its own lifecycle: an unavailable tool must never disable chat.
@@ -156,7 +175,9 @@ final studioRelayReadyProvider = Provider<bool?>((ref) {
   }
   final setup = studioDirectAccountEnabled ? ref.watch(studioEngineModelSetupProvider) : null;
   if (setup != null && ref.watch(studioModelSyncProvider.select((sync) => sync.revision)) > 0) {
-    if (authorization.isLoading || setup.isLoading || setup.retrying) return null;
+    // A grant reload retains the previous account- and engine-scoped value.
+    // Only a change to the setup inputs should make a working engine wait.
+    if (setup.isLoading || setup.retrying) return null;
     if (setup.value != true || setup.hasError) return false;
   }
   final data = ref.watch(customProvidersProvider);

@@ -17,7 +17,14 @@ test('later shots submit, poll, return files and resume the original task', asyn
   const submitted = [], resumed = []
   const adapter = {
     list: async () => [{ id: 'video-a', label: 'Video A' }],
-    async generate(_args, onSubmitted) { const task = `task-${submitted.length}`; submitted.push(task); await onSubmitted('video-a', task); return { terminal: 'success', provider: 'video-a', taskId: task, videoAttachment: {} } },
+    async estimate() { return { price:'约 15 积分',cost:{unit:'credits',low:15,high:15} } },
+    async generate(_args, onSubmitted, _onProgress, _onStarting, beforeRequest) {
+      await beforeRequest?.()
+      const task = `task-${submitted.length}`
+      submitted.push(task)
+      await onSubmitted('video-a', task)
+      return {terminal:'success',provider:'video-a',taskId:task,videoAttachment:{}}
+    },
     async resume(provider, taskId) { resumed.push(taskId); return { terminal: 'success', provider, taskId, videoAttachment: {} } },
     filePath: () => source,
   }
@@ -47,6 +54,26 @@ test('later shots submit, poll, return files and resume the original task', asyn
       assert.equal((await request('/jobs', input)).status, 200)
     }
     assert.equal(submitted.length, 3, 'repeated requests must not submit again')
+    const quote = await request('/jobs',{itemId:'',index:0,requestId:'continuation-price',prompt:'远景',ratio:'9:16',duration:5,
+      expectedQuote:{price:'约 12 积分',cost:{unit:'credits',low:12,high:12}}})
+    assert.equal(quote.status,200)
+    let quoteStatus
+    for (let attempt = 0; attempt < 100; attempt++) {
+      quoteStatus = await (await request('/jobs?itemId=&index=0&requestId=continuation-price')).json()
+      if (quoteStatus.status === 'failed') break
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    assert.equal(quoteStatus.status,'failed')
+    assert.match(quoteStatus.message,/模型费用已更新/)
+    assert.equal(submitted.length,3,'a changed quote must prevent the standalone provider request')
+    item.videoProject.shots[0].storyboardKey = 'original:2'
+    const stale = await request('/jobs',{itemId:'test',index:0,requestId:'outdated-node',expectedShotKey:'original:1',
+      prompt:'test prompt',ratio:'9:16',duration:5,expectedPrompt:'test prompt',expectedSource:'test'})
+    assert.equal(stale.status,409)
+    assert.equal((await stale.json()).code,'STALE_CANVAS_BINDING')
+    await assert.rejects(runner.start('test',0,'stale-during-submit',undefined,{...expected,canvasShotKey:{key:'original:1'}}),
+      error=>error.code === 'STALE_CANVAS_BINDING')
+    assert.equal(submitted.length,3)
     assert.equal((await request('/jobs', { itemId: 'test', index: MAX_STORYBOARD_SHOTS, requestId: 'out-of-range' })).status, 400)
     await assert.rejects(runner.start('test', MAX_STORYBOARD_SHOTS), /分镜编号无效/)
     await assert.rejects(runner.resume('test', MAX_STORYBOARD_SHOTS, {}), /分镜编号无效/)

@@ -1,3 +1,5 @@
+import { RELAY_ORIGIN } from './endpoints.js'
+
 // Direct Ark uses its published pay-as-you-go rate. New API uses the
 // synchronized instance expression and quota settings instead.
 const seedance = new Map([
@@ -21,6 +23,7 @@ const supportedResolutions = /^(?:480p|720p|1080p|4k)$/i
 const storyboardDurations = Array.from({ length: 60 }, (_, index) => index + 1)
 const seedance25 = 'doubao-seedance-2-5-260628'
 const h3 = 'minimax-h3-full-1080p'
+export const isWanMixedVideo = model => /^wan3\.0-video(?:-prime)?$/.test(model)
 const wanTextOptions = new Map([
   ['wan3.0-video', [['480p', '720p', '1080p'], storyboardDurations.slice(1, 30)]],
   ['wan3.0-video-prime', [['480p', '720p', '1080p'], storyboardDurations.slice(1, 30)]],
@@ -58,7 +61,7 @@ const fixedTerm = new RegExp(`^${number}$`, 'i')
 function syncedBilling(provider) {
   const owner = /^newapi:(\d+):video:(.+)$/.exec(provider.id || '')
   return owner && provider.protocol === 'newapi-video' && owner[2] === provider.model &&
-    provider.apiKeyEnv === `DEEPIMAGE_NEWAPI_${owner[1]}` && provider.endpoint === 'https://token.aikna.cn/v1/videos' ? provider.billing : null
+    provider.apiKeyEnv === `DEEPIMAGE_NEWAPI_${owner[1]}` && provider.endpoint === `${RELAY_ORIGIN}/v1/videos` ? provider.billing : null
 }
 
 const wanModel = provider => provider.model.replace(/-\d{4}-\d{2}-\d{2}$/, '')
@@ -95,8 +98,8 @@ export function videoCanvasOptions(provider) {
   const wan = provider.protocol === 'newapi-video' && wanTextOptions.get(wanModel(provider))
   if (wan) {
     const limited480 = wan[0].includes('480p') && /^(?:wan2\.[25]-t2v|wanx2\.1-t2v)/i.test(provider.model)
-    const multiImage = /^wan3\.0-video(?:-prime)?$/.test(provider.model)
-    return { ...(multiImage ? { mode: ['text', ['imageReference:9'], 'startEndRequired'] } : {}), durationResolutionMap: limited480 ? [
+    const mixed = isWanMixedVideo(provider.model)
+    return { ...(mixed ? { mode: ['text', ['imageReference:9', 'videoReference:3', 'audioReference:3'], 'startEndRequired'], audio: 'optional', videoRatios: ['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16', '21:9'] } : {}), durationResolutionMap: limited480 ? [
       { duration: wan[1], resolution: ['480p'], ratios: ['16:9', '1:1', '9:16'] },
       { duration: wan[1], resolution: wan[0].filter(key => key !== '480p') },
     ] : [{ duration: wan[1], resolution: wan[0] }] }
@@ -149,10 +152,19 @@ export function taskVideoPrice(expression, facts) {
   return null
 }
 
-export function estimateVideoPrice(provider, { duration, resolution, ratio, hasReferences } = {}, body) {
+export function matchesVideoQuote(current,expected) {
+  const actual = current?.cost
+  const cost = expected.cost
+  return (current?.price || '暂无费用估算') === expected.price &&
+    (!cost || actual?.unit === cost.unit && actual.low === cost.low && actual.high === cost.high)
+}
+
+export function estimateVideoPrice(provider, { duration, resolution, ratio, hasReferences, referenceVideoSeconds } = {}, body) {
   if (!provider) return noQuote('请先选择已同步的视频模型。')
   if (!Number.isInteger(duration) || duration < 1 || duration > 60) return noQuote('请选择有效的视频时长。')
-  if (hasReferences || canvasVideoNeedsMedia(provider)) return noQuote('目前仅对画布支持的文字生视频请求估价。')
+  const wanEdit = hasReferences && isWanMixedVideo(provider.model) && provider.protocol === 'newapi-video' &&
+    Number.isFinite(referenceVideoSeconds) && referenceVideoSeconds >= 1 && referenceVideoSeconds <= 15 && duration + referenceVideoSeconds <= 30
+  if (hasReferences && !wanEdit || canvasVideoNeedsMedia(provider)) return noQuote('当前参考素材的计费数据不足。')
   const resolutionKey = typeof resolution === 'string' && supportedResolutions.test(resolution) ? resolution.toLowerCase() : ''
   const options = videoCanvasOptions(provider)?.durationResolutionMap
   if (options && !options.some(tier => tier.duration.includes(duration) && (!resolutionKey || tier.resolution.includes(resolutionKey)))) {
@@ -171,22 +183,26 @@ export function estimateVideoPrice(provider, { duration, resolution, ratio, hasR
     const pixels = provider.model === seedance25 && key === '480p' && index === 0 ? reservePixels[key] : arkPixels[key]?.[index]
     if (!rates[key] || !pixels) return noQuote('请选择该模型支持的分辨率和比例。')
     const cny = pixels * 24 * duration / 1024 / 1_000_000 * rates[key]
-    return { price: `约 ¥${amount.format(cny)}`, tips: `火山方舟刊例估算 · ${key} · ${ratio} · ${duration} 秒。实际按方舟账单结算。` }
+    const micros = Math.round(cny * 1_000_000)
+    return { price: `约 ¥${amount.format(cny)}`, cost:{unit:'cny',low:micros,high:micros},
+      tips: `火山方舟刊例估算 · ${key} · ${ratio} · ${duration} 秒。实际按方舟账单结算。` }
   }
   if (provider.protocol !== 'newapi-video') return noQuote('该服务商暂无可用的计费数据。')
   const billing = syncedBilling(provider)
   if (!billing) return noQuote('在 deepOperation 点击「同步模型」，可读取中转站的定价与分组倍率。')
   const wan = wanTextOptions.get(wanModel(provider))
   const key = resolutionKey || (rates ? (rates['1080p'] ? '1080p' : '720p') : provider.model === h3 ? '1080p' : wan?.[0].at(-1))
-  const costs = Array.isArray(billing.rules) ? billing.rules.map(rule => {
-    const facts = { seconds: duration }
+  const chargeableSeconds = wanEdit ? [duration,duration + referenceVideoSeconds] : [duration]
+  const costs = Array.isArray(billing.rules) ? billing.rules.flatMap(rule => chargeableSeconds.map(seconds => {
+    const facts = { seconds }
+    if (wanEdit) Object.assign(facts,{input_video_duration:referenceVideoSeconds,output_video_duration:duration})
     const variantResolution = rule.resolutions?.find(value => value.toLowerCase() === key)
     const seedanceRoute = rates && (!rule.plugin || rule.plugin === 'doubao')
     if (variantResolution || (key && seedanceRoute)) facts.resolution = variantResolution || key
     if (seedanceRoute && rule.videoInput) facts.video_input = 'none'
     if (seedanceRoute && reservePixels[key]) facts.tokens = duration * reservePixels[key] * 24 / 1024
     return taskVideoPrice(rule.expression, facts)
-  }) : []
+  })) : []
   const ratios = Array.isArray(billing.ratios) ? billing.ratios : []
   if (!costs.length || costs.some(value => value === null) || !ratios.length || !ratios.every(rate => Number.isFinite(rate) && rate >= 0) || !(billing.quotaPerUnit > 0)) {
     return noQuote('这条线路的定价规则或分组信息不足，实际费用以账单为准。')
@@ -197,6 +213,7 @@ export function estimateVideoPrice(provider, { duration, resolution, ratio, hasR
   const cny = billing.cnyRate > 0 ? ` · ${low === high ? `约 ¥${amount.format(low / billing.quotaPerUnit * billing.cnyRate)}` : `约 ¥${amount.format(low / billing.quotaPerUnit * billing.cnyRate)}–${amount.format(high / billing.quotaPerUnit * billing.cnyRate)}`}` : ''
   return {
     price: `约 ${points.format(low)}${high === low ? '' : `–${points.format(high)}`} 积分`,
-    tips: `账户同步定价 · ${duration} 秒${key ? ` · ${key}` : ''}${cny}。积分为站点原始额度，实际扣费以结算为准。`,
+    cost:{unit:'credits',low,high},
+    tips: `账户同步定价 · ${duration} 秒${key ? ` · ${key}` : ''}${cny}。${wanEdit ? '按只计输出与输入输出合计时长估出范围。' : ''}积分为站点原始额度，实际扣费以结算为准。`,
   }
 }

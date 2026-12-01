@@ -1,5 +1,5 @@
 // Local-only Toonflow host used by the development integration.
-import { createServer, request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { copyFile, mkdir, readFile, writeFile, rename } from 'node:fs/promises'
@@ -14,24 +14,13 @@ if (!root || !data || !bootstrap || !broker || !brokerToken || !providerFile) th
 // Toonflow returns its settings to the browser. Keep the broker credential in
 // this process and forward only local, origin-free service requests to it.
 const localCredential = randomBytes(32).toString('hex')
-const relay = createServer((req, res) => {
-  const host = String(req.headers.host || '')
-  const target = req.url || '/'
-  if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\')) { res.writeHead(403).end(); return }
-  let url: URL
-  try { url = new URL(target, 'http://127.0.0.1') } catch { res.writeHead(400).end(); return }
-  const allowed = (req.method === 'POST' && ['/v1/chat/completions', '/jobs', '/image', '/video-price'].includes(url.pathname)) ||
-    (req.method === 'GET' && ['/jobs', '/file'].includes(url.pathname))
-  if (!/^127\.0\.0\.1:\d+$/.test(host) || req.headers.origin || req.headers['sec-fetch-site'] ||
-      req.headers.authorization !== `Bearer ${localCredential}` || !allowed) {
-    res.writeHead(403).end(); return
-  }
+function proxyBroker(req: IncomingMessage, res: ServerResponse, path: string) {
   const headers: Record<string, string> = { authorization: `Bearer ${brokerToken}` }
   for (const name of ['content-type', 'content-length', 'accept']) {
     const value = req.headers[name]
     if (typeof value === 'string') headers[name] = value
   }
-  const upstream = httpRequest(new URL(`${url.pathname}${url.search}`, broker), { method: req.method, headers }, response => {
+  const upstream = httpRequest(new URL(path, broker), { method: req.method, headers }, response => {
     res.writeHead(response.statusCode || 502, response.headers)
     response.pipe(res)
   })
@@ -41,6 +30,20 @@ const relay = createServer((req, res) => {
   })
   res.on('close', () => { if (!res.writableEnded) upstream.destroy() })
   req.pipe(upstream)
+}
+const relay = createServer((req, res) => {
+  const host = String(req.headers.host || '')
+  const target = req.url || '/'
+  if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\')) { res.writeHead(403).end(); return }
+  let url: URL
+  try { url = new URL(target, 'http://127.0.0.1') } catch { res.writeHead(400).end(); return }
+  const allowed = (req.method === 'POST' && ['/v1/chat/completions', '/jobs', '/image', '/audio', '/video-price'].includes(url.pathname)) ||
+    (req.method === 'GET' && ['/jobs', '/file'].includes(url.pathname))
+  if (!/^127\.0\.0\.1:\d+$/.test(host) || req.headers.origin || req.headers['sec-fetch-site'] ||
+      req.headers.authorization !== `Bearer ${localCredential}` || !allowed) {
+    res.writeHead(403).end(); return
+  }
+  proxyBroker(req, res, url.pathname + url.search)
 })
 await new Promise<void>((resolveListen, reject) => {
   relay.once('error', reject)
@@ -55,7 +58,7 @@ await mkdir(resolve(data, 'providers'), { recursive: true, mode: 0o700 })
 await copyFile(providerFile, resolve(data, 'providers/deepoperation.ts'))
 // These embedded nodes share the project's card and editing protocol with the shipped web client.
 await mkdir(resolve(data, 'nodes'), { recursive: true })
-for (const name of ['textNode', 'videoNode', 'videoGenerationNode', 'imageGenerationNode']) {
+for (const name of ['textNode', 'imageNode', 'videoNode', 'videoGenerationNode', 'imageGenerationNode', 'audioGenerationNode', 'comfyuiWorkflowNode', 'htmlArtifactNode', 'svgPosterNode']) {
   const file = name + '.umd.js'
   const bundle = await readFile(resolve(root, 'build/nodes', file))
   const path = resolve(data, 'nodes', file)
@@ -87,14 +90,16 @@ function refreshMediaModels() {
     const response = await fetch(`${broker}/media-models`, { headers: { Authorization: `Bearer ${brokerToken}` }, signal: AbortSignal.timeout(15_000) })
     if (!response.ok) throw new Error('无法读取工作台媒体模型。')
     type MediaModel = { id: string; label: string; icon?: string; description?: string; route?: string; durationResolutionMap?: typeof defaultVideoModel.durationResolutionMap; imageRatios?: string[]; imageSizes?: string[]; videoRatios?: string[]; mode?: typeof defaultVideoModel.mode; audio?: typeof defaultVideoModel.audio }
-    const catalog = await response.json() as { images: MediaModel[]; videos: MediaModel[]; defaultImage?: string | null; defaultVideo?: string | null }
-    if (!Array.isArray(catalog.images) || !Array.isArray(catalog.videos)) throw new Error('工作台媒体模型列表无效。')
-    const valid = (item: { id: string; label: string }) => typeof item.id === 'string' && /^(image|video)-[a-f0-9]{32}$/.test(item.id) && typeof item.label === 'string' && item.label.length <= 400
-    if (![...catalog.images, ...catalog.videos].every(valid)) throw new Error('工作台媒体模型列表无效。')
+    const catalog = await response.json() as { images: MediaModel[]; videos: MediaModel[]; audios: MediaModel[]; defaultImage?: string | null; defaultVideo?: string | null }
+    if (!Array.isArray(catalog.images) || !Array.isArray(catalog.videos) || !Array.isArray(catalog.audios)) throw new Error('工作台媒体模型列表无效。')
+    const valid = (item: { id: string; label: string }) => typeof item.id === 'string' && /^(image|video|audio)-[a-f0-9]{32}$/.test(item.id) && typeof item.label === 'string' && item.label.length <= 400
+    if (![...catalog.images, ...catalog.videos, ...catalog.audios].every(valid)) throw new Error('工作台媒体模型列表无效。')
     const preferred = catalog.videos.find(model => model.id === catalog.defaultVideo)
     const fallback = preferred ? { ...defaultVideoModel, ...preferred, aliases: undefined, id: 'default', label: defaultVideoModel.label } : { ...defaultVideoModel, unavailableReason: '工作台尚未指定默认视频模型' }
     const imageDefault = catalog.images.find(model => model.id === catalog.defaultImage)
-    const models = [...(imageDefault ? [{ ...defaultImageModel, ...imageDefault, aliases: undefined, id: defaultImageModel.id, label: '工作台默认 · ' + imageDefault.label }] : []), ...catalog.images.map(model => ({ ...defaultImageModel, ...model })), fallback, ...catalog.videos.map(model => ({ ...defaultVideoModel, ...model }))]
+    const models = [...(imageDefault ? [{ ...defaultImageModel, ...imageDefault, aliases: undefined, id: defaultImageModel.id, label: '工作台默认 · ' + imageDefault.label }] : []),
+      ...catalog.images.map(model => ({ ...defaultImageModel, ...model })), fallback, ...catalog.videos.map(model => ({ ...defaultVideoModel, ...model })),
+      ...catalog.audios.map(({id,label})=>({id,label,type:'audio'}))]
     const snapshot = JSON.stringify(models)
     if (snapshot === mediaCatalogSnapshot) return
     const source = providerTemplate.replace(/\/\* WORKBENCH_MODELS_BEGIN \*\/[\s\S]*?\/\* WORKBENCH_MODELS_END \*\//, `/* WORKBENCH_MODELS_BEGIN */ ${snapshot} /* WORKBENCH_MODELS_END */`)
@@ -113,7 +118,8 @@ const { default: conf } = await import(resolve(root, 'apps/server/src/utils/conf
 const token = randomBytes(32).toString('hex')
 const settings = conf.get('settings', {})
 const previousProviders = Array.isArray(settings.customProviders) ? settings.customProviders.filter((item: { id?: string }) => item?.id !== 'deepoperation') : []
-conf.set('settings', { ...settings, toonflowAccount: null, toonflowProvider: null, customProviders: previousProviders, mcp: { ...(settings.mcp || {}), enabled: true, token }, mediaProviderConfigs: { ...((settings.mediaProviderConfigs as object) || {}), deepoperation: { endpoint: relayOrigin, token: localCredential } } })
+// Workbench manages setup even while its model catalog is still loading.
+conf.set('settings', { ...settings, helloCompleted: true, toonflowAccount: null, toonflowProvider: null, customProviders: previousProviders, mcp: { ...(settings.mcp || {}), enabled: true, token }, mediaProviderConfigs: { ...((settings.mediaProviderConfigs as object) || {}), deepoperation: { endpoint: relayOrigin, token: localCredential } } })
 // Publish only route IDs and display names; the broker owns the actual model credentials.
 let workbenchRefresh: Promise<void> | undefined
 function refreshWorkbenchModels() {
@@ -190,6 +196,17 @@ const server = createServer(async (req, res) => {
   if (!authenticated || req.headers['sec-fetch-site'] === 'cross-site' || !validSource) {
     res.writeHead(403).end(); return
   }
+  const freeCutAudioPrefix = '/api/deepoperation/freecut/audio/'
+  if (url.pathname.startsWith(freeCutAudioPrefix)) {
+    const action = url.pathname.slice(freeCutAudioPrefix.length)
+    if ((action === 'models' && req.method === 'GET') ||
+      (['speech', 'transcriptions'].includes(action) && req.method === 'POST' && req.headers.origin === url.origin)) {
+      proxyBroker(req, res, '/freecut-audio/' + action)
+    } else {
+      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: '剪辑模型请求无效。' }))
+    }
+    return
+  }
   if (['/api/channel/account/', '/api/channel/user/', '/api/channel/wallet/', '/api/channel/subAccounts/', '/api/channel/model/', '/api/channel/provider/', '/api/channel/plugin/', '/api/providers/account/', '/api/channel/community/getExploreUploadSignature', '/api/channel/community/uploadExploreProject'].some(prefix => url.pathname.startsWith(prefix))) {
     res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ code: 404, message: '该功能在工作台中不可用。', data: null }))
     return
@@ -220,12 +237,33 @@ const server = createServer(async (req, res) => {
   }
   app(req, res)
 })
-server.listen(0, '127.0.0.1', async () => {
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('无法监听视频画布本地端口')
-  const { initializeMcpRuntime, getMcpRuntime } = await import(resolve(root, 'apps/server/src/utils/mcp/runtime.ts'))
-  await initializeMcpRuntime(app, `http://127.0.0.1:${address.port}`, resolve(root, 'packages/mcp/src/stdio.ts'), process.execPath, { Cookie: `${cookieName(address.port)}=${session}` })
-  const mcp = getMcpRuntime()
-  if (!mcp.endpoint) throw new Error(`无法启动视频画布服务：${mcp.error || '未知错误'}`)
-  process.stdout.write(`DEEP_OPERATION_READY ${JSON.stringify({ port: address.port, mcp: mcp.endpoint, token })}\n`)
-})
+// Keep the browser origin stable so FreeCut's local drafts survive a restart.
+const portFile = resolve(data, 'canvasPort')
+const savedPort = Number(await readFile(portFile, 'utf8').catch(error => {
+  if (error.code !== 'ENOENT') throw error
+  return ''
+}))
+const preferredPort = Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535 ? savedPort : 0
+function listen(port: number) {
+  return new Promise<void>((resolveListen, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolveListen()
+    })
+  })
+}
+await listen(preferredPort)
+
+const address = server.address()
+if (!address || typeof address === 'string') throw new Error('无法监听视频画布本地端口')
+if (!preferredPort) {
+  const temporary = portFile + '.' + randomBytes(8).toString('hex')
+  await writeFile(temporary, String(address.port) + '\n', { mode: 0o600 })
+  await rename(temporary, portFile)
+}
+const { initializeMcpRuntime, getMcpRuntime } = await import(resolve(root, 'apps/server/src/utils/mcp/runtime.ts'))
+await initializeMcpRuntime(app, `http://127.0.0.1:${address.port}`, resolve(root, 'packages/mcp/src/stdio.ts'), process.execPath, { Cookie: `${cookieName(address.port)}=${session}` })
+const mcp = getMcpRuntime()
+if (!mcp.endpoint) throw new Error(`无法启动视频画布服务：${mcp.error || '未知错误'}`)
+process.stdout.write(`DEEP_OPERATION_READY ${JSON.stringify({ port: address.port, mcp: mcp.endpoint, token })}\n`)

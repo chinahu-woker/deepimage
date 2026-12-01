@@ -1,4 +1,4 @@
-import { syncWorkflowAccount } from './comfyui.js'
+import { openVocalMusic, singingModel, vocalMusicRoute } from './vocal-music.js'
 import desktopRuntime from './desktop-runtime.cjs'
 import { startEnvironmentCheck } from './startup-environment.js'
 import { installLoadingBrand } from './loading-brand.js'
@@ -8,7 +8,6 @@ import * as MobileRemote from './mobile-remote.js'
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
-import { Service } from '@deepseek-ai/cordis'
 import { DeepImageUpdater, updateDescriptor } from './updater.js'
 import { registerPresetSkills } from './preset-skills.js'
 import { DeepOperationSkills, skillDescriptor } from './skill-manager.js'
@@ -16,9 +15,10 @@ import { DeepImageSkills, skillsDescriptor } from './official-skills.js'
 import { DeepOperationVideoPreview, videoPreviewDescriptor } from './video-preview.js'
 import { VIDEO_WAIT_TIMEOUT_MS, videoToolGuidance, makeVideoBody, videoRequestBuilder, generateVideoWithFallback, renderVideoResult } from './video-generation.js'
 import { estimateVideoPrice, videoCanvasOptions } from './video-pricing.js'
-import { acceptsImageSize, canvasImageOptions } from './image-sizes.js'
-import { SessionSecrets } from './secret-box.js'
+import { acceptsImageSize, canvasImageOptions, canvasImageRoute } from './image-sizes.js'
 import { installRequestImageLimits } from './request-image-limits.js'
+import { RELAY_ORIGIN } from './endpoints.js'
+import { NewApiService, newApiCodec, newApiDescriptor } from './newapi-service.js'
 import { readVideoMaterial } from '../media-desk/src/video-material.js'
 import { saveConversationIdea } from '../media-desk/src/idea-create.js'
 import { Store } from '../media-desk/src/store.js'
@@ -28,6 +28,7 @@ import { callModel, defaultSelection, modelInfo, withDeskModel } from '../media-
 import { Settings } from '../media-desk/src/settings.js'
 import { compatibleVideoReviewModels, isConversationVideoPost, latestConversationUserMessage, reviewConversationVideoStream, reviewWithCompatibleModels } from './conversation-video-review.js'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 export const name = 'deepImage'
 export const inject = ['tools', 'credentials']
@@ -37,300 +38,6 @@ const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const newApiCodec = { mode: 'strict', typeSymbol: 'deepimage#newapi-request', create: () => ({ parse(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['path', 'token', 'body'].includes(key)) || typeof value.path !== 'string' || typeof value.token !== 'string' || (value.body !== null && (typeof value.body !== 'object' || Array.isArray(value.body)))) throw new Error('模型服务请求格式无效。')
-  return value
-} }) }
-const newApiDescriptor = { id: 'deepimage/newapi-request', service: 'deepImageNewApi', namespace: 'deepImageNewApi', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: newApiCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#newapi-response', create: () => ({ parse: value => value }) } }
-
-class NewApiService extends Service {
-  constructor(ctx, config) {
-    super(ctx, 'deepImageNewApi')
-    this.typertRemote = Object.freeze({ service: this, serviceKey: this.name, namespace: this.name })
-    this.sessionLocks = new Map()
-    this.pendingLogins = new Map()
-    this.reloginAttempts = new Map()
-    this.authCooldowns = new Map()
-    this.accessSession = null
-    this.sessionSecrets = new SessionSecrets(ctx.credentials)
-    this.readAccount = config?.readAccount
-  }
-  async withSessionLock(id, action) {
-    const previous = this.sessionLocks.get(id) || Promise.resolve()
-    const current = previous.catch(() => {}).then(action)
-    this.sessionLocks.set(id, current)
-    try { return await current } finally {
-      if (this.sessionLocks.get(id) === current) this.sessionLocks.delete(id)
-    }
-  }
-  async authorizeRemoteAccount(userId, relayOrigin) {
-    if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('手机访问仅对电脑所有者开放。')
-    if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('请先登录模型服务账户。')
-    if (this.readAccount?.()?.id !== userId) throw new Error('当前账户已更换。')
-    const target = new URL(relayOrigin)
-    if (target.origin !== relayOrigin || target.username || target.password || (target.protocol !== 'https:' && !(target.protocol === 'http:' && LOCAL_HOSTS.has(target.hostname)))) throw new Error('远程服务需要 HTTPS 地址。')
-    const input = { path: '/api/user/auth/refresh', token: '', body: { userId } }
-    const exchange = async session => {
-      if (this.readAccount?.()?.id !== userId) throw new Error('当前账户已更换。')
-      if (session?.data?.user?.id !== userId || typeof session.data.access_token !== 'string') throw new Error('账户登录会话无效。')
-      return fetch(new URL('/api/v1/auth/newapi/exchange', target), {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.data.access_token}` }, body: '{}',
-      })
-    }
-    const session = await this.request(input, { reuseAccess: true })
-    let response = await exchange(session)
-    if (response.status === 401 && session.reusedAccess) {
-      await response.body?.cancel()
-      if (this.accessSession?.token === session.data.access_token) this.accessSession = null
-      response = await exchange(await this.request(input))
-    }
-    if (!response.ok) { await response.body?.cancel(); throw new Error(`远程账号验证失败（HTTP ${response.status}）。`) }
-    const result = await response.json()
-    if (typeof result?.token !== 'string' || result.token.length < 16 || typeof result.account !== 'string') throw new Error('远程服务返回无效授权。')
-    if (this.readAccount?.()?.id !== userId) throw new Error('当前账户已更换。')
-    return { token: result.token, account: result.account }
-  }
-  async hasRemoteAccountSession(userId) {
-    if (this.readAccount?.()?.id !== userId) return false
-    const stored = await this.sessionSecrets.resolve(credentialRef(`DEEPIMAGE_NEWAPI_SESSION_${userId}`))
-    return Boolean(stored?.value || await this.rememberedLogin(userId))
-  }
-  passwordRef(id) {
-    return credentialRef(`DEEPIMAGE_NEWAPI_LOGIN_${id}`)
-  }
-  async rememberedLogin(id) {
-    const record = await this.sessionSecrets.resolve(this.passwordRef(id))
-    if (!record?.value) return null
-    const login = JSON.parse(record.value)
-    if (typeof login.username !== 'string' || typeof login.password !== 'string' || !login.username || !login.password) throw new Error('本机保存的登录凭据无效，请重新登录。')
-    return { username: login.username, password: login.password }
-  }
-  async login(input) {
-    const verify = input.path.endsWith('/verify')
-    const now = Date.now()
-    for (const [flow, pending] of this.pendingLogins) if (pending.expires <= now) this.pendingLogins.delete(flow)
-    let preference
-    let expectedId
-    let body
-    if (verify) {
-      const { flow_token, method, code, expectedAccountId } = input.body
-      const pending = this.pendingLogins.get(flow_token)
-      this.pendingLogins.delete(flow_token)
-      if (expectedAccountId !== undefined && pending?.expectedId !== expectedAccountId) throw new Error('验证已过期，请重新登录。')
-      preference = pending?.preference
-      expectedId = pending?.expectedId
-      body = { flow_token, method, code }
-    } else {
-      const { username, password, rememberPassword, expectedAccountId } = input.body
-      if (typeof username !== 'string' || !username.trim() || username.length > 320 || typeof password !== 'string' || !password || password.length > 4096 || (rememberPassword !== undefined && typeof rememberPassword !== 'boolean')) throw new Error('请输入有效的用户名和密码。')
-      if (expectedAccountId !== undefined && (!Number.isSafeInteger(expectedAccountId) || this.readAccount?.()?.id !== expectedAccountId)) throw new Error('当前账户已更换。')
-      expectedId = expectedAccountId
-      body = { username: username.trim(), password }
-      if (rememberPassword !== undefined) preference = rememberPassword ? body : null
-    }
-    if (expectedId !== undefined && this.readAccount?.()?.id !== expectedId) throw new Error('当前账户已更换。')
-    const result = await this.fetchNewApi({ ...input, body }, { expectedId, preference })
-    if (!verify && result?.data?.require_verification && (preference !== undefined || expectedId !== undefined)) {
-      const flow = result.data.flow_token
-      if (typeof flow === 'string' && flow.length > 0 && flow.length <= 4096) {
-        if (this.pendingLogins.size >= 16) this.pendingLogins.delete(this.pendingLogins.keys().next().value)
-        const pending = { preference, expectedId, expires: Date.now() + 5 * 60_000 }
-        this.pendingLogins.set(flow, pending)
-        setTimeout(() => { if (this.pendingLogins.get(flow) === pending) this.pendingLogins.delete(flow) }, 5 * 60_000).unref()
-      }
-    }
-    return result
-  }
-  async refreshSession(input, id, refreshCookie) {
-    let expired
-    if (refreshCookie) {
-      try {
-        const result = await this.fetchNewApi(input, { refreshCookie, expectedId: id })
-        if (result?.data?.access_token || result?.success !== false) return result
-        if (!/refresh[ _-]?token.*(?:invalid|expired|revoked)|(?:刷新令牌|会话).*(?:过期|失效|无效)/i.test(result.message || '')) return result
-        expired = new Error('登录会话已失效，请重新登录。')
-      } catch (error) {
-        if (error.message !== '登录会话已失效，请重新登录。') throw error
-        expired = error
-      }
-    }
-    if (this.readAccount?.()?.id !== id) throw expired || new Error('未找到可恢复的登录会话，请重新登录。')
-    const saved = await this.rememberedLogin(id)
-    if (!saved) throw expired || new Error('未找到可恢复的登录会话，请重新登录。')
-    const blocked = this.reloginAttempts.get(id)
-    if (blocked && blocked.until > Date.now()) throw new Error(blocked.message)
-    const actionRequired = '登录会话需要重新登录，请在模型配置中确认密码和两步验证。'
-    try {
-      const result = await this.fetchNewApi({ path: '/api/user/login', token: '', body: saved }, { expectedId: id, locked: true })
-      if (result?.success === false || result?.data?.require_verification || !result?.data?.access_token) {
-        this.reloginAttempts.set(id, { until: Infinity, message: actionRequired })
-        throw new Error(actionRequired)
-      }
-      this.reloginAttempts.delete(id)
-      return result
-    } catch (error) {
-      if (error.message === '登录会话与当前账户不一致。' || /HTTP (401|403)\b/.test(error.message)) {
-        this.reloginAttempts.set(id, { until: Infinity, message: actionRequired })
-        throw new Error(actionRequired)
-      }
-      if (!error.retryAt && !this.reloginAttempts.has(id)) this.reloginAttempts.set(id, { until: Date.now() + 60_000, message: '自动登录暂不可用，将稍后重试。' })
-      throw error
-    }
-  }
-  async refreshModelToken(id, token, force) {
-    const ref = credentialRef(`DEEPIMAGE_NEWAPI_${id}`)
-    const previous = (await this.ctx.credentials.resolve(ref))?.value
-    if (!force && !previous) return
-    const search = await this.fetchNewApi({ path: '/api/token/search?keyword=deepImage&page_size=100', token, body: null })
-    const items = search?.data?.items
-    if (search?.success === false || !Array.isArray(items) || (Number.isFinite(search.data.total) && search.data.total > items.length)) throw new Error('无法读取模型令牌列表。')
-    const matches = items.filter(item => item?.name === 'deepImage')
-    if (matches.length !== 1 || !Number.isSafeInteger(matches[0].id) || matches[0].id <= 0 || matches[0].status !== 1) throw new Error('请在中转站中确认有且仅有一个已启用的 deepImage 模型令牌。')
-    const result = await this.fetchNewApi({ path: `/api/token/${matches[0].id}/key`, token, body: {} })
-    const raw = result?.data?.key
-    if (result?.success === false || typeof raw !== 'string' || !raw || /[\s*]/.test(raw)) throw new Error('无法读取 deepImage 模型令牌。')
-    const key = raw.startsWith('sk-') ? raw : `sk-${raw}`
-    if (force || key !== previous) {
-      const models = await this.fetchNewApi({ path: '/v1/models', token: key, body: null })
-      if (models?.success === false || !Array.isArray(models?.data)) throw new Error('模型令牌验证失败，请检查中转站配置。')
-    }
-    if (key !== previous) {
-      if (this.readAccount?.()?.id !== id) throw new Error('当前账户已更换。')
-      await this.ctx.credentials.set(ref, key)
-    }
-  }
-  async request(input, { reuseAccess = false } = {}) {
-    if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('只有宿主所有者可以连接模型服务。')
-    if (input.path === '/deepoperation/workflow-catalog') {
-      const id = input.body?.userId
-      if (!input.token || !Number.isSafeInteger(id) || id < 1) throw new Error('请登录后同步工作流。')
-      return this.withSessionLock(id, async () => {
-        const { bearer, ...catalog } = await syncWorkflowAccount(this, input.token, id, input.body.preferCurrent ? (await this.ctx.credentials.resolve(credentialRef('DEEPIMAGE_NEWAPI_' + id)))?.value : undefined)
-        const ref = credentialRef('DEEPOPERATION_WORKFLOW_' + id)
-        if (bearer) await this.ctx.credentials.set(ref, bearer)
-        else await this.ctx.credentials.unset(ref)
-        return { success: true, data: catalog }
-      })
-    }
-    const refresh = input.path === '/api/user/auth/refresh'
-    const logout = input.path === '/api/user/auth/logout'
-    const forget = input.path === '/api/user/auth/forget'
-    const forgetPassword = input.path === '/api/user/auth/forget-password'
-    const allowed = new Set(['/api/user/login', '/api/user/login/verify', '/api/user/auth/refresh', '/api/user/auth/logout', '/api/user/auth/forget', '/api/user/auth/forget-password', '/api/user/self', '/api/status', '/api/pricing', '/api/token/search?keyword=deepImage&page_size=100', '/api/token/', '/v1/models'])
-    if (!allowed.has(input.path) && !/^\/api\/token\/[1-9]\d*\/key$/.test(input.path)) throw new Error('模型服务不支持此请求。')
-    const post = input.path === '/api/user/login' || input.path === '/api/user/login/verify' || refresh || logout || forget || forgetPassword || input.path === '/api/token/' || /^\/api\/token\/[1-9]\d*\/key$/.test(input.path)
-    if ((post && !input.body) || (!post && input.body !== null)) throw new Error('模型服务请求方式无效。')
-    if (refresh || logout || forget || forgetPassword) {
-      const id = input.body?.userId
-      const force = input.body?.refreshModelToken === true
-      if (!Number.isSafeInteger(id) || id <= 0 || Object.keys(input.body).some(key => key !== 'userId' && !(refresh && key === 'refreshModelToken' && force)) || input.token) throw new Error('账户会话请求无效。')
-      if ((force || forgetPassword) && this.readAccount?.()?.id !== id) throw new Error('当前账户已更换。')
-      return this.withSessionLock(id, async () => {
-        if (forgetPassword) {
-          await this.sessionSecrets.unset(this.passwordRef(id))
-          for (const [flow, pending] of this.pendingLogins) if (pending.expectedId === id) this.pendingLogins.delete(flow)
-          this.reloginAttempts.delete(id)
-          return { success: true }
-        }
-        const stored = forget ? null : await this.sessionSecrets.resolve(credentialRef(`DEEPIMAGE_NEWAPI_SESSION_${id}`))
-        if (logout || forget) {
-          if (logout && stored?.value) await this.fetchNewApi(input, { refreshCookie: stored.value, expectedId: id })
-          await this.sessionSecrets.unset(credentialRef(`DEEPIMAGE_NEWAPI_SESSION_${id}`))
-          await this.sessionSecrets.unset(this.passwordRef(id))
-          for (const [flow, pending] of this.pendingLogins) if (pending.expectedId === id) this.pendingLogins.delete(flow)
-          this.reloginAttempts.delete(id)
-          if (this.accessSession?.id === id) this.accessSession = null
-          await this.ctx.credentials.unset(credentialRef(`DEEPIMAGE_NEWAPI_${id}`))
-          await this.ctx.credentials.unset(credentialRef(`DEEPOPERATION_WORKFLOW_${id}`))
-          this.ctx.emit?.('deepimage/newapi-cleared', id)
-          return { success: true }
-        }
-        const access = this.accessSession
-        if (reuseAccess && refresh && !force && access?.id === id && this.readAccount?.()?.id === id && access.expiresAt > Date.now() + 30_000) {
-          return { success: true, reusedAccess: true, data: { user: { id }, access_token: access.token } }
-        }
-        const result = await this.refreshSession(input, id, stored?.value)
-        if (result?.success !== false && result?.data?.access_token && this.readAccount?.()?.id === id) {
-          result.data.remember_password = Boolean((await this.ctx.credentials.resolve(this.passwordRef(id)))?.value)
-          try { await this.refreshModelToken(id, result.data.access_token, force) }
-          catch (error) { if (force) result.data.model_token_error = error.message || '模型令牌刷新失败。' }
-        }
-        return result
-      })
-    }
-    if (input.path === '/api/user/login' || input.path === '/api/user/login/verify') return this.login(input)
-    return this.fetchNewApi(input)
-  }
-  authRateLimitError(retryAt) {
-    const seconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))
-    return Object.assign(new Error(`模型服务请求过于频繁（HTTP 429），请在 ${seconds} 秒后重试。`), { retryAt })
-  }
-  async fetchNewApi(input, { refreshCookie, expectedId, locked, preference } = {}) {
-    const refresh = input.path === '/api/user/auth/refresh'
-    const logout = input.path === '/api/user/auth/logout'
-    const login = input.path === '/api/user/login' || input.path === '/api/user/login/verify'
-    if (refresh || login) {
-      const retryAt = this.authCooldowns.get(input.path)
-      if (retryAt > Date.now()) throw this.authRateLimitError(retryAt)
-      this.authCooldowns.delete(input.path)
-      await this.sessionSecrets.prepare()
-    }
-    const post = input.body !== null
-    const response = await fetch('https://token.aikna.cn' + input.path, {
-      method: post ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(30000),
-      headers: { Accept: 'application/json', ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}), ...(post ? { 'Content-Type': 'application/json' } : {}), ...(refreshCookie ? { Cookie: `new_api_refresh=${refreshCookie}`, Origin: 'https://token.aikna.cn' } : {}) },
-      ...(post ? { body: JSON.stringify(refresh || logout ? {} : input.body) } : {}),
-    })
-    if (logout && (response.status === 401 || response.status === 403)) return { success: true }
-    const sessionAuthenticated = input.token && input.path !== '/v1/models'
-    if (response.status === 429 && (refresh || login)) {
-      const header = response.headers.get('retry-after')?.trim()
-      const now = Date.now()
-      const parsed = /^\d+$/.test(header || '') ? now + Number(header) * 1000 : Date.parse(header || '')
-      const retryAt = Math.max(this.authCooldowns.get(input.path) || 0, Number.isFinite(parsed) ? Math.max(now + 1000, parsed) : now + 60_000)
-      this.authCooldowns.set(input.path, retryAt)
-      await response.body?.cancel()
-      throw this.authRateLimitError(retryAt)
-    }
-    if (response.status === 401 && sessionAuthenticated && this.accessSession?.token === input.token) this.accessSession = null
-    if (!response.ok) throw new Error((refresh || sessionAuthenticated) && response.status === 401 ? '登录会话已失效，请重新登录。' : `模型服务请求失败（HTTP ${response.status}）。`)
-    const length = Number(response.headers.get('content-length'))
-    if (Number.isFinite(length) && length > 4 * 1024 * 1024) { await response.body?.cancel(); throw new Error('模型服务返回的数据超过大小限制。') }
-    if (!response.body) throw new Error('模型服务返回了空响应。')
-    const chunks = []
-    let total = 0
-    for await (const chunk of response.body) {
-      total += chunk.byteLength
-      if (total > 4 * 1024 * 1024) throw new Error('模型服务返回的数据超过大小限制。')
-      chunks.push(chunk)
-    }
-    const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    if (logout && result?.success === false) throw new Error(result.message || '退出登录失败，请重试。')
-    if ((login || refresh) && result?.success !== false && result?.data?.access_token) {
-      const id = result.data.user?.id
-      if (!Number.isSafeInteger(id) || id <= 0 || (expectedId !== undefined && id !== expectedId)) throw new Error('登录会话与当前账户不一致。')
-      const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [response.headers.get('set-cookie') || '']
-      const cookie = cookies.map(value => value.match(/(?:^|,\s*)new_api_refresh=([^;\s,]+)/)?.[1]).find(Boolean)
-      if (!cookie || cookie.length > 2048 || !/^[A-Za-z0-9._~%+-]+$/.test(cookie)) throw new Error('未收到有效的登录会话，请检查中转站配置。')
-      const save = async () => {
-        if (login && expectedId !== undefined && this.readAccount?.()?.id !== id) throw new Error('当前账户已更换。')
-        await this.sessionSecrets.set(credentialRef(`DEEPIMAGE_NEWAPI_SESSION_${id}`), cookie)
-        if (login) {
-          if (preference) await this.sessionSecrets.set(this.passwordRef(id), JSON.stringify(preference))
-          else if (preference === null) await this.sessionSecrets.unset(this.passwordRef(id))
-          if (preference !== undefined) result.data.remember_password = Boolean(preference)
-          this.reloginAttempts.delete(id)
-        }
-        this.accessSession = { id, token: result.data.access_token, expiresAt: Number(result.data.access_expires_at) * 1000 }
-      }
-      if (refresh || locked) await save()
-      else await this.withSessionLock(id, save)
-      if (login) this.ctx.emit?.('deepimage/newapi-authenticated', id)
-    }
-    return result
-  }
-}
 
 function commonProviderFields() {
   return {
@@ -449,9 +156,21 @@ export function apply(ctx, config) {
       return (!idOwner || idOwner === activeId) && (!credentialOwner || credentialOwner === activeId)
     }), kind)
   }
-  const imageProviders = () => availableProviders(config.imageProviders.get(), 'image')
+  const imageProviders = () => {
+    const configured = [...availableProviders(config.imageProviders.get(), 'image').values()]
+    const account = config.newApiAccount.get()
+    const official = configured.filter(row => row.id === `newapi:${account?.id}:image:${row.model}` && row.apiKeyEnv === `DEEPIMAGE_NEWAPI_${account?.id}`)
+    if (!official.length && !account?.modelDetails) return indexProviders(configured, 'image')
+    const legacy = configured.filter(row => row.id === `aikna-image-${row.model}` && row.apiKeyEnv === 'AIKNA_API_KEY' &&
+      row.endpoint === `${RELAY_ORIGIN}/v1/images/generations` && row.requestBody === undefined)
+    return indexProviders(configured.filter(row => !legacy.includes(row)).map(row => {
+      if (!official.includes(row)) return row
+      const aliases = legacy.filter(old => old.model === row.model).flatMap(old => [old.id, ...(old.aliases || [])])
+      return aliases.length ? { ...row, aliases:[...new Set([...(row.aliases || []), ...aliases])] } : row
+    }), 'image')
+  }
   const videoProviders = () => availableProviders(config.videoProviders.get(), 'video')
-  const audioProviders = () => availableProviders(config.audioProviders?.get?.() || [], 'audio')
+  const audioProviders = () => availableProviders((config.audioProviders?.get?.() || []).filter(row=>!singingModel(row.model)), 'audio')
   const currentTimeoutMs = (provider) => {
     if (Number.isInteger(provider.timeoutMs) && provider.timeoutMs > 0) return Math.min(provider.timeoutMs, 2_147_483_647)
     const raw = typeof config.timeoutMs?.get === 'function' ? config.timeoutMs.get() : config.timeoutMs
@@ -468,15 +187,28 @@ export function apply(ctx, config) {
     return id ? available.get(id) : null
   }
   const activeCatalog = () => config.newApiAccount.get()
+  const imageAccountGuard = provider => {
+    const accountId = /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(provider.apiKeyEnv)?.[1]
+    if (!accountId) return undefined
+    return () => {
+      if (String(activeCatalog()?.id || '') !== accountId) {
+        throw Object.assign(new Error('中转站账户已切换，请重新选择图片模型。'), { definiteRejection:true })
+      }
+    }
+  }
   const modelEntry = p => {
     const account = activeCatalog()
     const managed = account && p.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + account.id
-    const relayModel = managed || p.endpoint?.startsWith('https://token.aikna.cn/v1/')
+    const relayModel = managed || p.endpoint?.startsWith(`${RELAY_ORIGIN}/v1/`)
     const details = relayModel && account?.modelDetails?.[p.model]
     return { id: p.id, label: p.model || p.id, aliases: p.aliases,
       route: managed ? '账户线路' : p.id,
       ...(details ? { icon: details.icon, iconUrl: details.iconUrl, description: details.description, inputs: details.inputs || [] } : {}) }
   }
+  const imageRouteRevision = provider => createHash('sha256').update(JSON.stringify([
+    provider.id,provider.model,provider.endpoint,provider.apiKeyEnv,provider.requestBody,
+    provider.imageUrlPath,provider.imageBase64Path,provider.imageMimeType,
+  ])).digest('hex')
   const deskImage = {
     async list() { return [...imageProviders().values()].map(modelEntry) },
     async listCanvas() {
@@ -486,34 +218,75 @@ export function apply(ctx, config) {
         if ((await ctx.credentials.resolve(credentialRef(name)))?.value) available.add(name)
       }))
       return providers.filter(p => available.has(p.apiKeyEnv)).flatMap(p => {
-        const { levels, rules } = canvasImageOptions(p)
+        const { levels, rules, mode, imageReferenceLimit, imageReferenceSizes } = canvasImageOptions(p)
         const imageSizes = Object.keys(levels)
-        return imageSizes.length ? [{ ...modelEntry(p), imageSizes, imageRatios: Object.keys(levels[imageSizes[0]]), rules }] : []
+        return imageSizes.length ? [{ ...modelEntry(p), imageSizes, imageRatios: Object.keys(levels[imageSizes[0]]), rules, mode, imageReferenceLimit, imageReferenceSizes }] : []
       })
     },
     async info(workspaceId = '') {
       const provider = defaultImage(workspaceId)
       if (!provider) return { managed: true, ready: false, model: '', provider: workspaceId }
       const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
-      return { managed: true, ready: Boolean(credential?.value), model: provider.model, provider: provider.id, ...canvasImageOptions(provider) }
+      return { managed: true, ready: Boolean(credential?.value), model: provider.model, provider: provider.id,
+        routeRevision:imageRouteRevision(provider), ...canvasImageOptions(provider) }
     },
-    async generate(image, prompt, { signal, size, quality, background } = {}) {
+    async generate(image, prompt, { signal, size, quality, background, images = [], mask, expectedImageRoute } = {}) {
       const provider = defaultImage(image?.provider || '')
       if (!provider) throw new Error('请先在 deepOperation 中选择默认绘图服务商。')
+      if (expectedImageRoute && imageRouteRevision(provider) !== expectedImageRoute) {
+        throw Object.assign(new Error('图片模型线路已变化，请更新预览。'),{definiteRejection:true})
+      }
       if (size && !acceptsImageSize(provider, size)) throw new Error('当前图片服务商未配置尺寸参数，无法使用画布指定的比例。请在工具设置中配置尺寸参数。')
-      const body = makeImageBody(provider, { prompt, count: 1, size, quality, background })
-      const response = await requestJson(ctx, provider, provider.endpoint, body, signal, currentTimeoutMs(provider), maxResponseBytes)
+      let endpoint = provider.endpoint
+      let body = makeImageBody(provider, { prompt, count: 1, size, quality, background })
+      const route = canvasImageRoute(provider)
+      const reject = message => Object.assign(new Error(message), { definiteRejection:true })
+      if (images.length > (route?.imageReferenceLimit || 0) || (mask && (!images.length || route?.protocol !== 'multipart'))) {
+        throw reject('请选择支持当前参考图或蒙版的图片模型。')
+      }
+      if (route?.referenceFileLimit && images.some(({ bytes }) => bytes.length > route.referenceFileLimit)) {
+        throw reject(`所选模型每张参考图不能超过 ${route.referenceFileLimit / 1024 / 1024} MB。`)
+      }
+      if (images.length && route?.referenceSizeLimit && !Object.entries(canvasImageOptions(provider).levels)
+        .some(([tier, ratios]) => Number.parseFloat(tier) <= Number.parseFloat(route.referenceSizeLimit) && Object.values(ratios).includes(size))) {
+        throw reject('这个模型的参考图模式最高支持 ' + route.referenceSizeLimit + '。')
+      }
+      if (route?.protocol === 'bailian') {
+        endpoint = route.endpoint
+        const content = images.map(({bytes, mimeType}) => ({ image:`data:${mimeType};base64,${bytes.toString('base64')}` }))
+        body = { model:provider.model, input:{ messages:[{ role:'user', content:[...content, { text:prompt }] }] },
+          parameters:{ n:1, watermark:false, ...(size && { size:size.replace('x', '*') }) } }
+      } else if (images.length) {
+        endpoint = route.endpoint
+        // Edit requests use their own standard fields. The generation template may be specific to text-to-image requests.
+        body = new FormData()
+        for (const [name, value] of Object.entries({ model: provider.model, prompt, n: 1, size, quality, background })) {
+          if (value !== undefined) body.set(name, String(value))
+        }
+        images.forEach(({ bytes, mimeType }, index) => {
+          const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]
+          body.append(images.length === 1 ? 'image' : 'image[]', new Blob([bytes], { type: mimeType }), `reference-${index + 1}.${ext}`)
+        })
+        if (mask) body.set('mask', new Blob([mask.bytes], { type: 'image/png' }), 'mask.png')
+      }
+      const response = await requestJson(ctx, provider, endpoint, body, signal, currentTimeoutMs(provider), maxResponseBytes, 'POST', imageAccountGuard(provider))
       if (response?.error || response?.success === false) {
         const detail = typeof response.error === 'string' ? response.error : response.error?.message || response.message
         throw new Error(`生图服务返回错误：${typeof detail === 'string' ? detail.slice(0, 300) : '请检查服务商配置。'}`)
       }
-      const result = imageResults(response, provider)[0]
+      const result = route?.protocol === 'bailian'
+        ? imageResults({ data: [
+          ...(response?.output?.results || []).map(row => ({ url:row?.url })),
+          ...(response?.output?.choices || []).flatMap(row => row?.message?.content || []).filter(row => typeof row?.image === 'string')
+            .map(row => /^https?:\/\//i.test(row.image) ? { url:row.image } : { b64_json:row.image }),
+        ] }, { imageUrlPath:'data.0.url', imageBase64Path:'data.0.b64_json' })[0]
+        : imageResults(response, provider)[0]
       if (!result) throw new Error('生图服务没有返回图片。')
       let buffer
       if (result.encoded) {
         buffer = Buffer.from(decodeImage(result.encoded, provider.imageMimeType).bytes)
       } else {
-        const url = new URL(result.imageUrl, provider.endpoint)
+        const url = new URL(result.imageUrl, endpoint)
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('生图服务返回了无效的图片地址。')
         const sameOrigin = url.origin === new URL(provider.endpoint).origin
         if (!sameOrigin) await assertPublicUrl(url.href)
@@ -556,12 +329,24 @@ export function apply(ctx, config) {
       [name, Boolean((await ctx.credentials.resolve(credentialRef(name)))?.value)])))
     return providers.map(p => ({
       ...modelEntry(p), ...(canvas && videoCanvasOptions(p)),
+      ...(canvas && p.protocol !== 'newapi-video' && p.requestBody !== undefined && {verifyCanvasOutput:true}),
       ...(!credentials.get(p.apiKeyEnv) && { credentialMissing: true, unavailableReason: `渠道 ${p.id} 尚未配置 ${p.apiKeyEnv}。请选择已配置的模型渠道。` }),
     }))
   }
   const deskVideo = {
     list: () => videoCatalog(),
     listCanvas: () => videoCatalog(true),
+    outputIssue(id, { duration, ratio, resolution }) {
+      const provider = videoProviders().get(id)
+      if (!provider) return '所选模型已从目录移除。'
+      if (provider.protocol === 'newapi-video' || provider.requestBody === undefined) return ''
+      try {
+        const body = makeVideoBody(provider,{prompt:'',duration,ratio,resolution},interpolate)
+        if (body?.duration === duration && body?.ratio === ratio &&
+          (!resolution || (body?.resolution || '720p') === resolution) && body?.frames === undefined && !body?.draft) return ''
+      } catch { /* An unavailable custom template is rejected before submitting. */ }
+      return '视频模型的请求模板与本镜时长、画幅或分辨率不一致。'
+    },
     async estimate(id, input) {
       const provider = videoProviders().get(id)
       if (!provider) return estimateVideoPrice(provider, input)
@@ -596,21 +381,44 @@ export function apply(ctx, config) {
     },
     filePath(attachment) { return ctx.get('attachments')?.fileHostPath?.(attachment) },
   }
+  const supportsSpeechDirection = provider => provider.model === 'qwen-audio-3.1-tts-next'
+  const audioRouteRevision = provider => createHash('sha256').update(JSON.stringify([
+    provider.id,provider.endpoint,provider.model,provider.apiKeyEnv,provider.authHeader,provider.authPrefix,provider.voice,provider.format,provider.requestBody,
+  ])).digest('hex')
+
   async function openSpeech(args, abortSignal) {
-    if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 20000) throw new Error('请输入 1 至 20000 个字符的语音内容。')
+    const invalid = message => Object.assign(new Error(message), { definiteRejection:true })
+    if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 20000) throw invalid('请输入 1 至 20000 个字符的语音内容。')
     const available = audioProviders(), configured = config.defaultAudioProvider?.get?.() || ''
     const selected = args.provider || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
-    if (!selected) throw new Error('请先在 deepOperation 中选择默认音频服务商。')
+    if (!selected || !available.has(selected)) throw invalid('请选择可用的音频服务商。')
     const provider = requireProvider(available, selected, 'audio')
     const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
-    if (!credential?.value) throw new Error('音频服务商密钥不可用。')
+    if (!credential?.value) throw invalid('音频服务商密钥不可用。')
     const format = provider.format || 'mp3', voice = args.voice || provider.voice || 'alloy'
-    if (!['mp3', 'wav', 'opus', 'aac', 'flac', 'pcm'].includes(format)) throw new Error('不支持的音频格式。')
-    const values = { model: provider.model, input: args.text, voice, format }
+    if (!['mp3', 'wav', 'opus', 'aac', 'flac', 'pcm'].includes(format)) throw invalid('不支持的音频格式。')
+    if (args.instructions && (!supportsSpeechDirection(provider) || typeof args.instructions !== 'string' || args.instructions.length > 400)) {
+      throw invalid('当前配音模型不支持音色描述。')
+    }
+    const values = { model: provider.model, input: args.text, voice, format, instructions:args.instructions || '' }
     const body = provider.requestBody === undefined ? { model: provider.model, input: args.text, voice, response_format: format } : interpolate(provider.requestBody, values)
+    if (args.instructions) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('当前配音服务商的请求配置无效。')
+      body.instructions = args.instructions
+    }
     const timeout = AbortSignal.timeout(currentTimeoutMs(provider)), signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout
+    await imageAccountGuard(provider)?.()
+    if (args.expectedAudioRoute) {
+      const current = audioProviders().get(selected)
+      if (!current || audioRouteRevision(provider) !== args.expectedAudioRoute || audioRouteRevision(current) !== args.expectedAudioRoute) {
+        throw invalid('已确认的配音线路已变化，请更新预览。')
+      }
+    }
     const response = await fetch(provider.endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Accept: 'audio/*, application/octet-stream', [provider.authHeader]: `${provider.authPrefix}${credential.value}` }, body: JSON.stringify(body) })
-    if (!response.ok) { const detail = await providerErrorDetail(response, credential.value); throw new Error(`音频服务返回 HTTP ${response.status}。${detail}`) }
+    if (!response.ok) {
+      const detail = await providerErrorDetail(response, credential.value)
+      throw Object.assign(new Error(`音频服务返回 HTTP ${response.status}。${detail}`), { httpStatus:response.status })
+    }
     if (!response.body || !/^(audio\/|application\/octet-stream)/i.test(response.headers.get('content-type') || '')) throw new Error('音频服务未返回音频文件。')
     const limit = 50 * 1024 * 1024
     async function* bounded() {
@@ -626,17 +434,42 @@ export function apply(ctx, config) {
   }
   const deskAudio = {
     async list() { return [...audioProviders().values()].map(modelEntry) },
+    async listRelaySpeech() {
+      const account = activeCatalog()
+      if (!account?.id) return { models: [], defaultId: '' }
+      const credentialName = 'DEEPIMAGE_NEWAPI_' + account.id
+      const candidates = [...audioProviders().values()].filter(provider =>
+        provider.apiKeyEnv === credentialName &&
+        account.modelDetails?.[provider.model]?.endpoints?.includes('audio-speech') &&
+        ['mp3', 'wav', 'opus', 'aac', 'flac'].includes(provider.format || 'mp3'))
+      if (!candidates.length || !(await ctx.credentials.resolve(credentialRef(credentialName)))?.value) return { models: [], defaultId: '' }
+      const models = candidates.map(provider => ({ id: provider.id, label: provider.model || provider.id,
+        routeRevision:audioRouteRevision(provider),
+        ...(supportsSpeechDirection(provider) && { voiceInstructions:true }) }))
+      const configured = config.defaultAudioProvider?.get?.()
+      return { models, defaultId: models.find(model => model.id === configured)?.id || models[0]?.id || '' }
+    },
     generate: openSpeech,
   }
-  ctx.inject(MediaDesk.inject, child => { child.plugin(MediaDesk, { activeCatalog, relayRequest: ({ accountId, path, body, signal }) => requestJson(ctx, {
+  const vocalRoute = () => vocalMusicRoute(activeCatalog())
+  const deskVocal = { route:vocalRoute, generate:(job,beforeDispatch)=>openVocalMusic(job.route,job,{
+    activeRoute:vocalRoute, beforeDispatch, providerError:providerErrorDetail,
+    key:async accountId=>(await ctx.credentials.resolve(credentialRef('DEEPIMAGE_NEWAPI_' + accountId)))?.value,
+  }) }
+  ctx.inject(MediaDesk.inject, child => { child.plugin(MediaDesk, { activeCatalog, vocalAdapter:deskVocal, relayRequest: ({ accountId, path, body, signal }) => requestJson(ctx, {
     id: '中转站 · ' + (body instanceof FormData ? body.get('model') : body.model),
     apiKeyEnv: 'DEEPIMAGE_NEWAPI_' + accountId, authHeader: 'Authorization', authPrefix: 'Bearer ',
-  }, 'https://token.aikna.cn' + path, body, signal, 120_000, maxResponseBytes, 'POST', () => {
+  }, RELAY_ORIGIN + path, body, signal, 120_000, maxResponseBytes, 'POST', () => {
     const current = activeCatalog()
     if (current?.id !== accountId) throw new Error('中转站账户已更换。')
     const model = body instanceof FormData ? body.get('model') : body.model
     if (!Object.hasOwn(current.modelDetails || {}, model)) throw new Error('模型授权或目录已更新，请重新选择。')
-  }), workflowKey: async id => id && id === activeCatalog()?.id ? (await ctx.credentials.resolve(credentialRef('DEEPOPERATION_WORKFLOW_' + id)))?.value : null, imageAdapter: deskImage, videoAdapter: deskVideo, audioAdapter: deskAudio }) })
+  }), editorialTrends: principal => {
+    const service = ctx.get('deepImageNewApi')
+    const id = activeCatalog()?.id
+    if (!service || !id) throw Object.assign(new Error('请先登录模型服务账户。'), { status: 401 })
+    return service.editorialTrends(id, principal)
+  }, workflowKey: async id => id && id === activeCatalog()?.id ? (await ctx.credentials.resolve(credentialRef('DEEPOPERATION_WORKFLOW_' + id)))?.value : null, imageAdapter: deskImage, videoAdapter: deskVideo, audioAdapter: deskAudio }) })
   const videoWaitTimeoutMs = () => {
     const raw = config.videoWaitTimeoutMs?.get?.() ?? config.videoWaitTimeoutMs
     return Number.isInteger(raw) && raw > 0 ? Math.min(raw, VIDEO_WAIT_TIMEOUT_MS) : VIDEO_WAIT_TIMEOUT_MS
@@ -815,7 +648,7 @@ ${VIDEO_EVIDENCE_RULES}`
         if (!requested) throw new Error('No default image provider is configured. Select one in deepOperation settings.')
         const provider = requireProvider(available, requested, 'image')
         const body = makeImageBody(provider, args)
-        const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, currentTimeoutMs(provider), maxResponseBytes)
+        const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, currentTimeoutMs(provider), maxResponseBytes, 'POST', imageAccountGuard(provider))
         if (response?.error || response?.success === false) {
           const detail = typeof response.error === 'string' ? response.error : response.error?.message || response.message
           throw new Error(`Provider "${provider.id}" reported an image generation error.${typeof detail === 'string' ? ` ${detail.slice(0, 500)}` : ''}`)
@@ -930,7 +763,12 @@ async function readVideoTask(ctx, provider, taskId, signal, timeoutMs, maxRespon
     return { provider: provider.id, taskId, status, videoUrl, terminal: 'success', message: `Video generation completed with ${provider.id}.` }
   }
   if (matches(provider.failureStatuses)) {
-    const detail = typeof providerError === 'string' ? ` Provider error: ${providerError.slice(0, 500)}` : ''
+    const cause = [providerError?.message, providerError?.detail, providerError?.reason, providerError?.msg, providerError,
+      response.fail_reason, response.failure_reason, response.error?.message, response.error?.detail, response.error?.reason, response.error,
+      response.data?.fail_reason, response.data?.failure_reason, response.data?.error?.message, response.data?.error?.detail, response.data?.error,
+      response.detail, response.message, response.data?.message]
+      .find(value => typeof value === 'string' && value.trim())
+    const detail = cause ? ` Provider error: ${sanitizeProviderDetail(cause)}` : ''
     return { provider: provider.id, taskId, status, terminal: 'failure', message: `Video task ${taskId} ended with status "${status}".${detail}` }
   }
   const pending = ['queued', 'pending', 'submitted', 'created', 'processing', 'running', 'in_progress', 'in-progress'].includes(normalized)
@@ -1157,7 +995,11 @@ async function providerErrorDetail(response, secret) {
   let body
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return '' }
   const detail = [body.error?.code, body.error?.message, typeof body.error === 'string' ? body.error : '', body.message, body.detail, body.base_resp?.status_msg].filter(v => typeof v === 'string').join(' ')
-  return detail.split(secret).join('[redacted]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/\bsk-[\w-]+/g, '[redacted]').replace(/https?:\/\/[^\s"<>]+/gi, '[provider URL]').slice(0, 600)
+  return sanitizeProviderDetail(secret ? detail.split(secret).join('[redacted]') : detail)
+}
+
+function sanitizeProviderDetail(detail) {
+  return detail.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/\bsk-[\w-]+/g, '[redacted]').replace(/https?:\/\/[^\s"<>]+/gi, '[provider URL]').slice(0, 600)
 }
 
 function imageResults(response, provider) {

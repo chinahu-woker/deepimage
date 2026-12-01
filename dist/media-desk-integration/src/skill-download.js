@@ -7,6 +7,16 @@ const maxFile = 1024 * 1024
 const safeSlug = slug => typeof slug === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(slug)
 const skillName = name => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
 const skillsRoot = () => join(resolve(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')), 'skills')
+
+export function creativeSkillMetadata(content) {
+  const block = /^```deepoperation-video\r?\n(\{[^\n]+\})\r?\n```(?:\r?\n|$)/m.exec(content || '')
+  if (!block || block.index > 800) return null
+  try {
+    const { label, defaults } = JSON.parse(block[1])
+    if (typeof label !== 'string' || !label.trim() || label.length > 80) return null
+    return { label, defaults, body:content.slice(0,block.index) + content.slice(block.index + block[0].length) }
+  } catch { return null }
+}
 export function skillHubCoverUrl(raw) {
   if (typeof raw !== 'string' || raw.length > 2048) return undefined
   try {
@@ -53,6 +63,7 @@ export async function installedSkills(root = skillsRoot()) {
       if ((await stat(path)).size > maxFile) continue
       const file = await readFile(path, 'utf8')
       const header = readHeader(file)
+      const authored = /^creative-[a-f\d]{32}$/.test(header.name) && creativeSkillMetadata(header.content)
       let meta
       if (folder) { try { meta = JSON.parse(await readFile(join(base, '.deepoperation-meta.json'), 'utf8')) } catch {} }
       const isSkillhub = meta?.slug === dir.name && meta?.name === header.name
@@ -60,7 +71,7 @@ export async function installedSkills(root = skillsRoot()) {
       if (folder && !isSkillhub) { try { official = JSON.parse(await readFile(join(base, '.deepoperation-skill.json'), 'utf8')) } catch {} }
       const isOfficial = official?.slug === dir.name && official?.slug === header.name
       const coverUrl = isSkillhub ? skillHubCoverUrl(meta.coverUrl) : isOfficial ? officialCoverUrl({ mimeType: 'image/unknown', url: official.coverUrl }) : undefined
-      items.push({ name: header.name, description: header.description, content: header.content, source: isSkillhub ? 'skillhub' : isOfficial ? 'official' : 'user-dsh', ...(isSkillhub || isOfficial ? { version: String((isSkillhub ? meta : official).version || '') } : {}), ...(coverUrl ? { coverUrl } : {}) })
+      items.push({ name: header.name, description: header.description, content: header.content, source: isSkillhub ? 'skillhub' : isOfficial ? 'official' : 'user-dsh', ...(isSkillhub || isOfficial ? { version: String((isSkillhub ? meta : official).version || '') } : {}), ...(coverUrl ? { coverUrl } : {}), ...(authored && {label:authored.label}) })
     } catch { /* A deleted or damaged installation is not advertised. */ }
   }
   return items

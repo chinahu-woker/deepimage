@@ -76,6 +76,26 @@ test('request logs discard queries, dynamic IDs and unknown paths',()=>{
   assert.equal(safeLogRoute('/api/v1/devices/sk-private/name'),'/api/v1/devices/:id/name')
   assert.equal(safeLogRoute('/api/v1/unknown-private-secret'),'/unknown')
 })
+test('only admins configure trend sources and collector credentials never leave configuration storage',async t=>{
+  const s=await setup(t)
+  const path='/api/v1/workbench/trends'
+  const source={id:'industry',label:'行业热榜',url:'https://collector.example.com/trends',enabled:false}
+  assert.equal((await s.request(path)).response.status,401)
+  assert.deepEqual((await s.request(path,'GET',undefined,{bearer:'ordinary'})).value,{sources:[]})
+  assert.equal((await s.request('/api/admin/v1/config','PUT',{revision:0,values:{trendSources:[source]}},{bearer:'ordinary'})).response.status,401)
+  await s.login()
+  const save=(revision:number,sources:unknown[])=>s.request('/api/admin/v1/config','PUT',{revision,values:{trendSources:sources}})
+  assert.equal((await save(0,[{...source,url:'https://127.0.0.1/trends'}])).response.status,400)
+  const saved=await save(0,[{...source,token:'fixture-trend-token'}])
+  assert.equal(saved.response.status,200)
+  assert.deepEqual(saved.value.values.trendSources,[{...source,hasToken:true}])
+  assert.equal((await s.repository.config()).value.trendSources[0].token,'fixture-trend-token')
+  await save(1,[{...source,url:'https://collector.example.com/new-path'}])
+  assert.equal((await s.repository.config()).value.trendSources[0].token,'fixture-trend-token')
+  await save(2,[{...source,url:'https://new-collector.example.com/trends'}])
+  assert.equal((await s.repository.config()).value.trendSources[0].token,'')
+  assert.deepEqual((await s.request(path,'GET',undefined,{bearer:'ordinary'})).value,{sources:[]})
+})
 test('configuration encryption rejects tampering and requires a canonical 32-byte key',()=>{
   const value=relayConfigSchema.parse({accessKeySecret:'fixture-secret'})
   const encrypted=sealConfig(value,key);assert.equal(encrypted.includes('fixture-secret'),false);assert.equal(openConfig(encrypted,key).accessKeySecret,'fixture-secret')

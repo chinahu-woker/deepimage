@@ -99,9 +99,9 @@ export class Store {
     this.mtimeMs = info.mtimeMs
   }
 
-  async persist(ensure = () => {}) {
+  async persist(ensure = () => {}, serialized) {
     const tmp = `${this.file}.${process.pid}.tmp`
-    await writeFile(tmp, JSON.stringify(this.state))
+    await writeFile(tmp, serialized ?? JSON.stringify(this.state))
     ensure()
     await rename(tmp, this.file)
     this.mtimeMs = (await stat(this.file)).mtimeMs
@@ -152,12 +152,13 @@ export class Store {
       const before = undoable ? JSON.stringify(this.state) : null
       const result = await mutate(this.state)
       let entry
+      let serialized
       if (undoable) {
-        const after = JSON.stringify(this.state)
+        serialized = JSON.stringify(this.state)
         // 什么都没改的操作不占撤销位，免得用户点撤销却没反应
-        if (after !== before) entry = { label, before, after }
+        if (serialized !== before) entry = { label, before, after: serialized }
       }
-      await this.persist(ensure)
+      await this.persist(ensure, serialized)
       if (entry) { this.undo.push(entry); if (this.undo.length > MAX_UNDO) this.undo.shift() }
       return result
     }).then(async result => { await this.notifySaved(); return result })

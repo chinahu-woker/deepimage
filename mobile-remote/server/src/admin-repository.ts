@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { Pool } from 'pg'
 import { z } from 'zod'
 import { ApiError } from './store.js'
+import { BUILTIN_TREND_SOURCES, MAX_TREND_SOURCES, trendSourcesSchema } from './managed-trends.js'
 
 export const configFields = {
   pushEnabled: z.boolean().default(false), apnsEnv: z.enum(['DEV','PRODUCT']).default('PRODUCT'),
@@ -16,6 +17,7 @@ export const configFields = {
   searchEnabled: z.boolean().default(false),
   deepseekSearchApiKey: z.string().trim().max(1024).default(''),
   searchResultCount: z.number().int().min(1).max(50).default(10),
+  trendSources: trendSourcesSchema.default([]),
 }
 export const relayConfigSchema = z.object(configFields).strict()
 export type RelayAdminConfig = z.infer<typeof relayConfigSchema>
@@ -75,7 +77,11 @@ export class AdminRepository {
   }
   async publicConfig(){
     const {revision,value}=await this.config()
-    return {revision,editable:this.editable,values:Object.fromEntries(Object.entries(value).filter(([k])=>!secretConfigFields.has(k))),secrets:Object.fromEntries([...secretConfigFields].map(k=>[k,Boolean(value[k as keyof RelayAdminConfig])]))}
+    const {trendSources,...fields}=value
+    const values={...Object.fromEntries(Object.entries(fields).filter(([k])=>!secretConfigFields.has(k))),
+      trendSources:trendSources.map(({token,...source})=>({...source,hasToken:Boolean(token)}))}
+    return {revision,editable:this.editable,values,trendProviders:BUILTIN_TREND_SOURCES,maxTrendSources:MAX_TREND_SOURCES,
+      secrets:Object.fromEntries([...secretConfigFields].map(k=>[k,Boolean(value[k as keyof RelayAdminConfig])]))}
   }
   async saveConfig(revision:number,patch:Record<string,unknown>,clear:string[]=[]){
     if(!this.key)throw new ApiError('CONFIGURATION_KEY_REQUIRED',503)
@@ -84,6 +90,14 @@ export class AdminRepository {
     for(const key of clear)if(!secretConfigFields.has(key))throw new ApiError('INVALID_MESSAGE')
     const changes={...patch};for(const key of secretConfigFields)if(changes[key]==='')delete changes[key]
     for(const key of clear)changes[key]=''
+    if(changes.trendSources!==undefined){
+      const existing=new Map(current.value.trendSources.map(source=>[source.id,source]))
+      changes.trendSources=trendSourcesSchema.parse(changes.trendSources).map(({token,...source})=>{
+        const prior=existing.get(source.id)
+        const retain=(!source.format||source.format==='easel-v1')&&prior&&new URL(prior.url).origin===new URL(source.url).origin
+        return {...source,token:token===null?'':token||(retain?prior.token:'')||''}
+      })
+    }
     const value=relayConfigSchema.parse({...current.value,...changes})
     if(value.searchEnabled&&!value.deepseekSearchApiKey)throw new ApiError('SEARCH_CONFIGURATION_REQUIRED')
     if(value.pushEnabled&&(!value.accessKeyId||!value.accessKeySecret||!((value.androidAppKey&&value.androidAppSecret)||(value.iosAppKey&&value.iosAppSecret))))throw new ApiError('PUSH_CONFIGURATION_REQUIRED')

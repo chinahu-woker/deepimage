@@ -139,9 +139,10 @@ class StudioModelSettings {
 }
 
 class StudioModelException implements Exception {
-  const StudioModelException({this.status});
+  const StudioModelException({this.status, this.truncated = false});
 
   final int? status;
+  final bool truncated;
 }
 
 const _phoneInstructions = '''
@@ -155,6 +156,8 @@ Future<String> studioModelReply({
   required StudioModelSettings settings,
   required List<Map<String, String>> messages,
   required Completer<void> stop,
+  int maxOutputTokens = 2048,
+  bool requireComplete = false,
   List<CompanionAgentTool> tools = const [],
   Future<CompanionAgentToolResult> Function(CompanionAgentToolCall)? execute,
   Uri? endpoint,
@@ -180,7 +183,7 @@ Future<String> studioModelReply({
       'model': settings.model,
       'messages': context,
       'stream': false,
-      'max_tokens': 2048,
+      'max_tokens': maxOutputTokens,
       if (settings.model.startsWith('deepseek-')) 'thinking': {'type': 'disabled'},
       if (canCallTool) 'parallel_tool_calls': false,
       if (canCallTool)
@@ -198,7 +201,11 @@ Future<String> studioModelReply({
       ..headers['Authorization'] = 'Bearer ${settings.key}'
       ..headers['Content-Type'] = 'application/json; charset=utf-8'
       ..body = body;
-    final reply = await _readModel(client, request).timeout(const Duration(seconds: 90));
+    final reply = await _readModel(
+      client,
+      request,
+      requireComplete: requireComplete,
+    ).timeout(const Duration(seconds: 90));
     if (stop.isCompleted) throw const StudioModelException();
     final rawCalls = reply['tool_calls'];
     final words = reply['content'];
@@ -240,7 +247,11 @@ Future<String> studioModelReply({
   throw const StudioModelException();
 }
 
-Future<Map<String, Object?>> _readModel(http.Client client, http.BaseRequest request) async {
+Future<Map<String, Object?>> _readModel(
+  http.Client client,
+  http.BaseRequest request, {
+  required bool requireComplete,
+}) async {
   final response = await client.send(request);
   if (response.statusCode != 200) {
     await response.stream.listen(null).cancel();
@@ -252,6 +263,11 @@ Future<Map<String, Object?>> _readModel(http.Client client, http.BaseRequest req
     bytes.addAll(chunk);
   }
   final value = jsonDecode(utf8.decode(bytes));
-  if (value case {'choices': [{'message': final Map<String, dynamic> message}, ...]}) return message;
+  if (value case {'choices': [final Map<String, dynamic> choice, ...]}) {
+    if (requireComplete && choice['finish_reason'] == 'length') {
+      throw const StudioModelException(truncated: true);
+    }
+    if (choice['message'] case final Map<String, dynamic> message) return message;
+  }
   throw const StudioModelException();
 }

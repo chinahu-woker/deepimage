@@ -8,12 +8,106 @@ import { Store } from '../media-desk/src/store.js'
 import { Toonflow } from '../media-desk/src/toonflow.js'
 import { projectBoard } from '../media-desk/src/project-board.js'
 import { VideoRunner } from '../media-desk/src/video-runner.js'
+import { readCreativeVideoResult } from '../media-desk/src/creativeRuns.js'
 import { getActiveVideoVersionId, getShotVideoByRequest, getShotVideoTask, getShotVideoVersions } from '../media-desk/src/video-versions.js'
 
 async function waitForIdle(runner) {
   for (let attempts = 0; runner.jobs.size && attempts < 100; attempts += 1) await setTimeout(10)
   assert.equal(runner.jobs.size, 0, 'video runner should finish')
 }
+
+test('an approved Agent quote is checked again before the provider request', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'video-price-change-'))
+  t.after(() => rm(root, {recursive:true,force:true}))
+  const store = new Store(root)
+  const prompt = 'Tea cup'
+  await store.mutate('fixture', state => {
+    state.items = [{id:'project',title:prompt,videoProject:{ratio:'9:16',shots:[{prompt,seconds:5}]}}]
+  })
+  const quote = {price:'约 ¥0.20',cost:{unit:'cny',low:200_001,high:200_001}}
+  let current = quote
+  const adapter = {
+    estimate:async () => current,
+    async generate(_args, _submitted, _progress, submitting, beforeRequest) {
+      await submitting('video-a',prompt)
+      current = {...quote,cost:{...quote.cost,low:200_002,high:200_002}}
+      await beforeRequest()
+      assert.fail('must not submit after the approved amount changes')
+    },
+  }
+  const runner = new VideoRunner({store,adapter})
+  await runner.start('project',0,'approved-request',undefined,
+    {prompt,source:prompt,ratio:'9:16',duration:5,referenceMedia:[],expectedQuote:quote},'video-a')
+  await waitForIdle(runner)
+  const task = getShotVideoTask((await store.read()).items[0].videoProject.shots[0])
+  assert.equal(task.status,'failed')
+  assert.equal(task.taskId,null)
+  assert.match(task.message,/模型费用已更新，视频任务未提交/)
+})
+
+test('stopping an Agent run while pricing is in progress prevents an upstream submission', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'video-stop-before-dispatch-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const store = new Store(root)
+  await store.mutate('fixture',state=>{
+    state.items = [{id:'project',title:'Cup',creativeRuns:[{id:'batch',stop:false}],
+      videoProject:{ratio:'9:16',shots:[{prompt:'Cup',seconds:5}]}}]
+  })
+  const quote = {price:'约 ¥0.20',cost:{unit:'cny',low:200_000,high:200_000}}
+  let submissions = 0
+  const adapter = {
+    async estimate() {
+      await store.mutate('stop',state=>{ state.items[0].creativeRuns[0].stop = true })
+      return quote
+    },
+    async generate(_, _submitted, _progress, markSubmitting, beforeRequest) {
+      await markSubmitting('video-a','Cup')
+      await beforeRequest()
+      submissions++
+    },
+  }
+  const runner = new VideoRunner({store,adapter})
+  await runner.start('project',0,'stoppable-shot',undefined,
+    {prompt:'Cup',source:'Cup',ratio:'9:16',duration:5,referenceMedia:[],expectedQuote:quote},'video-a',undefined,state=>{
+      if (state.items[0].creativeRuns[0].stop) throw Object.assign(new Error('本镜已停止，生成任务尚未提交。'),{paused:true})
+    })
+  await waitForIdle(runner)
+  const item = (await store.read()).items[0]
+  const task = getShotVideoTask(item.videoProject.shots[0])
+  assert.equal(submissions,0)
+  assert.equal(task.taskId,null)
+  assert.equal(readCreativeVideoResult(item,{number:1,requestId:'stoppable-shot'}).status,'paused')
+})
+
+test('a native trial archives without making itself active when the original take is a workflow', async t => {
+  const root = await mkdtemp(join(tmpdir(),'archive-native-trial-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const store = new Store(root)
+  const prompt = 'Tea cup'
+  const file = join(root,'fixture.mp4')
+  await writeFile(file,'fixture video')
+  await store.mutate('fixture',state=>{
+    state.items = [{id:'project',title:prompt,videoProject:{ratio:'9:16',shots:[{prompt,seconds:5}]}}]
+  })
+  const runner = new VideoRunner({store,adapter:{filePath:()=>file,
+    generate:async(_,submitted)=>{
+      await submitted('testing-model','trial-task')
+      return {provider:'testing-model',taskId:'trial-task',terminal:'success',videoAttachment:{}}
+    },
+  }})
+  await runner.start('project',0,'trial-request',prompt,
+    {prompt,source:prompt,ratio:'9:16',duration:5,referenceMedia:[],keepActiveVersion:true},'testing-model')
+  await waitForIdle(runner)
+  const shot = async()=>(await store.read()).items[0].videoProject.shots[0]
+  const archived = await shot()
+  assert.equal(archived.video,undefined)
+  assert.equal(getActiveVideoVersionId(archived),undefined)
+  assert.equal(getShotVideoByRequest(archived,'trial-request').status,'ready')
+  const [version] = getShotVideoVersions(archived)
+  assert.equal(version.comparisonOnly,true)
+  await runner.selectVersion('project',0,version.id)
+  assert.equal(getActiveVideoVersionId(await shot()),version.id)
+})
 
 test('regeneration resumes after reopening and retains legacy, failed, and selected clips correctly', async () => {
   const root = await mkdtemp(join(tmpdir(), 'video-versions-'))
@@ -38,7 +132,7 @@ test('regeneration resumes after reopening and retains legacy, failed, and selec
       const taskId = `task-${submissions.length}`
       await submitted('video-a', taskId)
       if (submissions.length === 1) return { provider: 'video-a', taskId: 'task-1', needsAttention: true, message: 'waiting' }
-      if (submissions.length === 2) return { provider: 'video-a', taskId, terminal: 'failure', message: 'rejected' }
+      if (submissions.length === 2) return { provider: 'video-a', taskId, terminal: 'failure', message: '参考视频无法解码' }
       await generationGate
       return { provider: 'video-a', taskId, terminal: 'success', videoAttachment: {} }
     },
@@ -55,8 +149,15 @@ test('regeneration resumes after reopening and retains legacy, failed, and selec
   try {
     let [shot] = await getShots()
     assert.equal(getActiveVideoVersionId(shot), 'original')
-    await runner.regenerate('project', 0, { instruction: 'Keep the action and change only the light.', referenceVersionId: 'original' })
+    await store.mutate('',state=>{
+      state.items[0].creativeRuns=[{stage:'execute',steps:[{number:1,requestId:'reserved-agent-shot',status:'submitting',recipe:{kind:'video'}}]}]
+    },{undoable:false})
+    await assert.rejects(runner.regenerate('project',0,{instruction:'Competing manual request'}),/创作助手已占用这一镜/)
+    assert.equal(submissions.length,0)
+    await runner.start('project',0,'reserved-agent-shot',undefined,undefined,undefined,
+      {instruction:'Keep the action and change only the light.',referenceVersionId:'original'})
     await waitForIdle(runner)
+    await store.mutate('',state=>{state.items[0].creativeRuns[0].steps[0].status = 'completed'},{undoable:false})
     ;[shot] = await getShots()
     assert.equal(shot.video.src, originalSrc)
     assert.equal(getShotVideoTask(shot).status, 'waiting')
@@ -81,6 +182,8 @@ test('regeneration resumes after reopening and retains legacy, failed, and selec
     const [afterFailure, otherShot] = await getShots()
     assert.equal(afterFailure.video.src, originalSrc)
     assert.equal(getShotVideoTask(afterFailure).status, 'failed')
+    assert.equal(getShotVideoTask(afterFailure).taskId, 'task-2')
+    assert.equal(getShotVideoTask(afterFailure).message, '参考视频无法解码')
     assert.equal(getShotVideoVersions(afterFailure).length, 2)
     assert.equal(afterFailure.prompt, 'The original shot')
     assert.deepEqual(otherShot, other)
@@ -92,7 +195,29 @@ test('regeneration resumes after reopening and retains legacy, failed, and selec
     await waitForIdle(recoveredRunner)
     ;[shot] = await getShots()
     assert.equal(getActiveVideoVersionId(shot), replacement.id, 'keep the user selection made during generation')
+    const previousFailure = getShotVideoByRequest(shot,getShotVideoTask(afterFailure).requestId)
+    assert.equal(previousFailure.status,'failed')
+    assert.equal(previousFailure.message,'参考视频无法解码')
+    assert.equal(previousFailure.taskId,'task-2')
     assert.equal(getShotVideoVersions(shot).length, 3)
+
+    await recoveredRunner.start('project', 0, 'prepared-before-version-switch', undefined, {
+      prompt: shot.prompt, source: 'A scene', ratio: '9:16', duration: 5, activeVersionId: 'original',
+    }, 'video-a', { prompt: 'Use the prepared prompt.' })
+    await waitForIdle(recoveredRunner)
+    ;[shot] = await getShots()
+    assert.equal(getActiveVideoVersionId(shot), replacement.id, 'keep the version selected while references were being prepared')
+    assert.equal(getShotVideoVersions(shot).length, 4)
+
+    const confirmedRevision = shot.videoSelectionRevision
+    assert.equal(await recoveredRunner.selectVersion('project', 0, replacement.id), confirmedRevision + 1)
+    await recoveredRunner.start('project', 0, 'prepared-before-same-version-reselect', undefined, {
+      prompt:shot.prompt, source:'A scene', ratio:'9:16', duration:5, activeVersionId:replacement.id, selectionRevision:confirmedRevision,
+    }, 'video-a', {prompt:'Finish the prepared take.'})
+    await waitForIdle(recoveredRunner)
+    ;[shot] = await getShots()
+    assert.equal(getActiveVideoVersionId(shot), replacement.id, 'keep an explicitly reselected version even when its ID did not change')
+    assert.equal(getShotVideoVersions(shot).length, 5)
   } finally {
     finishGeneration()
     runner.stop()
@@ -101,7 +226,7 @@ test('regeneration resumes after reopening and retains legacy, failed, and selec
   }
 })
 
-test('syncing or switching versions publishes each shot only on its generation node', async () => {
+test('switching versions uses the original generation node and preserves its manually edited prompt', async () => {
   const root = await mkdtemp(join(tmpdir(), 'video-projection-'))
   try {
     const graph = { directory: join(root, 'project'), canvasId: 'main', shots: { 0: 'generator' }, textNode: 'brief', initialized: { 0: true } }
@@ -117,11 +242,12 @@ test('syncing or switching versions publishes each shot only on its generation n
       if (name === 'getAppState') return { workspaceRoot: root, connections: [{ id:'tab', state:{ directory:graph.directory, canvasId:'main' } }] }
       if (name === 'getCanvas') return { details:{ availableNodeTypes:['remote-textNode', 'remote-videoGenerationNode'].map(type => ({type})) } }
       if (name === 'findCanvasNodes') return { details:{ nodes:['brief','generator', ...(graph.videoNodes ? ['old-copy'] : [])].map(id => ({id})) } }
+      if (name === 'getCanvasNodes') return { details:{ nodes:[{ data:{ prompt:'我在画布手动改过的分镜' } }] } }
       if (name === 'getCanvasEdges') return { details:{edges:[{source:'brief',target:'generator'}]} }
       if (name === 'getNodeTools') return {details:{nodeTools:input.names.map(name => ({name}))}}
       assert.equal(name, 'nodeTools', 'sync should not create an output node')
-      if (input.name === 'node:getConfig') return {details:{config:{providerId:'deepoperation',modelId:'default'}, models:[{providerId:'deepoperation',modelId:'default'}]}}
-      if (['node:setText','node:setConfig','node:setPrompt'].includes(input.name)) return {details:{}}
+      if (input.name === 'node:getConfig') return {details:{config:{providerId:'deepoperation',modelId:'default',other:{expectedPrompt:'雨后的窗'}}, models:[{providerId:'deepoperation',modelId:'default'}]}}
+      if (input.name === 'node:setConfig') return {details:{}}
       assert.equal(input.name, 'node:setVideoVersions')
       updates.push(input)
       return {details:{}}
@@ -129,6 +255,7 @@ test('syncing or switching versions publishes each shot only on its generation n
 
     for (const activeId of ['a', 'b', 'a']) {
       shot.activeVideoVersionId = activeId
+      if (activeId === 'b') shot.prompt = '工作台上的分镜有更新'
       const data = await bridge.importStoryboard(store, item.id, {sync: activeId === 'b'})
       const board = projectBoard(item, data.graph)
       assert.deepEqual(board.cards.filter(card => card.kind === 'video').map(card => card.id), ['generator'])

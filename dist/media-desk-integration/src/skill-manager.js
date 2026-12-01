@@ -1,5 +1,5 @@
 import { Service } from '@deepseek-ai/cordis'
-import { installedSkills } from './skill-download.js'
+import { creativeSkillMetadata, installedSkills } from './skill-download.js'
 
 export function isSkillName(name) {
   return typeof name === 'string' && name.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
@@ -18,12 +18,12 @@ export async function listUserInvocableSkills(registry) {
   const installed = new Map(local.map(item => [item.name, item]))
   const result = entries.filter(item => item.invocation.userInvocable).map(({ name, description, source }) => {
     const match = source === 'user-dsh' ? installed.get(name) : undefined
-    return { name, description, source: match?.source || source, ...(match?.coverUrl ? { coverUrl: match.coverUrl } : {}) }
+    return { name, description, source: match?.source || source, ...(match?.coverUrl ? { coverUrl: match.coverUrl } : {}), ...(match?.label && {label:match.label}) }
   })
-  for (const { name, description, source, coverUrl } of local) {
+  for (const { name, description, source, coverUrl, label } of local) {
     if (registered.has(name)) continue
     registered.add(name)
-    result.push({ name, description, source, ...(coverUrl ? { coverUrl } : {}) })
+    result.push({ name, description, source, ...(coverUrl ? { coverUrl } : {}), ...(label && {label}) })
   }
   return result
 }
@@ -34,7 +34,8 @@ export async function getUserInvocableSkill(registry, name, maxContentLength = I
   if (!skill) return (await installedSkills()).find(item => item.name === name) ?? null
   if (!skill.invocation.userInvocable) return null
   if (skill.content.length > maxContentLength) throw new Error('技能内容过长，无法预览。')
-  return { name: skill.name, description: skill.description, content: skill.content, source: skill.source }
+  const metadata = /^creative-[a-f\d]{32}$/.test(name) && creativeSkillMetadata(skill.content)
+  return { name: skill.name, description: skill.description, content: skill.content, source: skill.source, ...(metadata?.label && {label:metadata.label}) }
 }
 
 export class DeepOperationSkills extends Service {

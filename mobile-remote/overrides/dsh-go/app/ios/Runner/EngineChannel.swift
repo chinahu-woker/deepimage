@@ -18,8 +18,9 @@ private final class AccountWorkspaces {
   private func fail() -> Error { NSError(domain: "deepoperation.workspace", code: 1) }
   private func exists(_ url: URL) -> Bool { fm.fileExists(atPath: url.path) }
   private func directory(_ url: URL) -> Bool {
-    guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
-    return values.isDirectory == true && values.isSymbolicLink != true
+    // Inspect the current leaf without following symlinks or reusing URL caches after a move.
+    let values = try? fm.attributesOfItem(atPath: url.path)
+    return values?[.type] as? FileAttributeType == .typeDirectory
   }
   private func stored(_ id: String) -> URL { state.appendingPathComponent("homes/" + id) }
   private func write(_ value: String, to url: URL) throws {
@@ -51,9 +52,15 @@ private final class AccountWorkspaces {
     guard valid(target), legacy == nil || valid(legacy!) else { throw fail() }
     try fm.createDirectory(at: state, withIntermediateDirectories: true)
     try recover()
+    let claimed = try owner()
+    // The packaged runtime is installed separately from the guest home.
+    // On first use, claim an empty home before the engine can start.
+    if claimed == nil && !exists(home) {
+      try fm.createDirectory(at: home, withIntermediateDirectories: false)
+    }
     guard directory(home) else { throw fail() }
-    let previous = try owner() ?? legacy ?? target
-    if !exists(active) { try write(previous, to: active) }
+    let previous = claimed ?? legacy ?? target
+    if claimed == nil { try write(previous, to: active) }
     if previous == target { return }
     let from = stored(previous), to = stored(target)
     guard !exists(from) else { throw fail() }
@@ -594,7 +601,12 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
   private lazy var lifecycle = EngineLifecycle(
     queue: queue,
     updateNative: { [weak self] foreground, continued in
-      self?.native?.updateLifecycle(foreground: foreground, continued: continued)
+      guard let self else { return }
+      self.native?.updateLifecycle(foreground: foreground, continued: continued)
+      if self.lastPhase == "running", !self.requestedStop { self.startPolling(phase: self.lastPhase) }
+      DispatchQueue.main.async { [weak self] in
+        self?.phone?.setPollingAllowed(foreground || continued)
+      }
     },
     changed: { [weak self] in self?.lifecycleChanged() },
     lostServer: { [weak self] in self?.restartAfterLostServer() })
@@ -616,6 +628,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
   private var phone: IOSPhoneBridge?
   private var phoneLive = false
   private var timer: DispatchSourceTimer?
+  private var pollMilliseconds: Int?
   private var lastPhase = "idle"
   private var lastToken = ""
   private var lastExitCode: Int?
@@ -1364,13 +1377,33 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
     emitStatus()
   }
 
-  private func startPolling() {
-    guard timer == nil else { return }
-    let source = DispatchSource.makeTimerSource(queue: queue)
-    source.schedule(deadline: .now() + 0.1, repeating: 0.1)
-    source.setEventHandler { [weak self] in self?.collect() }
-    timer = source
-    source.resume()
+  private func startPolling(phase: String = "starting") {
+    // Keep start and stop responsive. Chat traffic goes directly over the
+    // loopback link. Idle background runs catch up once when returning.
+    if phase == "running", !lifecycle.foreground, !lifecycle.continued {
+      stopPolling()
+      return
+    }
+    let milliseconds = phase == "running" ? (lifecycle.foreground ? 250 : 1000) : 100
+    guard pollMilliseconds != milliseconds else { return }
+    pollMilliseconds = milliseconds
+    let interval = DispatchTimeInterval.milliseconds(milliseconds)
+    let leeway = DispatchTimeInterval.milliseconds(milliseconds / 5)
+    if let timer {
+      timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+    } else {
+      let source = DispatchSource.makeTimerSource(queue: queue)
+      source.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+      source.setEventHandler { [weak self] in self?.collect() }
+      timer = source
+      source.resume()
+    }
+  }
+
+  private func stopPolling() {
+    timer?.cancel()
+    timer = nil
+    pollMilliseconds = nil
   }
 
   private func finishGuestStartupTemporary(phase: String) {
@@ -1445,9 +1478,10 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
       }
       return
     }
-    if !["starting", "running", "stopping"].contains(phase), let source = timer {
-      source.cancel()
-      timer = nil
+    if ["starting", "running", "stopping"].contains(phase) {
+      startPolling(phase: phase)
+    } else {
+      stopPolling()
     }
   }
 
@@ -1698,10 +1732,11 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
   }
 
   private func startPhone() {
+    let allowed = lifecycle.foreground || lifecycle.continued
     DispatchQueue.main.async { [self] in
       MainActor.assumeIsolated {
         phoneLive = true
-        phone?.startPolling()
+        phone?.setPollingAllowed(allowed)
       }
     }
   }

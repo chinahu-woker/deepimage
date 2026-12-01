@@ -71,9 +71,10 @@ export async function transcriptionTool(directory, signal) {
   return tool
 }
 
-export async function transcribeAudioFile(path, directory, signal, language) {
+export async function transcribeAudioFile(path, directory, signal, language, {timed = false, captions = false} = {}) {
   const tool = await transcriptionTool(directory, signal)
-  const { stdout } = await exec(tool, language ? ['--audio', path, language] : [path], { timeout: 180_000, signal, maxBuffer: MAX_BYTES })
+  const mode = captions ? '--captions' : timed ? '--timed-audio' : '--audio'
+  const { stdout } = await exec(tool, language ? [mode, path, language] : [path], { timeout: 180_000, signal, maxBuffer: MAX_BYTES })
   return JSON.parse(stdout)
 }
 

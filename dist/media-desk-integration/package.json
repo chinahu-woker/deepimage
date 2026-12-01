@@ -34,6 +34,10 @@
   "scripts": {
     "pack:plugin": "node scripts/build-integrated-client.mjs && node scripts/build-protected-release.mjs",
     "test:security": "node --test tests/release-security.test.cjs tests/secret-box.test.js",
+    "test:newapi": "node tests/newapi-session.test.cjs && node --test tests/newapi-relogin.test.cjs tests/newapi-auto-logout.test.cjs tests/newapi-model-refresh.test.cjs",
+    "test:agent": "node --test tests/agent-hardening.test.mjs tests/creative-router.test.mjs tests/canvas-agent.test.mjs tests/project-turn-queue.test.mjs tests/unified-agent.test.mjs tests/freecut-video-edit.test.mjs",
+    "test:core": "node tests/newapi-session.test.cjs && node --test tests/release-security.test.cjs tests/secret-box.test.js tests/updater.test.cjs tests/official-skills.test.cjs tests/image-tool-guidance.test.cjs tests/newapi-relogin.test.cjs && npm run test:agent",
+    "build:freecut": "node scripts/buildFreeCut.mjs",
     "build:client": "node scripts/build-integrated-client.mjs",
     "prepack": "node -e \"throw new Error('Use npm run pack:plugin for signed protected releases.')\""
   },
@@ -111,7 +115,8 @@
     "sense-now": "https://codeload.github.com/canyueY/sense-now/tar.gz/dc327eb7424898650675bb79731f626a5869c32b",
     "word-extractor": "1.0.4",
     "yaml": "^2.9.1",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "yazl": "3.3.1"
   },
   "pnpm": {
     "overrides": {

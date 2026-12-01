@@ -1,8 +1,10 @@
 import { Loading } from './loading.jsx'
 // 数据复盘。
 import React from 'react'
-import { dispatchOps, fetchInsights, getDesk, request, learnSkills, openItem, openToonflowView, setDesk, toast, useDesk } from './desk.js'
+import { dispatchOps, fetchInsights, getDesk, request, learnSkills, openItem, openToonflowView, setDesk, showTopicPlanning, toast, useDesk } from './desk.js'
 import { ConnectDialog } from './connect.jsx'
+import { TopicPlanning } from './planning.jsx'
+import { publishingAccountProfile } from '../src/editorial-profile.js'
 import { EN } from './en/index.js'
 import { lang, plural, t, useLang } from './i18n.js'
 import { Icon, Segmented } from './ui.jsx'
@@ -152,6 +154,7 @@ function CommunityExplore() {
   const [url, setUrl] = React.useState('')
   const [error, setError] = React.useState('')
   const [attempt, retry] = React.useReducer(n => n + 1, 0)
+  const frame = React.useRef(null)
   React.useEffect(() => {
     let active = true
     setError('')
@@ -160,19 +163,47 @@ function CommunityExplore() {
     }).catch(cause => { if (active) setError(cause.message) })
     return () => { active = false }
   }, [attempt])
+  React.useEffect(() => {
+    if (!url) return
+    const origin = new URL(url).origin
+    const receive = async event => {
+      if (event.source !== frame.current?.contentWindow || event.origin !== origin || event.data?.type !== 'deepoperation:clone-explore') return
+      const { id, projectId } = event.data
+      if (typeof id !== 'string' || !id || id.length > 80 || typeof projectId !== 'string' || !projectId.trim() || projectId.length > 200) return
+      const reply = error => event.source.postMessage({ type: 'deepoperation:explore-cloned', id, error }, origin)
+      try {
+        const { item, canUndo } = await request('toonflow/clone-explore', { projectId })
+        setDesk(current => ({ canUndo, state: { ...current.state, items: current.state.items.some(row => row.id === item.id)
+          ? current.state.items : [item, ...current.state.items] } }))
+        reply('')
+        const current = getDesk()
+        if (event.source === frame.current?.contentWindow && current.view === 'insights' && current.insightsSection === 'explore' && !current.focusId) {
+          setDesk({ view: 'home' })
+          openItem(item.id)
+        }
+        toast(t('已添加到创作项目'))
+      } catch (error) { reply(error.message) }
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [url])
   if (error) return <div role="alert">{error} <button type="button" className="md-btn" onClick={retry}>{t('重试')}</button></div>
-  return url ? <iframe className="md-explore-frame" title={t('探索作品')} src={url} allow="clipboard-write; fullscreen" referrerPolicy="no-referrer" />
+  return url ? <iframe ref={frame} className="md-explore-frame" title={t('探索作品')} src={url} allow="clipboard-write; fullscreen" referrerPolicy="no-referrer" />
     : <Loading label={t('正在加载作品…')} />
 }
 
 export function InsightsView() {
   useLang()
-  const [section, setSection] = React.useState('metrics')
+  const section = useDesk(s => s.insightsSection)
   return <div className="md-board-page md-review-page">
-    <Segmented label={t('复盘视图')} value={section} onChange={setSection} options={[
-      { value: 'metrics', label: t('数据复盘') }, { value: 'explore', label: t('探索') },
+    <Segmented label={t('复盘视图')} value={section} onChange={insightsSection => setDesk({ insightsSection, planningDestination: null })} options={[
+      { value: 'metrics', label: t('数据复盘') }, { value: 'planning', label: t('选题策划') }, { value: 'explore', label: t('探索') },
     ]} />
-    <div className="md-review-panel">{section === 'explore' ? <CommunityExplore /> : <InsightsMetrics />}</div>
+    <div className="md-review-panel">
+      {section === 'metrics' ? <InsightsMetrics /> : null}
+      {section === 'explore' ? <CommunityExplore /> : null}
+      <TopicPlanning hidden={section !== 'planning'} />
+    </div>
   </div>
 }
 
@@ -181,10 +212,11 @@ function metricDetails(row) {
     .map(([key, label]) => t(label, { n: compact(row[key]) })).join(' · ')
 }
 
-function SyncAccounts({ accounts }) {
+function SyncAccounts({ accounts, planningAccounts }) {
   if (!accounts.length) return null
   return <ul className="md-review-sync" aria-label={t('账号同步状态')} aria-live="polite">
     {accounts.map(account => {
+      const planningAccount = !account.identityPending && publishingAccountProfile(planningAccounts, account.key, account.platform, account.owner)
       const at = account.fetchedAt && new Date(account.fetchedAt).toLocaleString(lang() === 'en' ? 'en' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       let status = t('等待同步')
       if (account.status === 'syncing') status = t('正在同步…')
@@ -195,6 +227,7 @@ function SyncAccounts({ accounts }) {
         {account.status === 'ready' && account.partial ? ' · ' + t(account.platform === '小红书' ? '主页已加载笔记' : '仅部分作品') : ''}
         {account.unmeasured > 0 && <small>{t('{n} 篇作品暂无指标', { n: account.unmeasured })}</small>}
         {at ? <small>{t('上次同步 {time}', { time: at })}{Number.isFinite(account.followers) ? ' · ' + t('{n} 粉丝', { n: compact(account.followers) }) : ''}{Number.isFinite(account.interactions) ? ' · ' + t('{n} 获赞与收藏', { n: compact(account.interactions) }) : ''}</small> : null}
+        {planningAccount ? <button type="button" className="md-pill is-small" onClick={() => showTopicPlanning(planningAccount.id)}>{t('查看推荐')}</button> : null}
       </li>
     })}
   </ul>
@@ -203,6 +236,7 @@ function SyncAccounts({ accounts }) {
 function InsightsMetrics() {
   useLang()
   const items = useDesk(s => s.state.items)
+  const accounts = useDesk(s => s.state.accounts)
   const metrics = useDesk(s => s.state.metrics)
   const skills = useDesk(s => s.state.skills)
   const [data, setData] = React.useState(null)
@@ -260,7 +294,7 @@ function InsightsMetrics() {
   const barKey = data.rankBy
   const maxBar = Math.max(1, ...data.platforms.map(p => p[barKey]))
   const syncing = starting || data.syncAccounts.some(account => account.status === 'syncing')
-  const syncStatus = <>{syncError ? <p role="alert">{syncError} <button className="md-pill" onClick={syncNow}>{t('重试')}</button></p> : null}<SyncAccounts accounts={data.syncAccounts} />{error ? <p role="alert">{error} <button className="md-pill" onClick={refresh}>{t('重试')}</button></p> : null}</>
+  const syncStatus = <>{syncError ? <p role="alert">{syncError} <button className="md-pill" onClick={syncNow}>{t('重试')}</button></p> : null}<SyncAccounts accounts={data.syncAccounts} planningAccounts={accounts} />{error ? <p role="alert">{error} <button className="md-pill" onClick={refresh}>{t('重试')}</button></p> : null}</>
   const dialog = connecting ? <ConnectDialog onClose={() => setConnecting(false)} /> : null
   const best = data.top[0]
   const bestItem = best && items.find(i => i.id === best.id)

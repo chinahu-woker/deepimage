@@ -1,6 +1,6 @@
 import { authorH3Prompt, isH3VideoModel, H3_WRITING_GUIDE } from './h3-video-prompt.js'
 import { referenceLimitError } from './reference-limits.js'
-import { arkCanvasAudio, arkCanvasReferences } from './video-pricing.js'
+import { arkCanvasAudio, arkCanvasReferences, isWanMixedVideo } from './video-pricing.js'
 
 // A generation timeout is not a failed generation. Only definite rejections or
 // terminal failures may advance to another model; GET retries keep the task ID.
@@ -31,15 +31,19 @@ function wanReferenceInput(model, refs = []) {
     if (/-(?:i2v|kf2v|s2v)(?:-|$)/.test(model)) throw new Error('所选万相型号需要参考素材。')
     return undefined
   }
-  if (!refs.every(ref => ref.kind === 'image' && typeof ref.url === 'string' && ref.url)) throw new Error('当前万相画布模式仅支持图片参考。')
   const [first, last] = refs
-  const multi = /^wan3\.0-video(?:-prime)?$/.test(model)
+  const multi = isWanMixedVideo(model)
   const frames = /^wan2\.7-i2v|^wan2\.2-kf2v/.test(model)
-  if (frames || (multi && refs.some(ref => ref.role))) {
+  if (!refs.every(ref => typeof ref.url === 'string' && ref.url && (ref.kind === 'image' ||
+      (multi && ['video', 'audio'].includes(ref.kind) && /^https:\/\//i.test(ref.url))))) throw new Error('所选万相型号无法接收当前参考素材。')
+  if (multi && refs.some(ref => ref.role) && (refs.length !== 2 || refs.some(ref => ref.kind !== 'image') || first.role !== 'first_frame' || last.role !== 'last_frame')) {
+    throw new Error('首尾帧需要按顺序提供两张图片。')
+  }
+  if (multi) return { media: refs.map(ref => ({ type: ref.role || `reference_${ref.kind}`, url: ref.url })) }
+  if (frames) {
     if (refs.length > 2 || (first.role && first.role !== 'first_frame') || (last?.role && last.role !== 'last_frame')) throw new Error('请按首帧、尾帧顺序添加图片。')
     return { first_frame_url: first.url, ...(last ? { last_frame_url: last.url } : {}) }
   }
-  if (multi) return { media: refs.map(ref => ({ type: 'reference_image', url: ref.url })) }
   if (/-i2v(?:-|$)/.test(model) && refs.length === 1) return { img_url: first.url }
   throw new Error('该万相型号不支持当前参考图片组合。')
 }
@@ -66,6 +70,9 @@ export function makeVideoBody(provider, args, interpolate) {
     const metadata = references ? { content: references } : {}
     if (wan) {
       const input = wanReferenceInput(provider.model, args.referenceMedia)
+      if (isWanMixedVideo(provider.model) && args.referenceMedia?.filter(ref => ref.kind === 'video').reduce((sum, ref) => sum + ref.duration, 0) + args.duration > 30) {
+        throw new Error('万相 3.0 的参考视频和输出视频合计最多 30 秒。')
+      }
       if (input) metadata.input = input
     }
     if (/^wanx?\d/i.test(provider.model) && (args.ratio || typeof args.generateAudio === 'boolean')) {

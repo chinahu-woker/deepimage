@@ -5,8 +5,8 @@ import { join, resolve, sep } from 'node:path'
 import { mkdir, mkdtemp, readFile, readdir, lstat, rename, rm, writeFile } from 'node:fs/promises'
 import yauzl from 'yauzl'
 import { parseDocument } from 'yaml'
+import { WEBSITE_ORIGIN as origin } from './endpoints.js'
 
-const origin = 'https://deepoperation.aikna.cn'
 const maxArchive = 20 * 1024 * 1024
 const maxUnpacked = 50 * 1024 * 1024
 const markerName = '.deepoperation-skill.json'

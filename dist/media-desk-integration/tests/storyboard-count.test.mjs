@@ -27,6 +27,43 @@ test('automatic planning preserves the model’s variable number of shots', asyn
   }
 })
 
+test('original storyboards bind only supplied references and propose continuity only between eligible shots', async () => {
+  const joinPrevious = {type:'continuous',reason:'接续壶嘴倾斜时尚未落下的水流'}
+  const payload = {narrationAdvice:{reason:'旁白交代片尾营业时间'},visualDesign:{direction:'暖色',assets:[
+    {key:'owner',kind:'character',name:'店主',description:'穿深蓝围裙',referenceKey:'图1'},
+    {key:'shop',kind:'scene',name:'茶店',description:'木窗',referenceKey:'视频1'},
+  ]},shots:[
+    {visual:'桌上拿起茶壶',prompt:'拿起茶壶',joinPrevious,visualRefs:['owner'],referenceKeys:['图1','音频1']},
+    {visual:'接着倒茶',prompt:'接着倒茶',joinPrevious,visualRefs:['owner','shop'],audioReferenceKeys:['音频1','未知','音频1','图1']},
+    {visual:'切到店外招牌',prompt:'拍店外招牌',voice:'营业时间是下午两点。',audioReferenceKeys:[]},
+  ]}
+  const args = {state,item,settings,options:{seconds:5},media:{sources:[
+    {key:'图1',kind:'image',title:'店主照片',id:'image-id'},
+    {key:'视频1',kind:'video',title:'视频参考',id:'video-id'},
+    {key:'音频1',kind:'audio',title:'倒茶声',duration:2,id:'audio-id'},
+  ]},callText:async ({user,system})=>{
+    assert.match(user,/<audioReferenceCatalog>.*倒茶声/)
+    assert.doesNotMatch(user,/audio-id/)
+    assert.match(system,/referenceKey（如「图2」）/)
+    return {text:JSON.stringify(payload)}
+  }}
+  const plan = await createVideoStoryboard(args)
+  assert.deepEqual(plan.visualBindings,{owner:'image-id'})
+  assert.deepEqual(plan.materialBindings,{1:['image-id'],2:[],3:[]})
+  assert.deepEqual(plan.audioBindings,{1:[],2:['audio-id'],3:[]})
+  assert.deepEqual(plan.shots.map(row=>row.continueFromPrevious),[undefined,true,undefined])
+  assert.equal(plan.shots[1].continuityReason,joinPrevious.reason)
+  assert.equal(plan.narrationReason,payload.narrationAdvice.reason)
+  for (const update of [{options:{seconds:5,direction:'每镜独立生成'}},{existingStoryboard:plan}]) {
+    const revised = await createVideoStoryboard({...args,...update})
+    assert.ok(revised.shots.every(shot=>!shot.continueFromPrevious))
+  }
+  const muted = await createVideoStoryboard({...args,callText:async()=>({text:JSON.stringify({
+    ...payload,shots:payload.shots.map(({voice,...shot})=>shot),
+  })})})
+  assert.equal(muted.narrationReason,undefined)
+})
+
 test('one-click production does not pad or truncate automatically planned shots', async () => {
   for (const count of [2, 9]) {
     const data = structuredClone(state)

@@ -4,6 +4,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'app_info.dart';
 import 'artifact_files.dart' show imageSnapshotHost;
 import 'composer_quote.dart';
 import 'connection_state.dart';
@@ -14,6 +15,7 @@ import 'image_snapshots.dart';
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
 import 'sessions_state.dart';
+import 'studio_chat_preview.dart';
 
 /// Test seam; production always uses the authenticated Host bridge, never
 /// direct phone filesystem access or archive as a substitute for deletion.
@@ -141,6 +143,10 @@ class SessionDeletionController extends Notifier<bool> {
     final identity = ref.read(readListIdentityProvider);
     final snapshots = ref.read(imageSnapshotsProvider);
     final snapshotHost = imageSnapshotHost(owner.connection);
+    final previewAccount = AppInfo.studioLocalRuntime && owner.host.isLocal
+        ? ref.read(studioAccountScopeProvider)
+        : null;
+    final previews = previewAccount == null ? null : ref.read(studioChatPreviewStoreProvider);
     state = true;
     try {
       if (!owned()) return const SessionDeletionResult(retired: true);
@@ -158,6 +164,9 @@ class SessionDeletionController extends Notifier<bool> {
         try {
           if (!owned()) break;
           await backend.delete(client, id);
+          if (previews != null && previewAccount != null) {
+            unawaited(previews.forget((account: previewAccount, session: id)));
+          }
           // Disk cleanup must not delay an acknowledged deletion or the next
           // item in the batch. It belongs to the captured Host, even if retired.
           unawaited(

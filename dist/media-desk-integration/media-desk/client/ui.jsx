@@ -3,6 +3,7 @@ import React from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { setDesk, undo, useDesk } from './desk.js'
 import { t } from './i18n.js'
+import { coverCandidatesOf } from './util.js'
 
 export function HelpTip({ label, text, portal = true }) {
   if (!text) return null
@@ -202,4 +203,35 @@ export function Empty({ title, hint, action }) {
       {action}
     </div>
   )
+}
+
+export function CoverMedia({ item, fallback = null }) {
+  const candidates = React.useMemo(() => coverCandidatesOf(item), [item])
+  const signature = candidates.map(row => `${row.kind}:${row.src}`).join('|')
+  const [index, setIndex] = React.useState(0)
+  const [visible, setVisible] = React.useState(() => typeof IntersectionObserver !== 'function')
+  const hostRef = React.useRef(null)
+  React.useEffect(() => { setIndex(0) }, [signature])
+  const current = candidates[index]
+  React.useEffect(() => {
+    if (visible || current?.kind !== 'video' || typeof IntersectionObserver !== 'function') return
+    const node = hostRef.current
+    if (!node) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '120px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [visible, current?.kind, signature])
+  if (!current) return fallback
+  const advance = () => setIndex(prev => prev + 1)
+  if (current.kind === 'video') {
+    if (!visible) return <span ref={hostRef} className="md-cover-placeholder" aria-hidden="true" />
+    const src = current.src.includes('#') ? current.src : `${current.src}#t=0.1`
+    return <video src={src} muted playsInline preload="metadata" draggable={false} onError={advance} />
+  }
+  return <img src={current.src} alt="" loading="lazy" draggable={false} onError={advance} />
 }

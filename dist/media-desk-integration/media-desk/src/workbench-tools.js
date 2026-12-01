@@ -47,8 +47,8 @@ const domains = {
     actions: { models: 'GET models', preferences: 'GET settings', update: 'settings', test_image: 'settings/test' },
   },
   canvas: {
-    description: 'Start the local canvas, synchronize project documents, storyboard and assets (id, sync, syncMaterials), or generate a bound video node (id, index). For all interactive canvas functions including nodes, groups, connections, layout and editing use workbench_project_chat.',
-    actions: { start: 'toonflow/start', sync: 'toonflow/import', generate: 'toonflow/generate' },
+    description: 'Start the local canvas service or generate a video for a shot in the current project (id, index). Use workbench_project_chat to read or edit that project’s canvas, nodes, groups and timeline.',
+    actions: { start: 'toonflow/start', generate: 'toonflow/generate' },
   },
 }
 

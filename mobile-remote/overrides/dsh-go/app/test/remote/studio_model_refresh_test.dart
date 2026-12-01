@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,11 +9,13 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/providers_state.dart';
 import 'package:dsh_app/state/read_list_cache.dart';
+import 'package:dsh_app/state/studio_account_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart';
 import 'package:dsh_app/ui/providers/providers_page.dart';
 import 'package:dsh_app/ui/studio/studio_relay_config.dart';
 import 'package:dsh_app/ui/studio/studio_model.dart';
+import 'package:dsh_app/ui/studio/studio_newapi.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -222,6 +225,87 @@ void main() {
     expect(carrier.argsOf('credentials/set'), hasLength(2));
   });
 
+  test('a working model stays ready while its saved grant is being reread', () async {
+    const grant = StudioModelSettings(key: 'fixture-key', model: 'fixture-chat');
+    Completer<StudioModelSettings?>? reload;
+    final saved = FutureProvider<StudioModelSettings?>((_) async => reload == null ? grant : await reload.future);
+    const selection = ModelSelection(provider: studioRelayRoute, model: 'fixture-chat');
+    const catalog = ModelCatalog(
+      defaultSelection: selection,
+      routableProviders: [studioRelayRoute],
+      groups: [
+        ProviderGroup(studioRelayRoute, 'Model service', [
+          ModelInfo(provider: studioRelayRoute, id: 'fixture-chat', name: 'Fixture Chat'),
+        ]),
+      ],
+      failures: [],
+    );
+    final container = ProviderContainer.test(
+      overrides: [
+        studioLoginModelProvider.overrideWith((ref) => ref.watch(saved)),
+        studioEngineModelSetupProvider.overrideWithValue(const AsyncData(true)),
+        studioEngineMediaSetupProvider.overrideWithValue(const AsyncData(false)),
+        customProvidersProvider.overrideWithValue(const AsyncData(null)),
+        modelListViewProvider.overrideWithValue(
+          const ReadListView(value: catalog, readOnly: false, status: ReadListStatus.current),
+        ),
+      ],
+    );
+    await container.read(saved.future);
+    container.read(studioModelSyncProvider.notifier).complete(changed: true);
+    expect(container.read(studioRelayReadyProvider), isTrue);
+    reload = Completer();
+    container.invalidate(saved);
+    expect(container.read(studioLoginModelProvider).isLoading, isTrue);
+    expect(container.read(studioRelayReadyProvider), isTrue);
+    reload.complete(grant);
+  }, skip: !studioDirectAccountEnabled);
+
+  test('phone model setup retries a settings revision conflict with a fresh read', () async {
+    SharedPreferences.setMockInitialValues({});
+    final carrier = FakePluginCarrier();
+    final client = DshClient.withCarrier(carrier);
+    var revision = 1;
+    Map<String, Object?> section() => {
+      'ns': piAiSettingsNs,
+      'revision': revision,
+      'value': {'providers': <String, Object?>{}},
+    };
+    carrier.handlers['settings/describe'] = (_) => {
+      'writable': true,
+      'namespaces': [section()],
+    };
+    carrier.handlers['settings/mutate'] = (args) {
+      if (revision == 1) {
+        revision++;
+        throw const DshRemoteException('settings/conflict', 'Fixture revision changed');
+      }
+      expect(args['expectedRevision'], revision);
+      return section();
+    };
+    carrier.handlers['credentials/set'] = (_) => null;
+    final container = ProviderContainer.test(
+      overrides: [
+        studioWorkspaceAccessProvider.overrideWith((_) async => true),
+        studioAccountScopeProvider.overrideWithValue('fixture-account'),
+        localConnectionProvider.overrideWith(() => _LocalConnection(HostConnection(client: client, isLocal: true))),
+        studioLoginModelProvider.overrideWithValue(
+          const AsyncData(StudioModelSettings(key: 'fixture-key', model: 'fixture-chat')),
+        ),
+        modelCatalogProvider.overrideWith((_) async => null),
+        customProvidersProvider.overrideWith((_) async => null),
+      ],
+    );
+    addTearDown(client.close);
+    await container.read(studioWorkspaceAccessProvider.future);
+    await container.read(localConnectionProvider.future);
+    final subscription = container.listen(studioEngineModelSetupProvider, (_, _) {});
+    addTearDown(subscription.close);
+    expect(await container.read(studioEngineModelSetupProvider.future), isTrue);
+    expect(carrier.argsOf('settings/mutate').map((args) => args['expectedRevision']), [1, 2]);
+    expect(carrier.argsOf('credentials/set'), hasLength(1));
+  });
+
   test('media sync only enables authorized models and selects required wire formats', () async {
     SharedPreferences.setMockInitialValues({});
     final carrier = FakePluginCarrier();
@@ -420,6 +504,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.offset, closeTo(offset, 0.1));
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Fixture');
+    await tester.enterText(find.byType(TextField), 'Fixture 13');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byWidgetPredicate((widget) => widget is Text && widget.data == 'Fixture 13'));
+    await tester.pumpAndSettle();
+    expect(find.text('模型：Fixture 13'), findsOneWidget);
     // A different connection cannot inherit this browsing snapshot.
     view = const ReadListView(value: null, readOnly: true, status: ReadListStatus.updating);
     scope = Object();

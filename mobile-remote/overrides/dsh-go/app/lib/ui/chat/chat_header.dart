@@ -39,7 +39,7 @@ class HeaderStatus {
 
 /// 聊天顶栏:**没有整条色带**,只有几枚浮动玻璃件;
 /// 内容滚到下面时才浮现一层页面色渐隐,与二级页面同一套做法。
-/// 打开着对话时最右是「新对话」圆键,与 ≡ 镜像。对话有进行中的自动化任务时,
+/// 右侧快捷键与 ≡ 镜像。对话有进行中的自动化任务时,
 /// 标题胶囊的尾端是一颗与它同心的时钟键([HeaderScheduleCap])。
 ///
 /// ```
@@ -61,6 +61,7 @@ class ChatHeader extends ConsumerStatefulWidget {
     this.drawerOwnsMark = false,
     this.onTitleTap,
     this.onNewChat,
+    this.onBrowseTrends,
     this.onCall,
     this.headerAction,
     this.onOptions,
@@ -82,6 +83,7 @@ class ChatHeader extends ConsumerStatefulWidget {
   final bool drawerOwnsMark;
   final VoidCallback? onTitleTap;
   final VoidCallback? onNewChat;
+  final VoidCallback? onBrowseTrends;
 
   /// 「语音通话」 with this conversation; the key sits before 新对话's.
   final VoidCallback? onCall;
@@ -143,6 +145,10 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     final studio = themeStyle.isStudio;
     final studioInset = studio ? StudioDrawerMark.insetOf(context) : 12.0;
     final headerButtonStyle = themeStyle.headerGlass(colors);
+    final browse = widget.onBrowseTrends;
+    final shortcut = browse ?? widget.onNewChat;
+    final shortcutIcon = browse != null ? AppIcons.chart : AppIcons.newChat;
+    final shortcutLabel = browse != null ? l10n.studioTrendsBrowse : l10n.commonNewChat;
     final top = MediaQuery.paddingOf(context).top;
     final barHeight = ChatHeader.barHeightOf(context);
     final pillHeight = ChatHeader.pillHeightOf(context);
@@ -357,9 +363,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                       null => null,
                     },
                   ),
-                  // 语音通话, then 新对话: it mirrors the menu key and is gone on
-                  // the new-chat screen. On a wide window the key that unfolds
-                  // 对话详情 follows them.
+                  // Voice and the shortcut share the right side with the detail key on wide windows.
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -392,31 +396,31 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                         ),
                       SmoothSize(
                         duration: AppMotion.of(context, AppMotion.quick),
-                        child: widget.onNewChat == null
+                        child: shortcut == null
                             ? const SizedBox.shrink()
                             : Padding(
                                 padding: EdgeInsets.only(left: studio ? 0 : HeaderTrailingSlot.gap),
                                 child: SizedBox(
-                                  key: const ValueKey('chat-new-chat'),
+                                  key: ValueKey(browse != null ? 'chat-trends' : 'chat-new-chat'),
                                   width: studio ? 34 : 44,
                                   height: 44,
                                   child: studio
                                       ? IconButton(
                                           style: _studioActionStyle,
-                                          tooltip: l10n.commonNewChat,
-                                          onPressed: widget.onNewChat,
-                                          icon: const Icon(AppIcons.newChat, size: 20),
+                                          tooltip: shortcutLabel,
+                                          onPressed: shortcut,
+                                          icon: Icon(shortcutIcon, size: 20),
                                         )
                                       : GlassSurface(
                                           tier: GlassTier.chrome,
                                           style: headerButtonStyle,
                                           circle: true,
                                           grouped: true,
-                                          onTap: widget.onNewChat,
+                                          onTap: shortcut,
                                           child: Tooltip(
-                                            message: l10n.commonNewChat,
+                                            message: shortcutLabel,
                                             child: Center(
-                                              child: Icon(AppIcons.newChat, size: 22, color: colors.onSurface),
+                                              child: Icon(shortcutIcon, size: 22, color: colors.onSurface),
                                             ),
                                           ),
                                         ),

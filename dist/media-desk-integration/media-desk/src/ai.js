@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { creativeMaterialContext } from './creative-materials.js'
 import { CREATIVE_SKILL_GUIDANCE } from './creative-skills.js'
 import { VIDEO_EVIDENCE_RULES, VIDEO_POST_GROUNDING } from './video-evidence.js'
+import { RELAY_ORIGIN } from '../../src/endpoints.js'
 
 /**
  * 插件在会话之外调模型，自己带一个会话标识。有些网关（如 opencode-go）按会话路由，
@@ -51,7 +52,7 @@ export function currentTextRoute(ctx, selection) {
   const hasModel = profile => profile?.models?.some(model => model.id === selection.model)
   if (hasModel(providers[selection.provider])) return selection
   const next = Object.entries(providers).find(([, profile]) => profile?.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + owner &&
-    ['https://token.aikna.cn', 'https://token.aikna.cn/v1', 'https://token.aikna.cn/v1beta'].includes(profile.baseURL) && hasModel(profile))
+    [RELAY_ORIGIN, `${RELAY_ORIGIN}/v1`, `${RELAY_ORIGIN}/v1beta`].includes(profile.baseURL) && hasModel(profile))
   return next ? { ...selection, provider: next[0] } : selection
 }
 
@@ -69,7 +70,7 @@ export function modelInfo(ctx, selection = undefined) {
  * @param {{system: string, user: string, maxTokens?: number, signal?: AbortSignal, onText?: (delta: string) => void, light?: boolean, sessionId?: string, referenceImage?: {data: Buffer, mediaType: string}, referenceImages?: {data: Buffer, mediaType: string, label?: string}[], requireImages?: boolean, requireComplete?: boolean}} request - 请求。
  * @returns {Promise<{text: string, model: string, referenceImageUsed?: boolean}>} 完整文本与模型名。
  */
-export async function callModel(ctx, { system, user, maxTokens = 4000, signal, onText, light = false, sessionId = PLUGIN_SESSION_ID, referenceImage, referenceImages, requireImages = false, requireComplete = false }) {
+export async function callModel(ctx, { system, user, maxTokens = 4000, signal, onText, light = false, sessionId = PLUGIN_SESSION_ID, referenceImage, referenceImages, requireImages = false, requireComplete = false, beforeStream }) {
   const info = modelInfo(ctx)
   if (!info) throw new Error(tr('当前没有可用模型'))
   const llm = ctx.get('llm')
@@ -107,6 +108,7 @@ export async function callModel(ctx, { system, user, maxTokens = 4000, signal, o
       referenceImageUsed = content.length > 1
     }
     let text = ''
+    if (beforeStream) await beforeStream()
     for await (const chunk of call.stream({
       ...call.config,
       system: currentLang() === 'en' ? `${system}\n${ENGLISH_DIRECTIVE}` : system,
@@ -157,10 +159,16 @@ export async function readModelAction(ctx, request, field, infer = callModel) {
     request.signal?.throwIfAborted()
     const body = result.text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
     try {
-      const action = JSON.parse(body)
+      let action
+      try {
+        action = JSON.parse(body)
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        action = extractJson(result.text)
+      }
       if (action && !Array.isArray(action) && typeof action[field] === 'string') return { ...result, action }
     } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error
+      if (!(error instanceof SyntaxError) && error.message !== tr('模型没有返回 JSON')) throw error
     }
   }
   throw new Error('模型连续两次未返回有效的操作指令。请重试，并通过画布查看已执行的步骤。')

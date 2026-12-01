@@ -6,6 +6,7 @@ import { NewApi } from './newapi.js'
 import { ApiError,hash,secret,equal } from './store.js'
 import { AdminRepository,configFields,reportsSchema,type RelayAdminConfig,type RequestLog } from './admin-repository.js'
 import { ManagedSearch } from './managed-search.js'
+import { ManagedTrends } from './managed-trends.js'
 
 type Session={access:string;csrf:string;expires:number;owner:string}
 const write=(res:ServerResponse,status:number,value:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))}
@@ -20,6 +21,7 @@ async function input(req:IncomingMessage,max=65536){
 const patchSchema=z.object({revision:z.number().int().min(0),values:z.object(configFields).partial().strict(),clearSecrets:z.array(z.string()).max(20).default([])}).strict()
 export class RelayAdministration {
   private search:ManagedSearch
+  private trends=new ManagedTrends()
   private sessions=new Map<string,Session>()
   private rate=new Map<string,{count:number;until:number}>()
   private pending=new Set<Promise<unknown>>()
@@ -90,6 +92,13 @@ export class RelayAdministration {
       res.setHeader('Cache-Control','no-store')
       write(res,200,await this.search.configuration(access));return true
     }
+    if(method==='GET'&&path==='/api/v1/workbench/trends'){
+      this.limited(`workbench-trends:${address}`,60)
+      const access=token(req);if(!access)throw new ApiError('AUTH_INVALID',401)
+      await this.newApi.profile(access)
+      const {revision,value}=await this.repository.config()
+      write(res,200,await this.trends.list(revision,value));return true
+    }
     const search=/^\/api\/v1\/mobile\/web\/(search|fetch)$/.exec(path)
     if(method==='POST'&&search){
       this.limited(`search-ip:${address}`,120)
@@ -141,7 +150,7 @@ export class RelayAdministration {
 }
 
 const loggedRoutes=new Set(['/health','/ready','/admin','/admin/','/admin/app.js','/admin/style.css',
-'/api/v1/mobile/search-config','/api/v1/mobile/web/search','/api/v1/mobile/web/fetch',
+'/api/v1/mobile/search-config','/api/v1/mobile/web/search','/api/v1/mobile/web/fetch','/api/v1/workbench/trends',
 '/api/v1/auth/oauth/providers','/api/v1/auth/login','/api/v1/auth/newapi/login','/api/v1/auth/newapi/verify','/api/v1/auth/newapi/exchange','/api/v1/auth/me','/api/v1/auth/refresh','/api/v1/cloud/authorize','/api/v1/cloud/chat','/api/v1/devices','/api/v1/devices/register','/api/v1/pairings','/api/v1/pairings/claim','/api/v1/metrics','/api/v1/diagnostics/reports','/api/v1/mobile/push-config',
 '/api/admin/v1/auth/login','/api/admin/v1/auth/verify','/api/admin/v1/auth/logout','/api/admin/v1/session','/api/admin/v1/overview','/api/admin/v1/logs','/api/admin/v1/errors','/api/admin/v1/config']);
 export function safeLogRoute(raw:string){

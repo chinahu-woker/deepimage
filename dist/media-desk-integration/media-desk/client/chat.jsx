@@ -1,12 +1,29 @@
+import { CreativeRunCard } from './creativeRunCard.jsx'
+import { CreativeTaskProgress } from './creativeTasks.jsx'
+import { CreativeBriefBatch } from './creativeBriefBatch.jsx'
+import { BriefDeliveryLink } from './creativeBriefDelivery.jsx'
+import { CreativeBriefQuestion } from './creativeBriefQuestion.jsx'
+import { CreativeImageSet } from './creativeImageSet.jsx'
+import { CreativeAudioProduction } from './creativeAudioProduction.jsx'
+import { WorkflowChainCard } from './workflowChainCard.jsx'
+import { CreativeSkillDraft } from './creativeSkillDraft.jsx'
+import { campaignPackageHref } from './creativeCampaign.jsx'
+import { FreeCutDraft } from './freeCutDraft.jsx'
+import { FreeCutVideoEdit } from './freeCutVideoEdit.jsx'
+import { CanvasPhotoEdit } from './canvasPhotoEdit.jsx'
+import { ShotTakePlayers } from './shotTakeHistory.jsx'
+import { VisualDraft } from './visualDraft.jsx'
 import { Loading } from './loading.jsx'
-import { chatKey, inConversation } from '../src/project-chat.js'
+import { chatKey, inConversation, matchesTaskDestination } from '../src/project-chat.js'
 import { getShotVideoTask } from '../src/video-versions.js'
-import { documentReferenceError } from '../../src/reference-limits.js'
-import { MentionEditor, UserMessageBody } from './mention-editor.jsx'
+import { documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
+import { MaterialThumbnail, MentionEditor, UserMessageBody } from './mention-editor.jsx'
 import { mentionToken, mentionPattern, expandMentions } from '../src/material-mention.js'
 // 侧边对话：一句话改一切。解析和执行都在 Host，这里只负责展示回执。
 import React from 'react'
-import { clearChat, getDesk, openItem, sendChat, setDesk, undo, useDesk, watchProjectChat } from './desk.js'
+import { FreeCutDeliveryExport } from './freeCutDeliveryExport.jsx'
+import { FreeCutSubtitle } from './freeCutSubtitle.jsx'
+import { clearChat, getDesk, openItem, openProjectChat, request, sendChat, setDesk, toast, undo, useDesk, watchProjectChat } from './desk.js'
 import { ResendMessage } from './resend-message.jsx'
 import { QueuedMessages } from './queued-messages.jsx'
 import { ProjectFeedback } from './project-feedback.jsx'
@@ -53,16 +70,195 @@ function Receipt({ receipt, onReceipt }) {
   </div>
 }
 
-function Message({ message, canUndoThis, onReceipt, onEdit, editor, resume }) {
+function RoughCut({message}) {
+  const [opening,setOpening] = React.useState(false)
+  const [error,setError] = React.useState('')
+  const pending = React.useRef(false)
+  async function open() {
+    if (pending.current) return
+    const canvas = getDesk().activeProjectCanvas
+    if (canvas?.itemId !== message.itemId || !canvas?.connectionId) {
+      setError(t('画布尚未连接，请在原项目中打开粗剪。'))
+      return
+    }
+    pending.current = true
+    setOpening(true)
+    setError('')
+    try {
+      await request('chat/cuts/open',{itemId:message.itemId,threadId:message.threadId,messageId:message.id,
+        canvasId:canvas.canvasId,connectionId:canvas.connectionId})
+    } catch (cause) { setError(t(cause.message)) }
+    finally { pending.current = false; setOpening(false) }
+  }
+  return <>
+    <details><summary>{t('查看片段顺序')}</summary>
+      <ol>{message.roughCut.clips.map(({title},index)=><li key={index}>{title}</li>)}</ol>
+    </details>
+    <button type="button" className="md-resume-task" onClick={open} disabled={opening}>
+      <Icon name="play" size={13} />{t(opening ? '正在打开粗剪…' : '在 FreeCut 打开粗剪')}
+    </button>
+    {error && <p className="md-msg-error" role="alert">{error}</p>}
+  </>
+}
+
+function SourceSearch({search,onUse}) {
+  const [pending,setPending] = React.useState(null)
+  const [feedback,setFeedback] = React.useState(null)
+  const inFlight = React.useRef(false)
+  const origin = {project:'本项目',canvas:'项目画布',library:'素材库',otherProject:'其他项目'}
+  async function use(row) {
+    if (inFlight.current) return
+    inFlight.current = true
+    setPending(row.id)
+    setFeedback(null)
+    try {
+      await onUse(row)
+      setFeedback({id:row.id,text:t('已加入输入框')})
+    } catch (error) {
+      setFeedback({id:row.id,text:error.message,error:true})
+    } finally { inFlight.current = false; setPending(null) }
+  }
+  return <section className="md-creative-run md-source-search" aria-label={t('素材查找结果')}>
+    <div className="md-creative-run-head"><strong>{search.query}</strong>
+      <span>{[search.project && t(search.projectLabel || '本项目'),search.library && t(search.libraryLabel || '素材库'),
+        ...(search.crossProjects || []).map(name=>t(name))].filter(Boolean).join(' · ')}</span>
+    </div>
+    {search.total ? <>
+      <p className="md-muted">{search.total > search.results.length
+        ? t('找到 {total} 份，显示前 {shown} 份',{total:search.total,shown:search.results.length})
+        : t('找到 {n} 份匹配素材',{n:search.total})}</p>
+      <ul>{search.results.map(row=><li key={row.id}>
+        <MaterialThumbnail row={row} />
+        <div><strong>{row.title}</strong>
+          <p className="md-muted">{[row.matchingProjectTitle,row.sourceProjectTitle || t(origin[row.origin]),row.libraryPath || row.canvas].filter(Boolean).join(' · ')}</p>
+          {row.excerpt && <p>{row.excerpt}</p>}
+          {feedback?.id === row.id && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'md-msg-error' : 'md-muted'}>{feedback.text}</p>}
+        </div>
+        {onUse && <button className="md-btn is-small" type="button" onClick={()=>use(row)} disabled={Boolean(pending)}
+          aria-label={t('引用 {name}',{name:row.title})}>{t(pending === row.id ? '正在加入…' : '引用')}</button>}
+      </li>)}</ul>
+    </> : <p className="md-muted">{t('未找到匹配的本地素材。可以换用文件名、产品名或文档中的关键词。')}</p>}
+    {search.skippedDocuments > 0 && <p className="md-muted">{t('{n} 份素材库文档未能提取文字。',{n:search.skippedDocuments})}</p>}
+    {search.limitedDocuments > 0 && <p className="md-muted">{t('{n} 份长文档仅检索前 8000 个字符。',{n:search.limitedDocuments})}</p>}
+  </section>
+}
+
+function Message({ message, canUndoThis, onReceipt, onEdit, editor, resume, generation, hideRun, historyFocus, onPlanHistory, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate }) {
+  const planFocus = React.useMemo(()=> historyFocus || (message.creativePlanHistory ? {version:message.creativePlanVersion} : undefined),
+    [historyFocus,message.creativePlanHistory,message.creativePlanVersion])
+  const [editingImages,setEditingImages] = React.useState(false)
   if (message.role === 'user') return <div className="md-msg is-user">
     {editor || <UserMessageBody message={message} />}
     {onEdit && !editor && <IconButton icon="pen" size={14} className="md-resend-trigger" label={t('编辑并重新发送')} onClick={onEdit} />}
   </div>
+  const task = generation || message.generation
+  const generatedFile = task?.hasMedia && '/media-desk/chat/generation/media?' + new URLSearchParams({
+    itemId:message.itemId,threadId:message.threadId || 'main',messageId:message.id,
+  })
+  const failed = task?.status === 'failed'
+  const repeatsFailure = failed && task.error && message.text === `生成失败：${task.error}`
+  const file = message.freeCutExport
+  const projectHandoff = message.projectHandoff
+  const handoffDownload = projectHandoff && '/media-desk/chat/timeline/project-handoff?' + new URLSearchParams({
+    itemId:message.itemId,threadId:message.threadId || 'main',messageId:message.id,
+  })
+  const campaignPackage = message.creativeCampaignPackage && campaignPackageHref({...message,runId:message.creativeRunId,packageKey:message.creativeCampaignPackage})
+  const exportedVideo = file?.src && /^media-desk\/files\/canvas-[\w-]+\.mp4$/.test(file.src) ? '/' + file.src : ''
+  const labels = { completed:'生成已完成，可在原节点查看。', failed:'生成失败', cancelled:'生成任务已取消。', submitting:'正在提交生成任务。', queued:'生成任务已排队。', waiting:'正在复查原生成任务。', unknown:'提交结果待核对，请查看原任务。' }
   return (
-    <div className="md-msg is-bot">
-      <p>{message.text}</p>
+    <div className="md-msg is-bot" data-project-message={message.id} tabIndex={-1}>
+      {message.text && !message.sourceSearch && !task?.recovered && !repeatsFailure && <p>{message.text}</p>}
+      {message.creativeTaskProgress && <CreativeTaskProgress message={message} beforeNavigate={beforeTaskNavigate} />}
+      {message.projectDeliveryLookup && onOpenDeliveries && <button type="button" className="md-btn is-small" onClick={onOpenDeliveries}>{t('打开交付记录')}</button>}
+      {message.creativeBriefQuestion && <CreativeBriefQuestion message={message} />}
+      {message.sourceSearch && <SourceSearch search={message.sourceSearch} onUse={onUseSource && (row=>onUseSource(message.id,row))} />}
+      {handoffDownload && <div>
+        <p className="md-muted">{projectHandoff.title}</p>
+        <a className="md-btn is-small" href={handoffDownload} download>{t(projectHandoff.format === 'freecut' ? '下载 FreeCut 工程包' : '下载 OTIOZ 剪辑工程')}</a>
+        {projectHandoff.captions && <p className="md-muted">{t('包内另附 SRT 字幕。')}</p>}
+        {projectHandoff.warnings?.map(warning=><p key={warning} className="md-muted">{t(warning)}</p>)}
+      </div>}
+      {message.freeCutExportJob && <FreeCutDeliveryExport message={message} />}
+      {campaignPackage && <a className="md-btn is-small" href={campaignPackage} download>{t('下载品牌交付包')}</a>}
+      {message.creativeBriefDelivery && <BriefDeliveryLink itemId={message.itemId} threadId={message.threadId} {...message.creativeBriefDelivery} />}
+      {message.shotTakeCompare && <ShotTakePlayers {...message.shotTakeCompare} />}
+      {task && <p role={failed ? 'alert' : 'status'} className={failed ? 'md-msg-error' : 'md-msg-note'}>
+        {t(labels[task.status] || '正在生成，完成后会回到原节点。')}{task.error ? ` · ${task.error}` : ''}
+      </p>}
+      {generatedFile && <a className="md-btn is-small" href={generatedFile} download>{t(message.generation?.kind === 'audio' ? '下载本次音频' : '下载本次图片')}</a>}
+      {message.creativeImageSetId && <CreativeImageSet message={message} onReceipt={onReceipt} onUseOutput={onUseOutput}
+        onEditingChange={message.creativeRunId ? setEditingImages : undefined} />}
+      {message.creativeRunId && !hideRun && <CreativeRunCard itemId={message.itemId} threadId={message.threadId} runId={message.creativeRunId}
+        onReceipt={onReceipt} openExportId={message.creativeExportId} editingImages={editingImages}
+        historyFocus={planFocus} />}
+      {message.creativeBriefBatchId && <CreativeBriefBatch message={message} />}
+      {message.creativeAudioProductionId && <CreativeAudioProduction message={message} />}
+      {message.creativeBriefBatchFocus && <button type="button" className="md-resume-task" onClick={()=>{
+        const card = document.getElementById('creative-batch-' + message.creativeBriefBatchFocus)
+        card?.focus({preventScroll:true})
+        card?.scrollIntoView({block:'start'})
+      }}>{t('查看原方案预览')}</button>}
+      {message.creativeBriefBatchParent && getDesk().state?.items.some(row=>row.id === message.creativeBriefBatchParent.itemId) &&
+        <button type="button" className="md-resume-task" onClick={()=>{
+          const {itemId,threadId,batchId,canvasId} = message.creativeBriefBatchParent
+          openProjectChat(itemId,threadId,{batchId,canvasId})
+        }}>
+          {t('返回原视频方案')}
+        </button>}
+      {message.workflowChainId && <WorkflowChainCard itemId={message.itemId} threadId={message.threadId}
+        runId={message.workflowChainId} onReceipt={onReceipt} />}
+      {message.workflowChainFollowupId && <button type="button" className="md-resume-task" onClick={()=>{
+        const card = document.getElementById('workflow-chain-' + message.workflowChainFollowupId)
+        const step = message.workflowChainStepKey && [...(card?.querySelectorAll('[data-workflow-step]') || [])]
+          .find(row=>row.dataset.workflowStep === message.workflowChainStepKey)
+        if (step) step.open = true
+        const target = step?.querySelector('summary') || card
+        target?.scrollIntoView({block:'start'})
+        target?.focus({preventScroll:true})
+      }}>{t('查看工作流任务')}</button>}
+      {message.creativePlanFollowup && hideRun && <button type="button" className="md-resume-task" onClick={() => {
+        const card = document.getElementById('creative-run-' + message.creativeRunId)
+        const taskShots = message.creativeTaskShots?.map(number=>card?.querySelector(`details[data-creative-shot="${number}"]`)).filter(Boolean)
+        for (const detail of taskShots || []) detail.open = true
+        const exports = message.creativeExportId && card?.querySelector('details[data-creative-exports]')
+        if (exports) exports.open = true
+        const campaign = message.creativeCampaignPackage && card?.querySelector('details[data-creative-campaign]')
+        if (campaign) campaign.open = true
+        const packageLink = campaign && [...campaign.querySelectorAll('[data-campaign-package-key]')]
+          .find(link=>link.dataset.campaignPackageKey === message.creativeCampaignPackage)
+        const cut = message.creativeCutAudit && card?.querySelector('details[data-cut-review]')
+        const cutPair = cut && [...cut.querySelectorAll('[data-cut-audit]')].find(row=>message.creativeCutAudit.includes(row.dataset.cutAudit))
+        if (message.creativePlanHistory) onPlanHistory?.({runId:message.creativeRunId,version:message.creativePlanVersion})
+        const details = exports ? [...exports.querySelectorAll('details[data-creative-export]')].find(row=>row.dataset.creativeExport === message.creativeExportId)
+          : message.creativePlanHistory ? card?.querySelector('details[data-plan-history]')
+          : cut ? cut
+          : message.creativeDeliveryAudit ? card?.querySelector('details[data-delivery-audit]')
+          : message.creativeVisualFocus ? card?.querySelector('details[data-visual-settings]')
+          : message.creativeShotComparison ? [...(card?.querySelectorAll('details[data-shot-comparison]') || [])]
+            .find(row=>row.dataset.shotComparison === message.creativeShotComparison)
+          : message.shotTakeCompare ? taskShots?.[0]?.querySelector('details[data-take-compare]') : taskShots?.[0]
+        if (details) details.open = true
+        const destination = packageLink || cutPair || details?.querySelector('summary') || card
+        destination?.scrollIntoView({block:'start'})
+        destination?.focus({preventScroll:true})
+      }}>{message.creativeShotComparison ? t('查看试拍预览') : message.creativeTaskShots?.length === 1 ? t('查看第 {n} 镜任务',{n:message.creativeTaskShots[0]})
+        : t(message.creativeTaskShots?.length ? '查看原生成任务' : message.creativePlanHistory ? '查看分镜历史' : message.creativeCampaignPackage ? '查看品牌交付' : message.creativeDeliveryPackage ? '查看成片交付包' : message.creativeExportId ? '查看导出成片审核' : message.creativeCutAudit ? '查看镜头衔接复核' : message.creativeDeliveryAudit ? '查看成片审核' : message.creativeVisualFocus ? '查看参考图设定' : '查看生成预览')}</button>}
+      {message.creativeSkillDraft && <CreativeSkillDraft itemId={message.itemId} threadId={message.threadId} messageId={message.id}
+        draft={message.creativeSkillDraft} saved={message.savedCreativeSkill} />}
+      {message.freeCutVideoEdit && <FreeCutVideoEdit message={message} />}
+      {message.canvasPhotoEdit && <CanvasPhotoEdit message={message} />}
+      {message.timelineDraft && <FreeCutDraft message={message} />}
+      {exportedVideo && <div>
+        <video controls preload="metadata" src={exportedVideo} aria-label={file.title || t('成片')} style={{width:'100%'}} />
+        <a className="md-receipt" href={exportedVideo} download={`${file.title || t('成片')}.mp4`}>
+          <Icon name="download" size={15} /><span>{t('下载成片')}</span>
+        </a>
+        <FreeCutSubtitle file={file} />
+      </div>}
+      {message.roughCut && <RoughCut message={message} />}
+      {message.visualDraft && <VisualDraft message={message} />}
       {message.receipts?.map((receipt, index) => <Receipt key={index} receipt={receipt} onReceipt={onReceipt} />)}
-      {message.errors?.map((error, index) => <p key={index} className="md-msg-error">{error === 'data/args/direction must be equal to one of the allowed values'
+      {!task?.recovered && message.errors?.map((error, index) => <p key={index} className="md-msg-error">{error === 'data/args/direction must be equal to one of the allowed values'
         ? t('助手传入的画布操作方向无效，这一步未执行。') : error}</p>)}
       {message.notice ? <p className="md-msg-note">{message.notice}</p> : null}
       {resume && <button type="button" className="md-resume-task" onClick={resume.run} disabled={resume.busy}>
@@ -75,22 +271,113 @@ function Message({ message, canUndoThis, onReceipt, onEdit, editor, resume }) {
   )
 }
 
-function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, fallbackTurn, resume, feedback, feedbackKey }) {
+function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, fallbackTurn, resume, feedback, feedbackKey, generations, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate }) {
   const all = useDesk(s => s.state.chat)
-  const chat = React.useMemo(() => all.filter(m => inConversation(m, itemId, threadId)), [all, itemId, threadId])
+  const pin = useDesk(s => s.projectChatPin)
+  const scoped = React.useMemo(()=>all.filter(row=>inConversation(row,itemId,threadId)),[all,itemId,threadId])
+  const archived = pin && inConversation(pin,itemId,threadId) &&
+    scoped.findLast(row=>row.taskRecord && matchesTaskDestination(row,pin))
+  const chat = React.useMemo(()=>scoped.filter(row=>!row.taskRecord || row === archived),[scoped,archived])
   const [editing, setEditing] = React.useState(null)
+  const [historyFocus,setHistoryFocus] = React.useState(null)
   const scroller = React.useRef(null)
+  const jumped = React.useRef(null)
+  const destination = useDesk(state=>state.projectChatDestination)
+  const destinationRun = useDesk(state=>state.projectChats[chatKey(itemId,threadId)]?.runs?.find(row=>row.id === destination?.runId))
+  const destinationBatch = useDesk(state=>state.projectChats[chatKey(itemId,threadId)]?.creativeBriefBatches?.[destination?.batchId])
+  const destinationImageSet = useDesk(state=>state.projectChats[chatKey(itemId,threadId)]?.creativeImageSets?.[destination?.imageSetId])
+  const inDestination = destination && destination.itemId === itemId && destination.threadId === (threadId || 'main')
+  React.useLayoutEffect(()=>{
+    if (!inDestination || !scroller.current) return
+    const list = scroller.current
+    let target
+    if (destination.batchId && destinationBatch) {
+      target = document.getElementById('creative-batch-' + destination.batchId)
+    } else if (destination.runId && destinationRun) {
+      const card = document.getElementById('creative-run-' + destination.runId)
+      if (!card || !list.contains(card)) return
+      target = card
+      if (destination.exportId) {
+        const exports = card.querySelector('details[data-creative-exports]')
+        if (exports) exports.open = true
+        const row = [...(exports?.querySelectorAll('[data-creative-export]') || [])]
+          .find(element=>element.dataset.creativeExport === destination.exportId)
+        if (row) {row.open = true; target = row.querySelector('summary') || card}
+      } else if (destination.mixedPackageKey || destination.variantPackageKey) {
+        if ((destinationRun.version || 0) < (destination.runVersion || 0)) return
+        const mixed = Boolean(destination.mixedPackageKey)
+        const pack = mixed ? destinationRun.mixedDelivery : destinationRun.output?.variantPackage
+        if (pack?.packageKey === (destination.mixedPackageKey || destination.variantPackageKey)) {
+          target = card.querySelector(mixed ? '[data-mixed-package]' : '[data-variant-package]') || card
+        } else toast(t('交付包版本已更新，已定位到原任务。'))
+      } else if (destination.packageKey) {
+        const campaign = card.querySelector('details[data-creative-campaign]')
+        if (campaign) campaign.open = true
+        target = [...(campaign?.querySelectorAll('[data-campaign-package-key]') || [])]
+          .find(element=>element.dataset.campaignPackageKey === destination.packageKey) || card
+      } else if (destination.poster) {
+        if ((destinationRun.campaign?.poster?.version || 0) < destination.posterVersion) return
+        const campaign = card.querySelector('details[data-creative-campaign]')
+        if (campaign) campaign.open = true
+        const poster = campaign?.querySelector('[data-delivery-poster]')
+        if (poster) target = poster
+        else toast(t('原任务的图片已更新，请查看当前任务。'))
+      }
+    } else if (destination.messageId) {
+      target = [...list.querySelectorAll('[data-project-message]')].find(row=>row.dataset.projectMessage === destination.messageId)
+      if (destination.imageSetId) {
+        if (!destinationImageSet || (destinationImageSet.version || 0) < destination.imageSetVersion) return
+        const image = [...(target?.querySelectorAll('[data-delivery-image]') || [])]
+          .find(element=>element.dataset.deliveryImage === String(destination.imageNumber))
+        if (image) target = image
+        else if (target) toast(t('原任务的图片已更新，请查看当前任务。'))
+      }
+    }
+    if (!target || !list.contains(target)) return
+    jumped.current = chat.at(-1)?.id || ''
+    target.focus({preventScroll:true})
+    target.scrollIntoView({block:'start'})
+    setDesk(state=>state.projectChatDestination === destination ? {projectChatDestination:null} : {})
+  },[chat,destination,destinationRun,destinationBatch,destinationImageSet,inDestination])
   React.useEffect(() => {
+    if (inDestination || jumped.current === (chat.at(-1)?.id || '')) return
     if (scroller.current) scroller.current.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
-  }, [chat, thinking, active?.id, feedbackKey])
+  }, [chat, thinking, active?.id, feedbackKey, inDestination])
   const lastBot = [...chat].reverse().find(m => m.role === 'assistant')
+  const runMessage = new Map()
+  for (const message of chat) {
+    if (message.creativeRunId && (!message.creativePlanFollowup || !runMessage.has(message.creativeRunId))) {
+      runMessage.set(message.creativeRunId,message.id)
+    }
+  }
   return <div className="md-dock-scroll" ref={scroller} role="log">
     {top}
-    {chat.map(message => <Message key={message.id} message={message} canUndoThis={message === lastBot && message.undoable} onReceipt={onReceipt}
-      onEdit={creative && message.role === 'user' && !editing ? () => setEditing(message.id) : undefined}
+    {chat.map(message => <React.Fragment key={message.id}>
+      {message.taskRecord && <div className="md-task-record-header">
+        <span>{t('创作任务记录')}</span>
+        <button type="button" className="md-btn is-small" onClick={()=>setDesk({projectChatPin:null,projectChatDestination:null,projectCanvasDestination:null})}>{t('收起任务')}</button>
+      </div>}
+      <Message message={message} canUndoThis={message === lastBot && message.undoable} onReceipt={onReceipt} onUseSource={onUseSource}
+      onOpenDeliveries={onOpenDeliveries} onUseOutput={onUseOutput} beforeTaskNavigate={beforeTaskNavigate}
+      hideRun={Boolean(message.creativeRunId && runMessage.get(message.creativeRunId) !== message.id)}
+      historyFocus={historyFocus && historyFocus.runId === message.creativeRunId ? historyFocus : undefined} onPlanHistory={setHistoryFocus}
+      generation={generations?.[message.id]}
+      onEdit={creative && message.role === 'user' && !message.briefReplyTo && !editing ? () => setEditing(message.id) : undefined}
       editor={editing === message.id && <ResendMessage message={message} fallbackTurn={fallbackTurn} onClose={() => setEditing(null)} />}
-      resume={message === chat.at(-1) && resume} />)}
+      resume={message === chat.at(-1) && !message.taskRecord && resume} />
+    </React.Fragment>)}
     {active && !chat.some(row => row.turnId === active.id) && <Message message={{ role: 'user', text: active.text }} />}
+    {active?.exportProgress && <div className="md-msg is-bot">
+      <p role="status">{active.exportProgress.status === 'packaging' ? t('正在打包可编辑剪辑工程…')
+        : active.exportProgress.status === 'saving' ? t('正在保存成片到原画布…')
+        : t('正在导出成片 · {percent}%', {percent:Math.max(0,Math.min(100,Math.round(active.exportProgress.progress || 0)))})}</p>
+    </div>}
+    {active?.steps?.length ? <div className="md-msg is-bot">
+      <p role="status">{active.steps.at(-1).label}</p>
+      {active.steps.length > 1 && <details><summary>{t('查看执行步骤（{n}）', { n: active.steps.length })}</summary>
+        <ol>{active.steps.map((step, i) => <li key={i}>{step.label}</li>)}</ol>
+      </details>}
+    </div> : null}
     {feedback}
     {thinking ? <div className="md-msg is-bot"><Loading dots label={typeof thinking === 'string' ? thinking : ''} /></div> : null}
   </div>
@@ -107,10 +394,30 @@ export function HomeReply({ replyId, pending }) {
 
 /** 每个项目有独立对话，工作台对话使用空项目 ID。 */
 const composerDrafts = new Map()
+const composerStorageKey = key => 'deepoperation:project-composer:' + key
 
-export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, suggestions, placeholder, disabled = false, creative = false, planning, workflowSuggestion, onReference, referenceOpen, onReceipt }) {
+function readComposerDraft(key) {
+  if (composerDrafts.has(key)) return composerDrafts.get(key)
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(composerStorageKey(key)))
+    if (typeof saved?.text === 'string' && Array.isArray(saved.references)) return saved
+  } catch { /* The current session still retains drafts in memory. */ }
+}
+
+function writeComposerDraft(key,draft) {
+  if (draft) composerDrafts.set(key,draft)
+  else composerDrafts.delete(key)
+  try {
+    if (draft) sessionStorage.setItem(composerStorageKey(key),JSON.stringify({
+      ...draft,references:draft.references.map(({text,...metadata})=>metadata),
+    }))
+    else sessionStorage.removeItem(composerStorageKey(key))
+  } catch { /* Storage availability should not block editing. */ }
+}
+
+export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, suggestions, placeholder, disabled = false, creative = false, planning, workflowSuggestion, onReference, referenceOpen, onReceipt, onOpenDeliveries, beforeTaskNavigate }) {
   const key = chatKey(itemId, threadId)
-  const hasChat = useDesk(s => s.state.chat.some(m => inConversation(m, itemId, threadId)))
+  const hasChat = useDesk(s => s.state.chat.some(m => !m.taskRecord && inConversation(m, itemId, threadId)))
   const thinking = useDesk(s => s.thinking)
   const thinkingHere = useDesk(s => s.thinking && (!threadId || threadId === 'main') && s.thinkingItemId === (itemId ?? null))
   const activity = useDesk(s => creative ? s.projectChats[key] : null)
@@ -127,7 +434,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
   const progress = activity?.steering ? t('正在切换到新的引导……') : planning || true
   const quote = useDesk(s => s.chatQuote)
   const draft = useDesk(s => creative ? s.creativeDrafts[key] : undefined)
-  const savedComposer = creative && composerDrafts.get(key)
+  const [savedComposer] = React.useState(() => creative && readComposerDraft(key))
   const [text, setText] = React.useState(savedComposer?.text || '')
   const [references, setReferences] = React.useState(savedComposer?.references || [])
   const knownReferences = React.useRef(new Map())
@@ -140,14 +447,16 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
   React.useLayoutEffect(() => {
     if (!creative) return
     if (text || references.length || pendingWorkflow || choices.skill || Object.keys(choices.models || {}).some(kind => kind !== 'text')) {
-      composerDrafts.set(key, { text, references, choices, pendingWorkflow })
-    } else composerDrafts.delete(key)
+      writeComposerDraft(key,{text,references,choices,pendingWorkflow})
+    } else writeComposerDraft(key)
   }, [creative, key, text, references, choices, pendingWorkflow])
   const input = React.useRef(null)
   const [clearing, setClearing] = React.useState(false)
   const submitting = React.useRef(false)
   const [accepting, setAccepting] = React.useState(false)
   const canSend = !disabled && !clearing && !accepting && (creative || (!thinking && !planning))
+  const composer = React.useRef(null)
+  composer.current = {key,text,references,canSend}
 
   function insertTemplate(event) {
     const template = h3AgentTemplates.find(row => row.id === event.currentTarget.value)
@@ -176,6 +485,43 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     if (getDesk().creativeDrafts[key]) setDesk(s => ({
       creativeDrafts: { ...s.creativeDrafts, [key]: { ...s.creativeDrafts[key], references: next } },
     }))
+  }
+
+  async function useSearchSource(messageId,source) {
+    if (!composer.current?.canSend) throw new Error(t('当前输入框暂不可用。'))
+    const original = source.sourceProject || {id:source.sourceItemId,materialId:source.id,revision:source.revision}
+    if (composer.current.references.some(row=>row.id === source.id || row.librarySourceId === source.id ||
+        row.sourceProject && row.sourceProject.id === original.id &&
+        row.sourceProject.materialId === original.materialId && row.sourceProject.revision === original.revision)) {
+      input.current?.focus()
+      return
+    }
+    const pendingReferences = [...composer.current.references,source]
+    const limit = documentReferenceError(pendingReferences) || referenceLimitError(pendingReferences,{requireDuration:false,requireVisual:false})
+    if (limit) throw new Error(t(limit))
+    const {material:row} = await request('project/source-search/reference',{itemId,threadId,messageId,sourceId:source.id})
+    useProjectReference(row)
+  }
+
+  function useProjectReference(row) {
+    const current = composer.current
+    const field = input.current
+    if (!current || current.key !== key || !field || !current.canSend) throw new Error(t('请在原对话引用素材。'))
+    const next = [...current.references.filter(material=>material.id !== row.id),row]
+    const issue = documentReferenceError(next) || referenceLimitError(next,{requireDuration:false,requireVisual:false})
+    if (issue) throw new Error(t(issue))
+    const token = mentionToken(row.id)
+    if (!current.text.includes(token)) {
+      const prefix = current.text.trimEnd()
+      const value = [prefix,token].filter(Boolean).join(' ') + ' '
+      discardRecoveredDraft()
+      setInputError('')
+      composer.current = {...current,references:next,text:value}
+      changeReferences(next)
+      setText(value)
+      field.moveAfterRender(value.length)
+    }
+    field.focus()
   }
 
   function openReferences(at = null, currentText = text) {
@@ -260,10 +606,15 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     if (creative) {
       submitting.current = true
       setAccepting(true)
+      const fromComposer = value === undefined
+      const onDispatch = fromComposer ? ()=>{
+        // The host may accept the request before a reloaded page can observe the response.
+        try { sessionStorage.removeItem(composerStorageKey(key)) } catch {}
+      } : undefined
       try {
-        if (!await sendChat(message, { ...options, projectId: itemId, threadId, delivery: true })) return
-        if (value === undefined) {
-          composerDrafts.delete(key)
+        if (!await sendChat(message, { ...options, projectId: itemId, threadId, delivery: true, onDispatch })) return
+        if (fromComposer) {
+          writeComposerDraft(key)
           changeReferences([])
           setText('')
           clearMessageChoices()
@@ -281,7 +632,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     }
   }
   const pendingVideo = activity?.resumeVideo
-  const canvasId = useDesk(s => s.activeProjectCanvas?.itemId === itemId ? s.activeProjectCanvas.canvasId : undefined)
+  const canvasId = useDesk(s => itemId && s.activeProjectCanvas?.itemId === itemId ? s.activeProjectCanvas.canvasId : undefined)
   const fallbackTurn = choices.models?.text ? { models: { text: choices.models.text.selection } } : undefined
   async function resumeVideo() {
     if (!canSend || submitting.current || !pendingVideo) return
@@ -293,7 +644,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     } finally { submitting.current = false; setAccepting(false) }
   }
   const clearProjectChat = async () => {
-    if (!canSend || busy || planning || !window.confirm(t('清空当前对话的记录？简报、素材和分镜都会保留。'))) return
+    if (!canSend || busy || planning || !window.confirm(t('清空当前对话的聊天内容？简报、素材、分镜和创作任务都会保留。'))) return
     setClearing(true)
     try { await clearChat(itemId, threadId) } finally { setClearing(false) }
   }
@@ -303,10 +654,12 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         {creative && (choices.models?.text?.label || defaultModel) ? <span className="md-engine">{choices.models?.text?.label || defaultModel}</span> : null}
         {creative && hasChat ? <IconButton icon="trash" label={t('清空项目对话')} disabled={!canSend || busy || !!planning} onClick={clearProjectChat} /> : null}
       </header>
-      <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active} thinking={!project && (busy ? progress : planning)} creative={creative} fallbackTurn={fallbackTurn}
-        feedback={project && <ProjectFeedback project={project} live={live} activity={busy ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} />} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}
+      <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active} generations={activity?.generations} thinking={!project && (busy ? progress : planning)} creative={creative} fallbackTurn={fallbackTurn}
+        onOpenDeliveries={onOpenDeliveries} beforeTaskNavigate={beforeTaskNavigate}
+        feedback={project && <ProjectFeedback project={project} live={live} activity={busy && !activity?.active?.exportProgress ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} />} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}
         resume={!busy && pendingVideo && (!canvasId || canvasId === pendingVideo.canvasId) && { shots:pendingVideo.shots, run:resumeVideo, busy:!canSend }}
-        top={top} onReceipt={onReceipt} />
+        top={top} onReceipt={onReceipt} onUseSource={creative && itemId ? useSearchSource : undefined}
+        onUseOutput={creative && itemId ? useProjectReference : undefined} />
       {(suggestions?.length || workflowSuggestion) && !planning && !busy ? (
         <div className="md-suggest">
           {workflowSuggestion ? <button type="button" disabled={!canSend} onClick={() => send(workflowSuggestion.message, workflowSuggestion.name)}>{t('分析参考片并生成分镜')}</button> : null}

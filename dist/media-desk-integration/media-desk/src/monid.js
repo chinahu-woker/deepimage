@@ -442,6 +442,36 @@ export async function saveCovers(posts, platform, state, filesDir, fetchImpl = f
 export function importPosts(draft, { account, profile, posts, covers = new Map(), now = new Date().toISOString(), observe = false, sessionKey }) {
   const { platform } = account
   const nickname = profile.nickname || platformName(platform)
+  const resolved = !sessionKey || account.id !== sessionKey
+  const key = `${platform}:${account.id}`
+  let row = draft.accounts.find(entry => entry.externalId === key)
+  const previousSession = sessionKey && draft.accounts.find(entry => entry.sessionKey === sessionKey)
+  if (previousSession && previousSession !== row && (!previousSession.fetchedAt || previousSession.fetchedAt <= now)) {
+    if (!resolved) row = previousSession
+    else if (previousSession.externalId === platform + ':' + sessionKey) {
+      if (row) {
+        for (const field of ['followers', 'description', 'url', 'avatar']) row[field] ??= previousSession[field]
+        if (previousSession.planningProfile && (!row.planningProfile || (previousSession.planningUpdatedAt || '') > (row.planningUpdatedAt || ''))) {
+          row.planningProfile = previousSession.planningProfile
+          row.planningRevision = previousSession.planningRevision
+          row.planningUpdatedAt = previousSession.planningUpdatedAt
+          row.planningRecommendation = previousSession.planningRecommendation
+        }
+        for (const item of draft.items) if (item.reviewAccountId === previousSession.id) item.reviewAccountId = row.id
+        draft.accounts.splice(draft.accounts.indexOf(previousSession), 1)
+      } else row = previousSession
+    } else delete previousSession.sessionKey
+  }
+  if (!row) { row = { id: newId('ac'), createdAt: now, externalId: key }; draft.accounts.push(row) }
+  if ((resolved || row.externalId === key) && (!row.fetchedAt || row.fetchedAt <= now)) {
+    row.externalId = key
+    Object.assign(row, { platform, handle: nickname, fetchedAt: now, fetchError: null })
+    const avatar = typeof profile.avatar === 'string' && profile.avatar.length <= 2048 ? profile.avatar : undefined
+    for (const [field, value] of Object.entries({ url: account.url, followers: profile.followers, description: profile.description, avatar, sessionKey })) {
+      if (value != null) row[field] = value
+    }
+  }
+
   let added = 0
   for (const post of posts) {
     const externalId = `${platform}:${post.id}`
@@ -454,6 +484,8 @@ export function importPosts(draft, { account, profile, posts, covers = new Map()
       draft.items.push(item)
       added += 1
     }
+    // Match existing posts by platform post ID, even when the creator has since renamed the account.
+    if (resolved) item.reviewAccountId = row.id
     if (!item.publishedAt && post.publishedAt) item.publishedAt = post.publishedAt
     if (covers.has(post.id)) item.media = { src: covers.get(post.id) }
     const numbers = Object.fromEntries(['views', 'likes', 'comments', 'shares', 'saves']
@@ -483,26 +515,6 @@ export function importPosts(draft, { account, profile, posts, covers = new Map()
     }
     Object.assign(metric, numbers, { fetchedAt: now })
     if (!metric.date && post.publishedAt) metric.date = post.publishedAt
-  }
-  const key = `${platform}:${account.id}`
-  let row = draft.accounts.find(entry => entry.externalId === key)
-  const previousSession = sessionKey && draft.accounts.find(entry => entry.sessionKey === sessionKey)
-  if (previousSession && previousSession !== row && (!previousSession.fetchedAt || previousSession.fetchedAt <= now)) {
-    if (account.id === sessionKey) row = previousSession
-    else if (previousSession.externalId === platform + ':' + sessionKey) {
-      if (row) {
-        for (const field of ['followers', 'description', 'url']) row[field] ??= previousSession[field]
-        draft.accounts.splice(draft.accounts.indexOf(previousSession), 1)
-      } else row = previousSession
-    } else delete previousSession.sessionKey
-  }
-  if (!row) { row = { id: newId('ac'), createdAt: now, externalId: key }; draft.accounts.push(row) }
-  if (!row.fetchedAt || row.fetchedAt <= now) {
-    if (!sessionKey || account.id !== sessionKey) row.externalId = key
-    Object.assign(row, { platform, handle: nickname, fetchedAt: now, fetchError: null })
-    for (const [field, value] of Object.entries({ url: account.url, followers: profile.followers, description: profile.description, sessionKey })) {
-      if (value != null) row[field] = value
-    }
   }
   return { added, updated: posts.length - added }
 }

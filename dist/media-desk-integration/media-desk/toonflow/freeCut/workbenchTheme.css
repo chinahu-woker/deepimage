@@ -1,0 +1,116 @@
+html[data-workbench-theme] {
+  --background: var(--workbench-background, light-dark(#f8f9fa, #1b1b1d));
+  --foreground: var(--workbench-text, light-dark(#16181d, #f3f5f8));
+  --card: var(--workbench-surface, light-dark(#fff, #252527));
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: var(--workbench-primary, var(--foreground));
+  --primary-foreground: var(--workbench-primaryText, var(--background));
+  --secondary: var(--workbench-hover, color-mix(in srgb, var(--foreground) 7%, var(--card)));
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: var(--workbench-secondary, light-dark(#646a74, #a9adb5));
+  --accent: var(--workbench-active, color-mix(in srgb, var(--foreground) 11%, var(--card)));
+  --accent-foreground: var(--foreground);
+  --destructive: var(--workbench-danger, light-dark(#b83139, #ff767e));
+  --border: var(--workbench-border, color-mix(in srgb, var(--foreground) 15%, transparent));
+  --input: var(--border);
+  --ring: var(--workbench-accent, var(--foreground));
+  --panel-bg: var(--card);
+  --panel-header: var(--card);
+  --timeline-bg: var(--background);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+  --radius: var(--workbench-radius, 12px);
+  --color-video-preview-background: var(--background);
+  --workbench-ruler-bg: var(--secondary);
+  --workbench-ruler-major: color-mix(in srgb, var(--foreground) 40%, transparent);
+  --workbench-ruler-minor: color-mix(in srgb, var(--foreground) 20%, transparent);
+  --color-timeline-playhead: var(--ring);
+  --color-timeline-snap: var(--ring);
+  --color-timeline-join: var(--ring);
+  --color-orange-200: color-mix(in srgb, var(--ring) 45%, var(--card));
+  --color-orange-400: color-mix(in srgb, var(--ring) 80%, var(--card));
+  --color-orange-500: var(--ring);
+}
+
+html[data-workbench-theme='light'] {
+  --color-timeline-baseclip: var(--secondary);
+  --color-timeline-video: color-mix(in srgb, var(--ring) 20%, var(--card));
+  --color-timeline-audio: color-mix(in srgb, #807294 18%, var(--card));
+  --color-timeline-motion-segment: var(--secondary);
+}
+
+html[data-workbench-theme] body {
+  font-family: var(--workbench-font, system-ui, sans-serif);
+}
+
+html[data-workbench-theme] ::-webkit-scrollbar-track,
+html[data-workbench-theme] ::-webkit-scrollbar-corner {
+  background: var(--background);
+}
+
+html[data-workbench-theme] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--foreground) 24%, var(--background));
+  border-color: var(--background);
+}
+
+html[data-workbench-theme] :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ring) !important;
+  outline-offset: -2px;
+}
+
+html[data-workbench-theme] .workbenchPreviewGrid,
+html[data-workbench-theme] .workbenchProgressGrid,
+html[data-workbench-theme] .workbenchPreparingGrid {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+html[data-workbench-theme] :is(.workbenchPreviewGrid, .workbenchProgressGrid, .workbenchPreparingGrid) canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+
+html[data-workbench-theme] .workbenchProgressGrid canvas {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+html[data-workbench-theme] .workbenchPreparingGrid {
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+html[data-workbench-theme] .workbenchExportProgress {
+  height: 14px;
+}
+
+html[data-workbench-theme] .workbenchPreviewLoading {
+  position: relative;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+html[data-workbench-theme] :is(.panel-bg, .panel-header) {
+  background-color: var(--card);
+}
+
+html[data-workbench-theme] .timeline-bg {
+  background-color: var(--timeline-bg);
+}

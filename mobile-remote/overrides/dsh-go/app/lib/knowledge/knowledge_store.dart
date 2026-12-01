@@ -297,14 +297,14 @@ class KnowledgeStore {
     text: row['text'] as String,
   );
 
-  Future<List<KnowledgeHit>> passages(int document) => _use(
+  Future<List<KnowledgeHit>> passages(int document, {int limit = -1}) => _use(
     (db) => db
         .select(
           '''
     SELECT p.*, d.title, d.origin FROM passage p JOIN document d ON d.id = p.document
-    WHERE d.id = ? ORDER BY p.id
+    WHERE d.id = ? ORDER BY p.id LIMIT ?
   ''',
-          [document],
+          [document, limit],
         )
         .map(_hit)
         .toList(),
@@ -326,15 +326,15 @@ class KnowledgeStore {
     (db) => db.select('SELECT original FROM document WHERE id = ?', [document]).firstOrNull?['original'] as Uint8List?,
   );
 
-  Future<List<KnowledgeHit>> lexical(int category, Iterable<String> terms, {int limit = 24}) async {
+  Future<List<KnowledgeHit>> lexical(int? category, Iterable<String> terms, {int? document, int limit = 24}) async {
     final selected = terms.where((term) => term.isNotEmpty).toSet().take(48).toList();
     if (selected.isEmpty) return [];
     final match = selected.map((term) => '"${term.replaceAll('"', '""')}"').join(' OR ');
     final path = await _path();
-    return Isolate.run(() => _lookup(path, category, match, limit));
+    return Isolate.run(() => _lookup(path, category, document, match, limit));
   }
 
-  static List<KnowledgeHit> _lookup(String path, int category, String match, int limit) {
+  static List<KnowledgeHit> _lookup(String path, int? category, int? document, String match, int limit) {
     return _withDatabase(
       path,
       (db) => db
@@ -345,10 +345,12 @@ class KnowledgeStore {
         SELECT c.id FROM category c JOIN subtree ON c.parent = subtree.id
       )
       SELECT p.*, d.title, d.origin FROM passage_search s JOIN passage p ON p.id = s.rowid
-      JOIN document d ON d.id = p.document WHERE passage_search MATCH ? AND d.category IN (SELECT id FROM subtree)
+      JOIN document d ON d.id = p.document WHERE passage_search MATCH ?
+        AND (? IS NULL OR d.category IN (SELECT id FROM subtree))
+        AND (? IS NULL OR d.id = ?)
       ORDER BY bm25(passage_search), p.id LIMIT ?
     ''',
-            [category, match, limit],
+            [category, match, category, document, document, limit],
           )
           .map(_hit)
           .toList(),

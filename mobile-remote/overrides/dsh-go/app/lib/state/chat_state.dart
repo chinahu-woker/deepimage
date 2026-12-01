@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../diagnostics/app_error_log.dart';
 import '../l10n/l10n.dart';
 import '../usage/usage_stats.dart';
+import 'app_info.dart';
 import 'attachments.dart';
 import 'chat_error_text.dart';
 import 'connection_state.dart';
@@ -18,6 +19,7 @@ import 'models_state.dart';
 import 'notify_state.dart' show appForegroundProvider;
 import 'run_pulse.dart';
 import 'sessions_state.dart';
+import 'studio_chat_preview.dart';
 
 /// How a message sent while a turn is running reaches the agent.
 enum SendMode {
@@ -505,6 +507,7 @@ class ChatController extends Notifier<ChatState> {
   final _moving = <String, _ChatOperation>{};
   var _stopAttempt = 0;
   Object _listenOwner = Object();
+  void Function()? _capturePreview;
   Object _syncScope = Object();
   SessionFollowEpoch? _followEpoch;
   MuxGeneration? _snapshotGeneration;
@@ -617,6 +620,7 @@ class ChatController extends Notifier<ChatState> {
       // Invalidation runs before a lazy rebuild replaces the still-mounted Ref.
       _modelChange = null;
       _listenOwner = Object();
+      _capturePreview = null;
       _finishUsageTurn(UsageOutcome.unknown);
       _followEpoch?.retire();
       if (!_syncReady.isCompleted) _syncReady.complete(false);
@@ -631,6 +635,11 @@ class ChatController extends Notifier<ChatState> {
     // Not connected is a screen state (the composer explains it), not an
     // error. What was loaded stays until a new snapshot replaces it.
     if (client == null) return _retained(loading: false);
+    if (AppInfo.studioLocalRuntime && host.isLocal) {
+      ref.listen(currentSessionProvider, (_, next) {
+        if (next == sessionId && _canControl) _capturePreview?.call();
+      });
+    }
     _sameClock = ref.read(activeConnectionProvider).value!.isLocal;
     if (_sameClock) {
       _quiet = false;
@@ -803,8 +812,33 @@ class ChatController extends Notifier<ChatState> {
     if (const bool.fromEnvironment('DEEP_SYNC_TRACE')) debugPrint('[dsh-sync] chat=follow');
     final owner = ref;
     final listener = _listenOwner = Object();
+    final previewAccount = AppInfo.studioLocalRuntime && ref.read(activeHostProvider).isLocal
+        ? ref.read(studioAccountScopeProvider)
+        : null;
     _watchEnded = false;
     bool current() => owner.mounted && identical(listener, _listenOwner) && identical(client, _client);
+    void savePreview() {
+      if (previewAccount == null) return;
+      bool selected() =>
+          current() &&
+          owner.read(studioAccountScopeProvider) == previewAccount &&
+          owner.read(activeHostProvider).isLocal &&
+          owner.read(currentSessionProvider) == sessionId;
+      if (!selected()) return;
+      unawaited(
+        owner
+            .read(studioChatPreviewStoreProvider)
+            .save(
+              (account: previewAccount, session: sessionId),
+              _transcript.title,
+              _transcript.items,
+              current: selected,
+            ),
+      );
+    }
+
+    _capturePreview = previewAccount == null ? null : savePreview;
+
     if (!_syncReady.isCompleted) _syncReady.complete(false);
     _syncReady = Completer<bool>();
     _markSyncing(building: building);
@@ -931,8 +965,10 @@ class ChatController extends Notifier<ChatState> {
               _publish(freshSnapshot: true);
               if (!_syncReady.isCompleted) _syncReady.complete(true);
               _activateInteraction();
+              savePreview();
             } else if (changed) {
               _schedule();
+              if (_canControl && (event is UserMessageEvent || event is TurnEndedEvent)) savePreview();
             }
           },
           onError: (Object e, StackTrace stack) {

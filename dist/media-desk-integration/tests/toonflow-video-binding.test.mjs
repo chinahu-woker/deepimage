@@ -73,6 +73,19 @@ test('reopening a saved video queries the original request without submitting ag
   assert.equal(calls[0].url.searchParams.get('resume'),'1')
 })
 
+test('an authenticated bridge can confirm a recoverable checkpoint never reached submission', async () => {
+  for (const [method, status] of [['POST', 502], ['GET', 404]]) {
+    const ctx = fixture()
+    ctx.tool.fetch = async (_url, request) => {
+      assert.equal(request.method, method)
+      return Response.json({ code:'CANVAS_VIDEO_NOT_SUBMITTED', error:'视频任务未提交' }, { status })
+    }
+    await assert.rejects(method === 'POST'
+      ? provider.generateVideo.call(ctx, { other, prompt:'镜头慢推' })
+      : provider.resumeTask.call(ctx, { itemId:'', index:0, requestId:'earlier' }), { code:'MEDIA_TASK_FAILED', message:'视频任务未提交' })
+  }
+})
+
 test('本次节点提示词只写进视频任务，失败后可按同一分镜版本重试', async t => {
   const { VideoRunner } = await import('../media-desk/src/video-runner.js')
   const { mkdtemp, rm } = await import('node:fs/promises')

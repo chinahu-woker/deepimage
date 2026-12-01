@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { Toonflow } from '../media-desk/src/toonflow.js'
+import { measureReference } from '../media-desk/src/reference-duration.js'
 import { creativeChatTurn } from '../media-desk/src/creative-chat.js'
 import { estimateVideoPrice, taskVideoPrice, videoCanvasOptions } from '../src/video-pricing.js'
 import { makeVideoBody } from '../src/video-generation.js'
@@ -13,7 +16,7 @@ test('canvas image ratios reach the gateway on the default and explicit routes',
   const endpoint = 'https://image.example/v1/images/generations'
   const provider = { id: 'landscape', model: 'qwen-image-3.0', endpoint, apiKeyEnv: 'IMAGE_TEST', authHeader: 'Authorization', authPrefix: 'Bearer ', imageBase64Path: 'data.0.b64_json', imageMimeType: 'image/png' }
   const fixed = { ...provider, id: 'fixed', requestBody: { prompt: '{{prompt}}', size: '1024x1024' } }
-  const gpt = { ...provider, id: 'gpt', model: 'gpt-image-2.5-flare' }
+  const gpt = { ...provider, id: 'gpt', model: 'gpt-image-2.6-flare' }
   const setting = value => ({ get: () => value })
   let imageAdapter
   apply({
@@ -28,10 +31,16 @@ test('canvas image ratios reach the gateway on the default and explicit routes',
   t.after(() => new Promise(resolve => bridge.broker.close(resolve)))
   const request = fetch
   const submitted = []
+  const edits = []
+  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jW1sAAAAASUVORK5CYII='
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url, endpoint)
-    submitted.push(JSON.parse(init.body))
-    return Response.json({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jW1sAAAAASUVORK5CYII=' }] })
+    if (url === endpoint) submitted.push(JSON.parse(init.body))
+    else {
+      assert.equal(url, 'https://image.example/v1/images/edits')
+      assert.ok(init.body instanceof FormData)
+      edits.push(init.body)
+    }
+    return Response.json({ data: [{ b64_json: imageData }] })
   })
   const headers = { authorization: 'Bearer ' + bridge.brokerToken, 'content-type': 'application/json' }
   const catalog = await (await request(bridge.brokerUrl + '/media-models', { headers })).json()
@@ -62,6 +71,80 @@ test('canvas image ratios reach the gateway on the default and explicit routes',
   assert.equal((await generate(full.id, '16:9', { size: '4K', quality: 'xhigh', background: 'transparent' })).status, 200)
   assert.deepEqual(submitted.at(-1), { prompt: 'test', model: gpt.model, n: 1, size: '3840x2160', quality: 'xhigh', background: 'transparent' })
   assert.equal(submitted.length, ratios.length + 2)
+
+  const { default: canvasProvider } = await import('../media-desk/toonflow/provider.ts')
+  const context = { config: { endpoint:bridge.brokerUrl, token:bridge.brokerToken }, tool:{ fetch:request } }
+  const reference = { type:'base64', mimeType:'image/png', data:imageData }
+  const imageRequest = { size:'1K', ratio:'16:9', prompt:'Match reference 1 with the style of reference 2.', images:[reference, reference] }
+  assert.deepEqual(full.mode, ['text', 'singleImage', 'multiReference'])
+  const result = await canvasProvider.generateImage.call(context, { ...imageRequest, model:full.id })
+  assert.deepEqual(Buffer.from(result[0].data), Buffer.from(imageData, 'base64'))
+  assert.deepEqual(edits[0].getAll('image[]').map(file => file.name), ['reference-1.png','reference-2.png'])
+  assert.equal(edits[0].get('prompt'), imageRequest.prompt)
+  assert.equal(edits[0].get('size'), '1280x720')
+  await canvasProvider.generateImage.call(context, { ...imageRequest, model:full.id, images:[reference], mask:reference })
+  assert.equal(edits[1].get('image').name,'reference-1.png')
+  assert.equal(edits[1].get('mask').name,'mask.png')
+  await assert.rejects(canvasProvider.generateImage.call(context, { ...imageRequest, model:selected.id }), { code:'MEDIA_TASK_FAILED' })
+  assert.equal(edits.length, 2)
+})
+
+test('all synchronized image models accept their reference payload and distinguish model limits', async t => {
+  const relay = 'https://token.aikna.cn'
+  const endpoint = relay + '/v1/images/generations'
+  const native = relay + '/ali/api/v1/services/aigc/multimodal-generation/generation'
+  const models = ['gpt-image-2.5-flare','gpt-image-2.5-sunburst','gpt-image-2.6-flare','gpt-image-2.6-sunburst','qwen-image-3.0','qwen-image-3.0-pro','wan2.7-image-pro']
+  const providers = models.map(model => ({ id:`newapi:1:image:${model}`, model, endpoint, apiKeyEnv:'DEEPIMAGE_NEWAPI_1', authHeader:'Authorization', authPrefix:'Bearer ', imageBase64Path:'data.0.b64_json', imageMimeType:'image/png' }))
+  const legacy = ['qwen-image-3.0','qwen-image-2.0'].map(model => ({ ...providers[0], id:`aikna-image-${model}`, model, apiKeyEnv:'AIKNA_API_KEY' }))
+  const setting = value => ({ get: () => value })
+  let imageAdapter
+  apply({ credentials:{ resolve:async ref => ({ value:ref.name === 'AIKNA_API_KEY' ? 'old' : 'current' }) }, tools:{ register() {} }, on() {},
+    inject(deps, callback) { if (deps.includes('tools')) callback({ plugin(_plugin, options) { if (options?.imageAdapter) imageAdapter = options.imageAdapter } }) },
+  }, { imageProviders:setting([...legacy, ...providers]), defaultImageProvider:setting(legacy[0].id), newApiAccount:setting({ id:1 }) })
+  const bridge = new Toonflow('/tmp', { imageAdapter, settings:{ readRaw:async () => ({}) }, store:{}, video:{} })
+  await bridge.startBroker()
+  t.after(() => new Promise(resolve => bridge.broker.close(resolve)))
+  const request = fetch
+  const calls = []
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jW1sAAAAASUVORK5CYII='
+  const ref = { mimeType:'image/png', data:png }
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.headers.Authorization,'Bearer current')
+    calls.push({ url, body:init.body instanceof FormData ? init.body : JSON.parse(init.body) })
+    return url === native ? Response.json({ output:{ choices:[{ message:{ content:[{ image:'data:image/png;base64,' + png }] } }] } })
+      : Response.json({ data:[{ b64_json:png }] })
+  })
+  const headers = { authorization:'Bearer ' + bridge.brokerToken, 'content-type':'application/json' }
+  const catalog = await (await request(bridge.brokerUrl + '/media-models', { headers })).json()
+  assert.deepEqual(catalog.images.map(row => row.label).sort(), models.toSorted())
+  const selected = catalog.images.find(row => row.label === 'qwen-image-3.0')
+  assert.equal(selected.id, catalog.defaultImage)
+  assert.equal(selected.aliases.length,1)
+  const generate = async (model, images, size = '1K') => request(bridge.brokerUrl + '/image', { method:'POST', headers,
+    body:JSON.stringify({ model, prompt:'test', ratio:'16:9', size, images }) })
+  for (const row of catalog.images) {
+    const gpt = row.label.startsWith('gpt-image-')
+    assert.equal((await generate(row.id, [])).status,200)
+    assert.equal(calls.at(-1).url, gpt ? endpoint : native)
+    assert.equal((await generate(row.id, [ref, ref])).status,200)
+    const call = calls.at(-1)
+    assert.equal(call.url, gpt ? relay + '/v1/images/edits' : native)
+    if (gpt) assert.equal(call.body.getAll('image[]').length,2)
+    else {
+      assert.deepEqual(call.body.input.messages[0].content, [{ image:'data:image/png;base64,' + png }, { image:'data:image/png;base64,' + png }, { text:'test' }])
+      assert.equal(call.body.parameters.size,'1280*720')
+    }
+  }
+  const wan = catalog.images.find(row => row.label === 'wan2.7-image-pro')
+  assert.equal(wan.imageReferenceLimit,9)
+  assert.deepEqual(wan.imageReferenceSizes,['1K','2K'])
+  assert.equal((await generate(wan.id, [], '4K')).status,200)
+  const before = calls.length
+  assert.equal((await generate(wan.id, [ref], '4K')).status,422)
+  assert.equal((await generate(wan.id, Array(10).fill(ref))).status,422)
+  assert.equal((await generate(selected.id, Array(4).fill(ref))).status,422)
+  assert.equal(calls.length,before)
+  assert.equal((await generate(selected.aliases[0], [ref])).status,200)
 })
 
 test('canvas routes an explicitly selected media model without changing defaults', async () => {
@@ -74,7 +157,8 @@ test('canvas routes an explicitly selected media model without changing defaults
     estimate: async (id, input) => ({ price: id + '/' + input.duration, tips: '' }) }, start: async (...args) => {
     assert.equal(args[4].resolution, '720p')
     submittedSettings.push([args[4].outputDuration, args[4].ratio, args[4].outputRatio])
-    called.push(['video', args[5], ...args.slice(6).filter(Boolean)])
+    args[7]?.()
+    called.push(['video', args[5], ...[args[6]].filter(Boolean)])
   } }
   const settings = { readRaw: async () => ({ modelDefaults: { image: 'image-a', video: 'video-a' } }) }
   const bridge = new Toonflow('/tmp', { store, video, settings, imageAdapter: image })
@@ -111,6 +195,7 @@ test('video estimates honor gateway tariffs and group ranges without guessing un
     quotaPerUnit: 500_000, cnyRate: 7, ratios: [1, 2], rules: [{ expression: 'tier("base", u("seconds") * 0.0114285714286)' }],
   } }
   assert.equal(estimateVideoPrice(h3, { duration: 5, resolution: '1080p' }).price, '约 28,571–57,143 积分')
+  assert.deepEqual(estimateVideoPrice(h3, { duration: 5, resolution: '1080p' }).cost, {unit:'credits',low:28_571,high:57_143})
   const wan = { ...gateway, id: 'newapi:1:video:wan3.0-video', model: 'wan3.0-video', billing: {
     quotaPerUnit: 500_000, ratios: [1], rules: [
       { plugin: 'alibaba', resolutions: ['720P', '1080P'], expression: 'u("resolution") == "720P" ? tier("720P", u("seconds") * 0.04) : tier("1080P", u("seconds") * 0.08)' },
@@ -118,6 +203,9 @@ test('video estimates honor gateway tariffs and group ranges without guessing un
     ],
   } }
   assert.equal(estimateVideoPrice(wan, { duration: 5, resolution: '720p' }).price, '约 100,000–150,000 积分')
+  assert.equal(estimateVideoPrice(wan, { duration: 5, resolution: '720p', hasReferences:true, referenceVideoSeconds:4 }).price,
+    '约 100,000–270,000 积分')
+  assert.equal(estimateVideoPrice(wan, { duration: 5, resolution: '720p', hasReferences:true }).price,'暂无费用估算')
   assert.equal(estimateVideoPrice(wan, { duration: 5 }).price, '约 200,000–300,000 积分')
   assert.equal(estimateVideoPrice(wan, { duration: 31, resolution: '720p' }).price, '暂无费用估算')
   assert.equal(makeVideoBody(wan, { prompt: 'test', duration: 5, ratio: '9:16', resolution: '720p' }).metadata.parameters.ratio, '9:16')
@@ -128,6 +216,7 @@ test('video estimates honor gateway tariffs and group ranges without guessing un
   assert.equal(taskVideoPrice('tier("base", u("seconds") * 2)|||when(body("field") == 1) * 2', { seconds: 5 }), null)
   const ark = { model: 'doubao-seedance-2-0-260128', endpoint: 'https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks' }
   assert.equal(estimateVideoPrice(ark, { duration: 5, ratio: '9:16', resolution: '720p' }).price, '约 ¥4.968')
+  assert.deepEqual(estimateVideoPrice(ark, { duration: 5, ratio: '9:16', resolution: '720p' }).cost, {unit:'cny',low:4_968_000,high:4_968_000})
   assert.equal(estimateVideoPrice(ark, { duration: 10, ratio: '9:16', resolution: '720p' }).price, '约 ¥9.936')
   assert.equal(estimateVideoPrice(ark, { duration: 5, ratio: '9:16', resolution: '720p', hasReferences: true }).price, '暂无费用估算')
 })
@@ -145,6 +234,11 @@ test('canvas video tiers and Wan reference modes follow the chosen route', () =>
   assert.deepEqual(makeVideoBody(wan('wan2.6-i2v'), { referenceMedia: [image] }).metadata.input, { img_url: image.url })
   assert.deepEqual(makeVideoBody(wan('wan2.7-i2v'), { referenceMedia: [image, second] }).metadata.input, { first_frame_url: image.url, last_frame_url: second.url })
   assert.deepEqual(makeVideoBody(wan('wan3.0-video-prime'), { referenceMedia: [image] }).metadata.input.media, [{ type: 'reference_image', url: image.url }])
+  const clip = { kind:'video', url:'https://example.com/clip.mp4', duration:6 }
+  const audio = { kind:'audio', url:'https://example.com/voice.wav', duration:2 }
+  assert.deepEqual(makeVideoBody(wan('wan3.0-video'), { duration:5, referenceMedia:[image, clip, audio] }).metadata.input.media,
+    [{ type:'reference_image', url:image.url }, { type:'reference_video', url:clip.url }, { type:'reference_audio', url:audio.url }])
+  assert.throws(() => makeVideoBody(wan('wan3.0-video'), { duration:25, referenceMedia:[image, clip] }), /最多 30 秒/)
   assert.throws(() => makeVideoBody(wan('wan2.2-kf2v-flash'), {}), /需要参考素材/)
   assert.throws(() => makeVideoBody(wan('wan2.6-i2v'), { referenceMedia: [image, second] }), /不支持/)
   assert.match(videoCanvasOptions(wan('wan2.2-s2v')).unavailableReason, /公网/)
@@ -206,6 +300,81 @@ test('canvas broker rejects invalid combinations before starting a job and deriv
   assert.equal(started.length, 0)
   assert.equal((await post([image, wav(0.25), wav(14.75)])).status, 200)
   assert.deepEqual(started[0].slice(1).map(row => row.duration), [0.25, 14.75])
+})
+
+test('the canvas broker trims long references before upload and still submits the video', async t => {
+  const exec = promisify(execFile)
+  const sample = async duration => (await exec('ffmpeg', [
+    '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=black:s=64x64:r=30',
+    '-t', String(duration), '-c:v', 'libx264', '-movflags', '+frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+  ], { encoding: 'buffer', timeout: 10000 })).stdout
+  let long, short
+  try { [long, short] = await Promise.all([sample(21), sample(6)]) }
+  catch (error) { if (error.code === 'ENOENT') return t.skip('FFmpeg is unavailable'); throw error }
+  const initialDuration = await measureReference('video', { data:long })
+  assert.ok(initialDuration > 15)
+  const submitted = []
+  const uploaded = []
+  const model = { id: 'wan', label: 'wan3.0-video', mode: [['videoReference:3']] }
+  const video = { adapter: { listCanvas: async () => [model] }, start: async (...args) => { submitted.push(args[4].referenceMedia) } }
+  const store = { read: async () => ({ items: [{ id: 'item', videoProject: { ratio: '16:9', shots: [{ seconds: 15, prompt: 'test' }] } }] }) }
+  const bridge = new Toonflow('/tmp', { store, video, settings: { readRaw: async () => ({ modelDefaults: { video: 'wan' } }) },
+    activeCatalog: () => ({ id: 'test' }), workflowKey: async () => 'test' })
+  await bridge.startBroker()
+  t.after(() => new Promise(resolve => bridge.broker.close(resolve)))
+  const request = fetch
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (new URL(url).origin === bridge.brokerUrl) return request(url,init)
+    assert.equal(new URL(url).pathname, '/autodl-comfyui/media')
+    uploaded.push(init.body)
+    return Response.json({ path: '/autodl-comfyui/media/' + String(uploaded.length).padStart(48, '0') + '.mp4' }, { status: 201 })
+  })
+  const post = (requestId, refs) => request(bridge.brokerUrl + '/jobs', { method: 'POST', headers: { authorization: 'Bearer ' + bridge.brokerToken },
+    body: JSON.stringify({ model: 'default', itemId: 'item', index: 0, requestId, prompt: 'test', duration: 15, ratio: '16:9', expectedPrompt: 'test', expectedSource: '',
+      referenceMedia: refs.map(data => ({ kind: 'video', url: 'data:video/mp4;base64,' + data.toString('base64') })) }) })
+  assert.equal((await post('single', [long])).status, 200)
+  assert.equal(await measureReference('video', { data:uploaded[0] }), submitted[0][0].duration)
+  assert.ok(submitted[0][0].duration > 14.9 && submitted[0][0].duration <= 15)
+  assert.equal((await post('multiple', [long, short])).status, 200)
+  const [first, second] = submitted[1]
+  assert.ok(first.duration > 8.9 && first.duration + second.duration <= 15)
+  assert.equal(second.duration, 6)
+  assert.deepEqual(uploaded[2], short)
+  const input = {
+    model:'default',itemId:'item',index:0,requestId:'creative-inputs',prompt:'test',duration:15,
+    ratio:'16:9',expectedPrompt:'test',expectedSource:'',
+    referenceMedia:[short,long].map(data=>({kind:'video',url:'data:video/mp4;base64,' + data.toString('base64')})),
+  }
+  await bridge.submitCreativeVideo(input,{record:captured=>{
+    assert.equal(submitted.length,2,'capture must be durable before handing the task to the runner')
+    assert.equal(captured.length,1)
+    assert.equal(captured[0].position,1)
+    assert.equal(captured[0].trimmed,true)
+    assert.deepEqual(captured[0].data,uploaded[4])
+    assert.ok(captured[0].duration <= 9)
+  }})
+  assert.equal(submitted.length,3)
+  assert.equal(bridge.videoSourceReceipts.size,0)
+  await assert.rejects(bridge.submitCreativeVideo({...input,requestId:'paused'},{record:()=>{
+    throw Object.assign(new Error('已停止后续提交'),{paused:true})
+  }}),{paused:true})
+  await assert.rejects(bridge.submitCreativeVideo({...input,requestId:'storage-failure'},{record:()=>{
+    throw new Error('裁剪片段归档失败')
+  }}),{definiteRejection:true})
+  assert.equal(submitted.length,3)
+  assert.equal(bridge.videoSourceReceipts.size,0)
+
+  const replay = {...input,requestId:'replay',referenceMedia:[{kind:'video',archived:true}]}
+  await assert.rejects(bridge.submitCreativeVideo(replay),/历史参考片段不可用/)
+  const archived = uploaded[4]
+  const beforeReplay = uploaded.length
+  await bridge.submitCreativeVideo(replay,{readArchived:async index=>{
+    assert.equal(index,0)
+    return archived
+  }})
+  assert.deepEqual(uploaded.slice(beforeReplay),[archived])
+  assert.equal(submitted.length,4)
+  assert.equal(bridge.videoSourceReceipts.size,0)
 })
 
 test('Ark canvas settings route frames, reference roles, aspect ratio and sound independently', () => {
@@ -307,6 +476,13 @@ test('standalone canvas jobs use the selected workbench model and keep the story
   const task = { itemId: '', index: 0, requestId: 'standalone', prompt: 'Coffee', ratio: '1:1', duration: 5 }
   assert.equal((await request('/jobs', { ...task, model: 'default' })).status, 400)
   assert.deepEqual(submissions, [])
+  const notSubmitted = await request('/jobs?itemId=&index=0&requestId=standalone&resume=1')
+  assert.equal(notSubmitted.status, 404)
+  assert.equal((await notSubmitted.json()).code, 'CANVAS_VIDEO_NOT_SUBMITTED')
+  const changedModel = await request('/jobs', {...task,model:videos[0].id,expectedProvider:'obsolete-route'})
+  assert.equal(changedModel.status,409)
+  assert.match((await changedModel.json()).error,/已确认的视频模型线路已变化/)
+  assert.deepEqual(submissions,[])
   const result = await request('/jobs', { ...task, model: videos[0].id })
   assert.equal(result.status, 200)
   const query = '?itemId=&index=0&requestId=standalone'

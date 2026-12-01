@@ -1,0 +1,437 @@
+{
+  "editor": {
+    "colorPanel": {
+      "dockLabel": "调色工作区",
+      "dockTitle": "调色"
+    },
+    "mediaSidebar": {
+      "ai": "人工智能"
+    },
+    "colorTimeline": {
+      "label": "调色时间线",
+      "noClip": "当前位置没有片段"
+    },
+    "compose": {
+      "controllerLayer": "空对象",
+      "parentColumn": "父图层",
+      "nullObjectNonRendering": "空对象不参与渲染",
+      "shiftToggleAllLayers": "按住 Shift 点击可展开或收起全部图层",
+      "parentPickWhipForLayer": "为「{{name}}」选取父图层",
+      "parentPickWhipHelp": "拖到目标父图层。按住 Shift 对齐位置，按住 Alt 保留局部变换，按住 Ctrl 或 Cmd 点击解除关联。",
+      "parentForLayer": "「{{name}}」的父图层"
+    },
+    "transformHierarchy": {
+      "controllerOption": "空对象：{{name}}",
+      "none": "无"
+    },
+    "compositionControls": {
+      "authoringTitle": "可编辑属性（{{count}}）",
+      "authoringHint": "选择复用此合成时仍可编辑的文字和颜色。",
+      "addAnother": "添加另一个可编辑属性",
+      "add": "添加可编辑属性",
+      "allExposed": "已添加所有支持的属性。",
+      "noCandidates": "添加文字或形状图层后，可设置可编辑属性。",
+      "resetOverride": "重置「{{name}}」的自定义值",
+      "overridden": "已修改「{{name}}」",
+      "instanceTitle": "模板属性",
+      "instanceHint": "修改仅应用到此实例。蓝点表示与模板源不同的值。",
+      "resetAll": "重置全部自定义值"
+    },
+    "canvasPanel": {
+      "composition": "合成",
+      "matchProject": "匹配工程",
+      "matchProjectBackground": "匹配工程背景"
+    },
+    "propertiesSidebar": {
+      "layer": "图层",
+      "composition": "合成"
+    },
+    "clipPanel": {
+      "tabProperties": "属性",
+      "tabController": "空对象",
+      "tabAnimate": "动画"
+    },
+    "textProperties": {
+      "scale": "缩放"
+    },
+    "lottieSection": {
+      "title": "Lottie 动画"
+    }
+  },
+  "effects": {
+    "wheels": {
+      "adjustWheel": "调整{{name}}色轮",
+      "balance": "平衡",
+      "primaries": "一级调色",
+      "primariesColorWheels": "一级调色 · 色轮"
+    },
+    "qualifier": {
+      "key": "取色",
+      "matte": "蒙版",
+      "correction": "校色",
+      "hueBand": "色相范围选择器"
+    },
+    "params": {
+      "pivot": "枢轴",
+      "lift": "暗部",
+      "gain": "增益",
+      "blackPoint": "黑点",
+      "whitePoint": "白点",
+      "midDetail": "中间调细节",
+      "colorBoost": "色彩增强",
+      "lumMix": "亮度混合",
+      "offsetHue": "偏移色相",
+      "offsetAmount": "偏移量",
+      "sizeX": "宽度",
+      "sizeY": "高度",
+      "feather": "羽化",
+      "hueCenter": "色相中心",
+      "hueWidth": "色相范围",
+      "hueSoftness": "色相柔和度",
+      "satLow": "饱和度下限",
+      "satHigh": "饱和度上限",
+      "satSoftness": "饱和度柔和度",
+      "lumaLow": "亮度下限",
+      "lumaHigh": "亮度上限",
+      "lumaSoftness": "亮度柔和度",
+      "invertMask": "反转蒙版",
+      "showMask": "显示蒙版",
+      "angle": "角度",
+      "radius": "半径",
+      "samples": "采样数",
+      "centerX": "中心横坐标",
+      "centerY": "中心纵坐标",
+      "exposure": "曝光（EV）",
+      "offset": "偏移",
+      "gamma": "伽马",
+      "contrast": "对比度",
+      "inputBlack": "输入黑点",
+      "inputWhite": "输入白点",
+      "outputBlack": "输出黑点",
+      "outputWhite": "输出白点",
+      "temperature": "色温",
+      "tint": "色调",
+      "saturation": "饱和度",
+      "shift": "偏移量",
+      "horizontal": "水平",
+      "vertical": "垂直",
+      "scale": "缩放",
+      "offsetX": "水平偏移",
+      "offsetY": "垂直偏移",
+      "strength": "强度",
+      "invert": "反转",
+      "rings": "环数",
+      "samplesPerRing": "每环采样数",
+      "density": "密度",
+      "opacity": "不透明度",
+      "level": "级别",
+      "roundness": "圆度",
+      "keyColor": "抠像颜色",
+      "tolerance": "容差",
+      "spillSuppression": "溢色抑制",
+      "charSet": "字符集",
+      "fontSize": "字号",
+      "letterSpacing": "字间距",
+      "lineHeight": "行高",
+      "matchSourceColor": "匹配原色",
+      "textColor": "文字颜色",
+      "bgColor": "背景色",
+      "colorSaturation": "饱和度",
+      "asciiOpacity": "字符不透明度",
+      "originalOpacity": "原图不透明度",
+      "colorBack": "背景色",
+      "colorShadow": "阴影色",
+      "colorHighlight": "高光色",
+      "shadows": "阴影",
+      "highlights": "高光",
+      "distortionShape": "扭曲形状",
+      "distortion": "扭曲",
+      "stretch": "拉伸",
+      "blur": "模糊",
+      "edges": "边缘",
+      "margin": "边距",
+      "marginLeft": "左边距",
+      "marginRight": "右边距",
+      "marginTop": "上边距",
+      "marginBottom": "下边距",
+      "grainMixer": "颗粒混合",
+      "grainOverlay": "颗粒叠加",
+      "segments": "分段数",
+      "rotation": "旋转",
+      "amplitudeX": "水平振幅",
+      "amplitudeY": "垂直振幅",
+      "frequencyX": "水平频率",
+      "frequencyY": "垂直频率",
+      "colorFront": "前景色",
+      "originalColors": "原始颜色",
+      "inverted": "已反转",
+      "grid": "网格",
+      "type": "类型",
+      "grainSize": "颗粒大小"
+    },
+    "options": {
+      "standard": "标准",
+      "simple": "简洁",
+      "blocks": "方块",
+      "dots": "圆点",
+      "minimal": "极简",
+      "bayer2": "拜耳矩阵 2×2",
+      "bayer4": "拜耳矩阵 4×4",
+      "bayer8": "拜耳矩阵 8×8",
+      "halftone": "半色调",
+      "lines": "线条",
+      "crosses": "十字",
+      "grid": "网格",
+      "scales": "鳞片",
+      "hex": "六边形",
+      "classic": "经典",
+      "gooey": "黏连",
+      "holes": "孔洞",
+      "soft": "柔和",
+      "green": "绿幕",
+      "blue": "蓝幕",
+      "linesIrregular": "不规则线条",
+      "wave": "波纹",
+      "zigzag": "锯齿",
+      "prism": "棱镜",
+      "lens": "透镜",
+      "contour": "轮廓",
+      "cascade": "层叠",
+      "flat": "平面"
+    },
+    "colorPanel": {
+      "compareMode": "调色对比",
+      "compareAfter": "调色后",
+      "compareAfterTooltip": "预览调色后的画面",
+      "compareBefore": "调色前",
+      "compareBeforeTooltip": "预览原画面",
+      "compareSplit": "分屏对比",
+      "compareSplitTooltip": "左侧显示原画面，右侧显示调色效果",
+      "compareSplitDisabledTooltip": "添加或启用调色效果后可分屏对比",
+      "gallery": "调色预设",
+      "applyPresetTooltip": "应用「{{name}}」调色预设",
+      "deletePresetTooltip": "删除「{{name}}」调色预设"
+    },
+    "lut": {
+      "file": "调色查找表（LUT）"
+    },
+    "panel": {
+      "modifiedFromDefaults": "已偏离默认值",
+      "resetParameterToDefault": "将{{parameter}}重置为默认值"
+    },
+    "curves": {
+      "editorAriaLabel": "{{channel}}曲线编辑器",
+      "pointAriaLabel": "{{channel}}曲线 · 控制点 {{index}}"
+    }
+  },
+  "export": {
+    "settings": {
+      "outputFrameRate": "输出帧率",
+      "sameFrameRate": "跟随时间线（{{fps}} 帧/秒）",
+      "framesPerSecond": "{{fps}} 帧/秒",
+      "fixedFrameRateEncoding": "按指定帧率重新编码。",
+      "exportDurationSeconds": "{{seconds}} 秒",
+      "selectionChanged": "当前序列已变化，请重新打开导出设置。",
+      "rateControl": "码率控制",
+      "rateControlAuto": "自动（参考源素材）",
+      "rateControlCbr": "固定码率（CBR）",
+      "rateControlVbr": "可变码率（VBR）",
+      "targetBitrate": "目标码率",
+      "useSourceBitrate": "使用源素材码率",
+      "smartCopy": "支持时直接复制源素材",
+      "smartCopyPath": "直接复制源素材，免重新编码",
+      "estimatedSize": "预计 {{size}}",
+      "sourceBitrate": "源素材码率 {{bitrate}} Mbps",
+      "smartCopyStatus": {
+        "eligible": "可直接复制源素材，保留原始编码。",
+        "disabled": "已关闭。系统会渲染并编码时间线。",
+        "not-video": "仅支持视频导出。",
+        "range": "导出指定入点和出点范围时不可用。",
+        "timeline-layout": "仅适用于由一段完整源素材组成的单层时间线。",
+        "source-unavailable": "原始素材文件或元数据不可用。",
+        "trimmed-or-retimed": "源素材已修剪、分割、倒放或变速，需重新渲染。",
+        "visual-processing": "画面编辑、字幕、转场或关键帧需要重新渲染。",
+        "audio-processing": "音频或轨道混音已修改，需重新渲染。",
+        "project-mismatch": "工程分辨率或帧率与源素材不一致。",
+        "format-mismatch": "所选格式或编码与源素材不一致。"
+      }
+    },
+    "preflight": {
+      "smartCopyPath": "源素材直出",
+      "checks": {
+        "smart-copy-ready": {
+          "title": "可直接复制源素材",
+          "detail": "将复制原始素材，省去渲染和重新编码。"
+        }
+      }
+    }
+  },
+  "timeline": {
+    "keyframeEditor": {
+      "editLane": {
+        "property": "关键帧属性",
+        "position": "位置",
+        "scale": "缩放",
+        "anchor": "锚点",
+        "previous": "上一个关键帧",
+        "next": "下一个关键帧",
+        "show": "显示关键帧面板",
+        "hide": "隐藏关键帧面板"
+      },
+      "bezierPreset": {
+        "snap": "快速收束"
+      },
+      "showAllGroupCurves": "显示{{group}}的全部曲线",
+      "unlockGroupRows": "解锁{{group}}的属性行",
+      "lockGroupRows": "锁定{{group}}的属性行",
+      "shiftToggleAllGroups": "按住 Shift 点击可展开或收起全部属性组",
+      "collapseGroup": "收起{{group}}",
+      "expandGroup": "展开{{group}}",
+      "previousGroupKeyframe": "{{group}}的上一个关键帧",
+      "nextGroupKeyframe": "{{group}}的下一个关键帧",
+      "interpolationControls": "插值控制",
+      "setInterpolationTo": "将插值设为{{label}}",
+      "keyframesBlockedTransition": "转场范围内无法添加关键帧",
+      "playheadOutsideClipBounds": "播放头超出片段范围",
+      "removeKeyframe": "移除关键帧",
+      "addKeyframe": "添加关键帧",
+      "playheadIsOutsideClipBounds": "播放头超出片段范围",
+      "removeKeyframeAtFrame": "移除第 {{frame}} 帧的关键帧",
+      "addKeyframeAtFrame": "在第 {{frame}} 帧添加关键帧",
+      "editCurve": "缓动",
+      "reset": "重置",
+      "saveAsPreset": "另存为预设",
+      "updatePreset": "更新预设",
+      "presetName": "预设名称",
+      "savePreset": "保存预设",
+      "customPresets": "自定义预设",
+      "deletePreset": "删除预设",
+      "selectProperty": "选择属性",
+      "previousKeyframe": "上一个关键帧",
+      "nextKeyframe": "下一个关键帧",
+      "keyframeExistsAtCurrentFrame": "当前帧已有关键帧",
+      "addKeyframeAtCurrentFrame": "在当前帧添加关键帧",
+      "removeSelectedKeyframesCount": "移除选中的 {{count}} 个关键帧",
+      "zoomOut": "缩小",
+      "zoomIn": "放大",
+      "fitToContent": "适应内容",
+      "resetView": "重置视图",
+      "constrainAxis": "锁定坐标轴",
+      "fineAdjust": "精细调整",
+      "graphType": "曲线类型",
+      "valueGraph": "数值",
+      "speedGraph": "速度",
+      "resetSpeed": "重置速度手柄",
+      "preview": "预览",
+      "previousPropertyKeyframe": "{{property}}的上一个关键帧",
+      "removePropertyKeyframeAtPlayhead": "移除播放头处的{{property}}关键帧",
+      "togglePropertyKeyframeAtPlayhead": "添加或移除播放头处的{{property}}关键帧",
+      "nextPropertyKeyframe": "{{property}}的下一个关键帧",
+      "showPropertyCurve": "显示{{property}}曲线",
+      "unlockPropertyRow": "解锁{{property}}属性行",
+      "lockPropertyRow": "锁定{{property}}属性行",
+      "autoKeyEnabledFor": "已为{{target}}启用自动关键帧",
+      "enableAutoKeyFor": "为{{target}}启用自动关键帧",
+      "propertyValueAtPlayhead": "播放头处的{{property}}值",
+      "scrubPropertyValue": "水平拖动调整{{property}}。按住 Shift 微调，按住 Alt 进一步微调。"
+    },
+    "sequence": {
+      "defaultName": "序列 {{number}}",
+      "main": "主时间线"
+    },
+    "toolbar": {
+      "zoomOut": "缩小",
+      "zoomToFit": "适应窗口",
+      "zoomIn": "放大"
+    }
+  },
+  "media": {
+    "info": {
+      "source": "来源",
+      "fpsValue": "{{value}} 帧/秒",
+      "sourceStatus": {
+        "app-storage": "应用存储",
+        "changed": "链接文件已变更",
+        "checking": "正在检查…",
+        "linked": "链接文件",
+        "needs-permission": "需要访问权限",
+        "unavailable": "不可用",
+        "workspace-copy": "工作区副本"
+      }
+    },
+    "library": {
+      "importCopyToWorkspace": "复制到工作区",
+      "importLinkOriginal": "链接原始文件",
+      "importMoreOptions": "导入选项",
+      "url": "链接地址",
+      "groupLottie": "Lottie 动画",
+      "typeShort": {
+        "lottie": "动画"
+      }
+    },
+    "type": {
+      "lottie": "Lottie 动画"
+    }
+  },
+  "preview": {
+    "stage": {
+      "gradeComparisonSplit": "调色分屏对比",
+      "gradeComparisonBefore": "调色前",
+      "gradeComparisonAfter": "调色后",
+      "gradeComparisonWipe": "调整分屏对比分界线"
+    }
+  },
+  "settings": {
+    "feedback": {
+      "noMediaNeededUpdating": "工程素材已是最新状态。",
+      "couldntProcessItems_one": "{{action}}：有 {{count}} 项处理失败{{detail}}",
+      "couldntProcessItems_other": "{{action}}：有 {{count}} 项处理失败{{detail}}",
+      "partialOutcome": "{{action}}：已完成 {{succeeded}}/{{total}} 项，{{failed}} 项需要检查。"
+    },
+    "sections": {
+      "ai": "人工智能"
+    }
+  },
+  "toolbar": {
+    "specs": "{{width}}×{{height}} | {{fps}} 帧/秒",
+    "specsDetailed": "{{width}}×{{height}} | {{fps}} 帧/秒 | {{duration}} | {{clips}} 个片段 | {{media}} 个素材 | 缺失 {{missing}} 个",
+    "workspaces": {
+      "motion": "动效"
+    },
+    "formatDurationSeconds": "{{seconds}} 秒",
+    "formatDurationMinutes": "{{minutes}} 分钟",
+    "formatDurationMinutesSeconds": "{{minutes}} 分 {{seconds}} 秒"
+  },
+  "projects": {
+    "list": {
+      "fpsOption": "{{fps}} 帧/秒"
+    }
+  },
+  "recording": {
+    "rec": "录音"
+  },
+  "transcript": {
+    "boundaryClip": "新片段",
+    "jumpTo": "跳到 {{time}}",
+    "toastCopied": "已复制 {{count}} 个词",
+    "toastCut": "已剪切 {{count}} 个词",
+    "selectedClips": "已选中 {{count}} 个片段",
+    "selectedClip": "所选片段",
+    "approxMatches": "相似匹配",
+    "emptyProject": "工程中暂无视频或音频片段。",
+    "pendingHidden": "已标记 {{count}} 项待删除 · {{seconds}} 秒",
+    "restoreAll": "全部恢复",
+    "applyEdits": "删除已标记项",
+    "ignoreHint": "选中文字后按退格键标记待删除",
+    "copy": "复制",
+    "copyHint": "复制所选文字（可用 Ctrl+V 粘贴到时间线）",
+    "cut": "剪切",
+    "restoreSelection": "恢复选中内容",
+    "ignoreSelection": "标记待删除",
+    "scopeSelection": "所选片段",
+    "scopeProject": "整个工程"
+  },
+  "lottieBrowser": {
+    "tabLabel": "Lottie 动画"
+  }
+}

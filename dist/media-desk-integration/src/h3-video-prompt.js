@@ -29,6 +29,14 @@ function readH3Sections(prompt) {
   return sections
 }
 
+export function appendShotDirection(prompt, direction) {
+  const change = `本次修正：${direction}`
+  const sections = readH3Sections(prompt)
+  if (!sections) return `${prompt}\n${change}`
+  sections.detailed_description += `\n${change}`
+  return H3_SECTIONS.map(name=>`${name}:\n${sections[name]}`).join('\n\n')
+}
+
 function validCuts(description, duration) {
   const shots = [...description.matchAll(/\[Shot (\d+)\](?:[ \t]+At[ \t]+(\d{2}):([0-5]\d)\.(\d{3}))?/g)]
   let previous = 0
@@ -67,6 +75,17 @@ export async function authorH3Prompt(args, write, signal) {
   if (readH3Sections(draft) && !placeholder.test(draft) && !context.revision && docsAt < 0) {
     validateReferences(draft, references)
     return draft
+  }
+  if (args.frozenPrompt) {
+    if (placeholder.test(input) || H3_SECTIONS.some(name=>draft.includes(name + ':'))) {
+      throw promptError('这次试拍的提示词含未填写的 H3 模板。请先修正原提示词。')
+    }
+    const description = /^\[Shot 1\]/.test(input) ? input : '[Shot 1] ' + input
+    const parts = ['N/A', references.length ? '[reference generation]' : '[text to video]', 'N/A', description, 'N/A', 'N/A']
+    const formatted = H3_SECTIONS.map((name,index)=>name + ':\n' + parts[index]).join('\n\n')
+    if (formatted.length > VIDEO_PROMPT_LIMIT || !validCuts(description,args.duration)) throw promptError('试拍提示词的镜号或切点与 H3 时长不符。')
+    validateReferences(formatted,references)
+    return formatted
   }
 
   const request = { prompt: draft, duration: args.duration, ratio: args.ratio, sound: args.generateAudio,

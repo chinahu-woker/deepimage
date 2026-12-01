@@ -1,15 +1,12 @@
 const assert = require('node:assert/strict')
-const { readFileSync } = require('node:fs')
-const { join } = require('node:path')
 const test = require('node:test')
-const vm = require('node:vm')
-const source = readFileSync(join(__dirname, '../src/index.js'), 'utf8')
-const service = source.slice(source.indexOf('class NewApiService extends Service'), source.indexOf('function commonProviderFields()'))
 const loginRef = 'DEEPIMAGE_NEWAPI_LOGIN_42'
 const cookieRef = 'DEEPIMAGE_NEWAPI_SESSION_42'
 const modelRef = 'DEEPIMAGE_NEWAPI_42'
 
 async function harness() {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { NewApiService } = await import('../src/newapi-service.js')
   const { SessionSecrets, LocalSecretBox } = await import('../src/secret-box.js')
   const state = { stored: new Map([[modelRef, 'sk-previous']]), calls: [], refreshStatus: 200, loginMode: 'ok', activeId: 42, modelKey: 'rotated', validKey: true }
   const credentials = {
@@ -19,39 +16,42 @@ async function harness() {
   }
   const box = new LocalSecretBox({ keyProvider: async () => Buffer.alloc(32, 8) })
   const ok = (data, cookie) => new Response(JSON.stringify({ success: true, data }), { headers: cookie ? { 'set-cookie': 'new_api_refresh=' + cookie + '; HttpOnly' } : {} })
-  const scope = {
-    Service: class { constructor(ctx, name) { this.ctx = ctx; this.name = name } },
-    SessionSecrets: class extends SessionSecrets { constructor(c) { super(c, box) } },
-    credentialRef: x => x, Buffer, AbortSignal, setTimeout,
-    fetch: async (url, options) => {
-      const { pathname } = new URL(url)
-      state.calls.push(pathname)
-      if (pathname === '/api/user/login') {
-        assert.deepEqual(JSON.parse(options.body), { username: 'tester', password: 'dummy-only' })
-        if (state.loginMode === '2fa') return ok({ require_verification: true, flow_token: 'flow' })
-        if (state.loginMode === 'bad') return new Response('', { status: 401 })
-        return ok({ access_token: 'login-access', user: { id: state.loginMode === 'wrong-account' ? 99 : 42 } }, 'login-cookie')
-      }
-      if (pathname === '/api/user/login/verify') {
-        assert.deepEqual(JSON.parse(options.body), { flow_token: 'flow', method: '2fa', code: '000000' })
-        return ok({ access_token: 'verified-access', user: { id: 42 } }, 'verified-cookie')
-      }
-      if (pathname === '/api/user/auth/refresh') {
-        if (state.refreshStatus !== 200) return new Response('', { status: state.refreshStatus })
-        return ok({ access_token: 'refreshed-access', user: { id: 42 } }, 'refreshed-cookie')
-      }
-      if (pathname === '/api/token/search') return ok({ items: [{ id: 9, name: 'deepImage', status: 1 }], total: 1 })
-      if (pathname === '/api/token/9/key') return ok({ key: state.modelKey })
-      if (pathname === '/v1/models') {
-        assert.equal(options.headers.Authorization, 'Bearer sk-' + state.modelKey)
-        return state.validKey ? ok([{ id: 'chat' }]) : new Response('', { status: 401 })
-      }
-      if (pathname === '/api/user/auth/logout') return ok({})
-      throw new Error('Unexpected route: ' + pathname)
-    },
+  const fetchImpl = async (url, options) => {
+    const { pathname } = new URL(url)
+    state.calls.push(pathname)
+    if (pathname === '/api/user/login') {
+      assert.deepEqual(JSON.parse(options.body), { username: 'tester', password: 'dummy-only' })
+      if (state.loginMode === '2fa') return ok({ require_verification: true, flow_token: 'flow' })
+      if (state.loginMode === 'bad') return new Response('', { status: 401 })
+      return ok({ access_token: 'login-access', user: { id: state.loginMode === 'wrong-account' ? 99 : 42 } }, 'login-cookie')
+    }
+    if (pathname === '/api/user/login/verify') {
+      assert.deepEqual(JSON.parse(options.body), { flow_token: 'flow', method: '2fa', code: '000000' })
+      return ok({ access_token: 'verified-access', user: { id: 42 } }, 'verified-cookie')
+    }
+    if (pathname === '/api/user/auth/refresh') {
+      if (state.refreshStatus !== 200) return new Response('', { status: state.refreshStatus })
+      return ok({ access_token: 'refreshed-access', user: { id: 42 } }, 'refreshed-cookie')
+    }
+    if (pathname === '/api/token/search') return ok({ items: [{ id: 9, name: 'deepImage', status: 1 }], total: 1 })
+    if (pathname === '/api/token/9/key') return ok({ key: state.modelKey })
+    if (pathname === '/v1/models') {
+      assert.equal(options.headers.Authorization, 'Bearer sk-' + state.modelKey)
+      return state.validKey ? ok([{ id: 'chat' }]) : new Response('', { status: 401 })
+    }
+    if (pathname === '/api/user/auth/logout') return ok({})
+    throw new Error('Unexpected route: ' + pathname)
   }
-  const NewApiService = vm.runInNewContext(service + '\nNewApiService', scope)
-  const create = () => new NewApiService({ credentials, invocation: { peer: { principal: { kind: 'owner' } } } }, { readAccount: () => ({ id: state.activeId }) })
+  const create = () => {
+    const ctx = new Context()
+    ctx.accessor('invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }) })
+    ctx.provide('credentials', credentials)
+    return new NewApiService(ctx, {
+      readAccount: () => ({ id: state.activeId }),
+      sessionSecrets: new SessionSecrets(credentials, box),
+      fetch: fetchImpl,
+    })
+  }
   const request = (svc, path, body) => svc.request({ path, token: '', body })
   const login = (svc, rememberPassword = true, expectedAccountId) => request(svc, '/api/user/login', { username: 'tester', password: 'dummy-only', rememberPassword, expectedAccountId })
   const refresh = (svc, force = false) => request(svc, '/api/user/auth/refresh', { userId: 42, ...(force ? { refreshModelToken: true } : {}) })

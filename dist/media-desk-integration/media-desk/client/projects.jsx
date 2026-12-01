@@ -1,11 +1,14 @@
 import React from 'react'
 import brand from '../../assets/icon.png'
 import { HomeReply } from './chat.jsx'
+import { TopicRecommendations } from './planning.jsx'
 import { TurnChips, TurnChoices, turnPayload, turnTags, rememberChatModel, useConversationChoices } from './turn-choices.jsx'
-import { dispatchOps, getDesk, openItem, request, sendChat, setDesk, uploadFile, useDesk } from './desk.js'
+import { dispatchOps, getDesk, newCreationRequestId, openItem, request, sendChat, setDesk, uploadFile, useDesk } from './desk.js'
 import { t } from './i18n.js'
-import { findReferenceLink, PROJECT_WORKFLOWS, resolveProjectInput } from '../src/project-input.js'
-import { Dialog, Icon, IconButton } from './ui.jsx'
+import { findReferenceLink, PROJECT_WORKFLOWS, resolveProjectInput, storyboardBriefDocument } from '../src/project-input.js'
+import { projectOriginalMedia } from '../src/project-board.js'
+import { projectMaterialKey } from '../src/material-mention.js'
+import { CoverMedia, Dialog, Icon, IconButton } from './ui.jsx'
 import { DOCUMENT_TYPES } from '../src/upload-limits.js'
 import { isIdea, posterOf } from './util.js'
 
@@ -23,7 +26,7 @@ const CREATIVE_SKILL = /创作|视频|分镜|脚本|写作|图文|文案|剪辑|
 function MaterialList({ materials, onRemove, busy }) {
   if (!materials.length) return null
   return <ul className="md-material-list" aria-label="项目素材">
-    {materials.map((material, index) => <li key={material.id || material.src}>
+    {materials.map((material, index) => <li key={material.id || projectMaterialKey(material)}>
       {material.src ? <a href={material.src} download={material.kind === 'text' ? material.title : undefined} title={[material.title || material.src, material.project].filter(Boolean).join(' · ')} target="_blank" rel="noreferrer">
         {material.kind === 'image' ? <img src={material.src} alt="" loading="lazy" /> : <Icon name={ICONS[material.kind]} />}
         <span>{material.title || (material.kind === 'link' ? material.src : '参考素材')}{material.basis ? <small>{SOURCE_LABEL[material.basis]}</small> : null}{material.kind === 'text' && (material.truncated || !material.text) ? <small>{t(material.truncated ? '已提取前 8,000 字' : '仅原件，无可提取文字')}</small> : null}</span>
@@ -65,9 +68,11 @@ function AddMaterial({ disabled, onUpload, onLink }) {
   </div>
 }
 
-function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBriefForLink, children }) {
+function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBriefForLink, editor, children }) {
   const fileInput = React.useRef(null)
   const linkInput = React.useRef(null)
+  const uploading = React.useRef(false)
+  const [fileOver, setFileOver] = React.useState(false)
   const [showLink, setShowLink] = React.useState(false)
   const [link, setLink] = React.useState('')
   const [notice, setNotice] = React.useState('')
@@ -75,19 +80,25 @@ function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBrie
   const upload = () => fileInput.current?.click()
 
   async function addFiles(files) {
+    if (locked || uploading.current || !files.length) return
+    uploading.current = true
     setBusy(true)
     setNotice('')
     const added = []
     const errors = []
-    for (const file of files) {
-      try {
-        const material = await uploadFile(file)
-        added.push({ ...material, title: file.name })
-      } catch (error) { errors.push(`${file.name}：${error.message}`) }
+    try {
+      for (const file of files) {
+        try {
+          const material = await uploadFile(file)
+          added.push({ ...material, title: file.name })
+        } catch (error) { errors.push(`${file.name}：${error.message}`) }
+      }
+      if (added.length) onChange([...materials, ...added])
+      if (errors.length) setNotice(errors.join(' · '))
+    } finally {
+      uploading.current = false
+      setBusy(false)
     }
-    onChange([...materials, ...added])
-    if (errors.length) setNotice(errors.join(' · '))
-    setBusy(false)
   }
 
   async function addLink() {
@@ -110,7 +121,30 @@ function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBrie
     setShowLink(false)
   }
 
-  return <div className="md-material-input">
+  return <div className="md-material-input" data-file-over={fileOver && !locked || undefined}
+    onDragOver={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = locked ? 'none' : 'copy'
+      if (!locked) setFileOver(true)
+    }}
+    onDragLeave={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false)
+    }}
+    onDrop={event => {
+      setFileOver(false)
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      event.stopPropagation()
+      void addFiles(Array.from(event.dataTransfer.files))
+    }}
+    onPaste={event => {
+      const files = Array.from(event.clipboardData.files)
+      if (!files.length || locked) return
+      event.preventDefault()
+      void addFiles(files)
+    }}>
+    {editor}
     <MaterialList materials={materials} busy={locked} onRemove={index => onChange(materials.filter((_, i) => i !== index))} />
     <div className={children ? 'md-project-composer-tools' : 'md-project-actions'}>
       {children ? <AddMaterial disabled={locked} onUpload={upload}
@@ -139,6 +173,7 @@ function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBrie
 
 export function ProjectHome({ active }) {
   const thinking = useDesk(s => s.thinking)
+  const skillCatalogRevision = useDesk(s => s.skillCatalogRevision)
   const [brief, setBrief] = React.useState('')
   const [error, setError] = React.useState('')
   const [homeTurn, setHomeTurn] = React.useState(null)
@@ -152,7 +187,8 @@ export function ProjectHome({ active }) {
   const [saving, setSaving] = React.useState(false)
   const mode = choices.skill?.kind === 'workflow' ? choices.skill.id : 'assistant'
   const locked = saving || thinking
-  const canStart = !busy && !locked && Boolean(brief.trim() || (mode !== 'inspiration' && materials.length))
+  const document = storyboardBriefDocument(materials, choices.skill)
+  const canStart = !busy && !locked && Boolean(brief.trim() || document || (mode !== 'inspiration' && materials.length))
   const recommended = [...PROJECT_WORKFLOWS, ...(skillCatalog?.choices || [])
     .filter(row => row.kind === 'skill' && CREATIVE_SKILL.test([row.label, row.description].join(' '))).slice(0, 8)]
 
@@ -164,7 +200,7 @@ export function ProjectHome({ active }) {
         ? { ...row, label: PRESET_SKILL_LABELS[row.id] } : row) })
     }).catch(() => {})
     return () => { live = false }
-  }, [])
+  }, [skillCatalogRevision])
 
   React.useEffect(() => {
     if (!active) setHomeTurn(null)
@@ -209,7 +245,7 @@ export function ProjectHome({ active }) {
       }
       const signature = JSON.stringify(operation)
       if (creationRequest.current?.signature !== signature) {
-        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+        const id = newCreationRequestId()
         creationRequest.current = { signature, id }
       }
       const result = await dispatchOps([operation], { label: t('新建创作项目'), silent: true, creationRequestId: creationRequest.current.id })
@@ -245,7 +281,9 @@ export function ProjectHome({ active }) {
     <h1 id="md-create-title"><img src={brand} alt="" />{t('今天要做点什么？')}</h1>
     <form className="md-project-composer" aria-label={t('创作与工作台对话')} aria-busy={locked} onSubmit={start}>
       <TurnChips choices={choices} onChange={updateChoices} disabled={locked || busy} />
-      <textarea ref={input} className="md-project-composer-brief" rows={4} aria-label={t('创作与工作台消息')} value={brief} maxLength={12000}
+      <MaterialInput materials={materials} onChange={rows => { setMaterials(rows); setError('') }} busy={busy} setBusy={setBusy} disabled={locked}
+        focusBriefForLink={mode === 'reference' ? () => input.current?.focus() : null}
+        editor={<textarea ref={input} className="md-project-composer-brief" rows={4} aria-label={t('创作与工作台消息')} value={brief} maxLength={12000}
         disabled={locked} onChange={event => { setBrief(event.target.value); setError('') }}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -253,11 +291,10 @@ export function ProjectHome({ active }) {
             if (canStart) event.currentTarget.form?.requestSubmit()
           }
         }}
-        placeholder={t(mode === 'reference' ? '粘贴抖音链接，或填写其他参考视频和创作要求…'
+        placeholder={t(document ? '可直接发送附件生成分镜草案，或输入具体创作要求…'
+          : mode === 'reference' ? '粘贴抖音链接，或填写其他参考视频和创作要求…'
           : mode === 'inspiration' ? '写下一个视频灵感，可加上目标时长和风格…'
-            : mode === 'brief' ? '输入创作简报…' : '输入创作请求、查询排期，或记下一个灵感…')} />
-      <MaterialInput materials={materials} onChange={rows => { setMaterials(rows); setError('') }} busy={busy} setBusy={setBusy} disabled={locked}
-        focusBriefForLink={mode === 'reference' ? () => input.current?.focus() : null}>
+            : mode === 'brief' ? '输入创作简报…' : '输入创作请求、查询排期，或记下一个灵感…')} />}>
         <TurnChoices choices={choices} onChange={updateChoices} disabled={locked || busy} inputRef={input}
           workflowSkills={PROJECT_WORKFLOWS} skillCatalog={skillCatalog} />
         <button type="submit" className="md-send md-project-send" disabled={!canStart}
@@ -279,6 +316,7 @@ export function ProjectHome({ active }) {
     </div>
     {active && homeTurn && <HomeReply {...homeTurn} />}
     </section>
+    <TopicRecommendations />
     <ProjectLibrary onNewProject={startBrief} disabled={locked || busy} />
   </div></div>
 }
@@ -299,11 +337,10 @@ function ProjectLibrary({ onNewProject, disabled }) {
         <span><Icon name="plus" size={23} /></span><strong>{t('新建项目')}</strong>
       </button>}
       {projects.map(item => {
-      const poster = item.production?.cover?.src || posterOf(item) || item.materials?.find(row => row.kind === 'image')?.src
       const shots = item.videoProject?.shots?.length
       const status = item.production?.status === 'running' ? '稿件生成中' : shots ? `${shots} 个视频分镜` : item.production?.status === 'done' || item.drafts?.script?.text ? '已有稿件' : '待创作'
       return <button type="button" key={item.id} className="md-project-card" onClick={() => openItem(item.id)}>
-        {poster ? <img src={poster} alt="" loading="lazy" /> : <span className="md-project-card-symbol"><Icon name={item.kind === 'video' ? 'film' : 'pen'} size={20} /></span>}
+        <CoverMedia item={item} fallback={<span className="md-project-card-symbol"><Icon name={item.kind === 'video' ? 'film' : 'pen'} size={20} /></span>} />
         <strong>{item.title || '未命名项目'}</strong><small>{item.status === 'published' ? t('已发布') : status}</small>
       </button>
     })}</div>
@@ -316,7 +353,7 @@ function EditMaterials({ item, onClose }) {
   const [brief, setBrief] = React.useState(item.body || '')
   const [materials, setMaterials] = React.useState(item.materials || [])
   const [reference, setReference] = React.useState(item.url || '')
-  const originalMaterialSources = React.useRef(materials.map(row=>row.src))
+  const originalMaterialKeys = React.useRef(materials.map(projectMaterialKey))
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
@@ -328,7 +365,9 @@ function EditMaterials({ item, onClose }) {
     const url = ref && findReferenceLink(reference)?.url
     if (ref && !url && !materials.some(row => row.kind === 'video' || row.kind === 'link')) { setError(t('请粘贴完整的视频链接，或上传本地视频。')); return }
     setSaving(true)
-    const result = await dispatchOps([{ op: 'update_item', id: item.id, title: title.trim(), body: brief.trim(), materials, originalMaterialSources:originalMaterialSources.current, ...(ref ? { url: url || null } : {}) }], { label: '修改创作素材', silent: true })
+    const result = await dispatchOps([{ op: 'update_item', id: item.id, title: title.trim(), body: brief.trim(), materials,
+      originalMaterialKeys:originalMaterialKeys.current,keptMaterialKeys:materials.map(projectMaterialKey),...(ref ? { url: url || null } : {}) }],
+    { label: '修改创作素材', silent: true })
     setSaving(false)
     if (result && !result.errors?.length) onClose()
   }
@@ -351,9 +390,10 @@ function EditMaterials({ item, onClose }) {
 export function ProjectMaterials({ item, locked, onReference }) {
   const [editing, setEditing] = React.useState(false)
   const materials = [...(item.materials || [])]
+  const original = projectOriginalMedia(item)
   if (item.url && !materials.some(row => row.src === item.url)) materials.unshift({ kind: 'link', src: item.url, title: '原始链接' })
-  if (item.media?.src && ['image', 'video'].includes(item.kind) && !materials.some(row => row.src === item.media.src)) {
-    materials.unshift({ kind: item.kind, src: item.media.src, title: '原始素材' })
+  if (original?.src && ['image', 'video'].includes(item.kind) && !materials.some(row => row.src === original.src)) {
+    materials.unshift({ kind: item.kind, src: original.src, title: '原始素材' })
   }
   const references = item.creativeReferences || []
   return <>

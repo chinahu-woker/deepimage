@@ -7,13 +7,18 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 // Run the real updater with simulated Harness services and GitHub responses.
-const source = fs.readFileSync(path.join(__dirname, '../src/updater.js'), 'utf8')
+const endpointsSource = fs.readFileSync(path.join(__dirname, '../src/endpoints.js'), 'utf8')
+  .replace(/\/\*\*[\s\S]*?\*\//g, '')
+  .replace(/export const /g, 'const ')
+const source = endpointsSource + '\n' + fs.readFileSync(path.join(__dirname, '../src/updater.js'), 'utf8')
   .replace(/^import .*$/gm, '')
   .replace(/export (class|const) /g, '$1 ')
   .replace("await readFile(new URL('../package.json', import.meta.url), 'utf8')", "await readFile('manifest')")
   .replace("new URL('./uninstall-runtime.cjs', import.meta.url)", "'uninstall-runtime.cjs'")
   .replace("new URL('./update-runtime.cjs', import.meta.url)", "'update-runtime.cjs'")
   + '\nglobalThis.DeepImageUpdater = DeepImageUpdater'
+const integratedWebsiteOrigin = endpointsSource.match(/WEBSITE_ORIGIN\s*=\s*'([^']+)'/)[1]
+const integratedDownloadOrigin = endpointsSource.match(/DOWNLOAD_ORIGIN\s*=\s*'([^']+)'/)[1]
 const archive = Buffer.from('verified test archive')
 const digest = createHash('sha256').update(archive).digest('hex')
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'deepimage-updater-test-'))

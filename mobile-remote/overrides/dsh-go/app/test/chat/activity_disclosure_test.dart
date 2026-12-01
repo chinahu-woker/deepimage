@@ -1,6 +1,10 @@
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/app_info.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/widgets/approval_card.dart';
+import 'package:dsh_app/ui/chat/widgets/tool_row.dart';
 import 'package:dsh_app/ui/chat/widgets/turn_process.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +14,63 @@ import 'support/harness.dart';
 import 'support/sample_chat.dart';
 
 void main() {
+  testWidgets('phone chat defaults to one collapsed disclosure for running and failed calls', (tester) async {
+    usePhoneView(tester);
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(
+          loading: false,
+          running: true,
+          items: [
+            user(1, '帮我查资料'),
+            assistant(2, '', reasoning: '先核对资料'),
+            tool('search', 'web_search', {'query': '测试检索'}),
+            tool('failed', 'web_fetch', {'url': 'https://example.com/failed'}, status: ToolStatus.failed),
+            tool('running', 'web_fetch', {'url': 'https://example.com/current'}, status: ToolStatus.running),
+          ],
+        ),
+      },
+    );
+    await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
+    await pumpFrames(tester);
+    expect(find.byType(ActivityDisclosure), findsOneWidget);
+    expect(find.byType(ToolRow), findsNothing);
+    expect(find.text(appL10n.chatTurnSteps(4)), findsOneWidget);
+    await tester.tap(find.text(appL10n.deepOperationActivity));
+    await pumpFrames(tester);
+    expect(find.byType(ToolRow), findsNWidgets(3));
+    expect(find.textContaining('example.com/failed'), findsOneWidget);
+    final now = DateTime(2026);
+    final chat = harness.controllers['s1']!;
+    chat.emit(
+      ChatState(
+        loading: false,
+        items: [
+          ...chat.initial.items.take(chat.initial.items.length - 1),
+          tool('running', 'web_fetch', {'url': 'https://example.com/current'}),
+          assistant(5, '这里是答复。'),
+        ],
+        turns: [
+          TurnTrace(
+            turn: 1,
+            startSeq: 1,
+            start: now,
+            endSeq: 6,
+            end: now,
+            endReason: const TurnEndReason('completed'),
+            spans: const [],
+          ),
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    expect(find.byType(ToolRow), findsNWidgets(3));
+    await tester.tap(find.text(appL10n.deepOperationActivity));
+    await pumpFrames(tester);
+    expect(find.byType(ToolRow), findsNothing);
+  }, skip: !AppInfo.studioLocalRuntime);
+
   test('mixed activity stops at approvals, failed tools, drafts and replies', () {
     final rows = deriveRows(
       foldActivity: true,

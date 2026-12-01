@@ -165,9 +165,9 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
               ),
         )
         .toList();
-    final validSelection = entries.any(
-      (e) => e.selectable && e.model.id == widget.selection?.model && e.group.id == widget.selection?.provider,
-    );
+    final picked = entries
+        .where((e) => e.selectable && e.model.id == widget.selection?.model && e.group.id == widget.selection?.provider)
+        .firstOrNull;
     final efforts = widget.selected?.efforts ?? const <ReasoningEffort>[];
     final height = MediaQuery.sizeOf(context).height;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
@@ -248,6 +248,7 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
         selected: selected,
         button: true,
         child: Material(
+          animationDuration: AppMotion.of(context, AppMotion.quick),
           color: selected
               ? (dark ? colors.secondaryContainer : const Color(0xfff1e6c7))
               : (dark ? colors.surfaceContainer : const Color(0xfffffdf7)),
@@ -367,9 +368,24 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
                     ),
                     if (!compact && efforts.isNotEmpty) depth,
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      spacing: 8,
                       children: [
                         TextButton(onPressed: _manageModels, child: Text(l.nearbyManageModels)),
+                        Expanded(
+                          child: AnimatedSwitcher(
+                            duration: AppMotion.of(context, AppMotion.quick),
+                            child: picked == null
+                                ? const SizedBox.shrink()
+                                : Text(
+                                    l.viewModelLabel(picked.name),
+                                    key: ValueKey((picked.group.id, picked.model.id)),
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                                  ),
+                          ),
+                        ),
                         FilledButton(
                           style: FilledButton.styleFrom(
                             backgroundColor: colors.onSurface,
@@ -377,7 +393,7 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
                             minimumSize: const Size(56, 38),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
                           ),
-                          onPressed: validSelection ? widget.onSave : null,
+                          onPressed: picked != null ? widget.onSave : null,
                           child: Text(l.commonSave),
                         ),
                       ],

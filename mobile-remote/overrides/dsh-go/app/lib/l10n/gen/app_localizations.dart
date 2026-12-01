@@ -14178,6 +14178,234 @@ abstract class L10n {
   /// **'找选题'**
   String get studioFindTopic;
 
+  /// No description provided for @studioTrendsBrowse.
+  ///
+  /// In zh, this message translates to:
+  /// **'逛榜单'**
+  String get studioTrendsBrowse;
+
+  /// No description provided for @studioTrendsBackToChat.
+  ///
+  /// In zh, this message translates to:
+  /// **'返回对话'**
+  String get studioTrendsBackToChat;
+
+  /// No description provided for @studioTrendsRefresh.
+  ///
+  /// In zh, this message translates to:
+  /// **'刷新榜单'**
+  String get studioTrendsRefresh;
+
+  /// No description provided for @studioSearchRunning.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在检索网页'**
+  String get studioSearchRunning;
+
+  /// No description provided for @studioSearchComplete.
+  ///
+  /// In zh, this message translates to:
+  /// **'已检索网页'**
+  String get studioSearchComplete;
+
+  /// No description provided for @studioSearchSources.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 个来源'**
+  String studioSearchSources(int count);
+
+  /// No description provided for @studioSearchNoSources.
+  ///
+  /// In zh, this message translates to:
+  /// **'未返回来源'**
+  String get studioSearchNoSources;
+
+  /// No description provided for @studioSearchLinkFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法打开链接'**
+  String get studioSearchLinkFailed;
+
+  /// No description provided for @studioTrendsLoading.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在加载榜单'**
+  String get studioTrendsLoading;
+
+  /// No description provided for @studioTrendsSignIn.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录后即可浏览榜单'**
+  String get studioTrendsSignIn;
+
+  /// No description provided for @studioTrendsUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法获取榜单'**
+  String get studioTrendsUnavailable;
+
+  /// No description provided for @studioTrendsNotConfigured.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂未开放榜单'**
+  String get studioTrendsNotConfigured;
+
+  /// No description provided for @studioTrendsRefreshFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'刷新失败，已保留上次结果。'**
+  String get studioTrendsRefreshFailed;
+
+  /// No description provided for @studioTrendsStale.
+  ///
+  /// In zh, this message translates to:
+  /// **'该榜单尚未更新'**
+  String get studioTrendsStale;
+
+  /// No description provided for @studioTrendsEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'此榜单暂无热点'**
+  String get studioTrendsEmpty;
+
+  /// No description provided for @studioTrendsUpdated.
+  ///
+  /// In zh, this message translates to:
+  /// **'采集于 {time}'**
+  String studioTrendsUpdated(String time);
+
+  /// No description provided for @studioTrendsPublished.
+  ///
+  /// In zh, this message translates to:
+  /// **'发布于 {time}'**
+  String studioTrendsPublished(String time);
+
+  /// No description provided for @studioTrendsDetail.
+  ///
+  /// In zh, this message translates to:
+  /// **'热点详情'**
+  String get studioTrendsDetail;
+
+  /// No description provided for @studioTrendsOpenSource.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看原文'**
+  String get studioTrendsOpenSource;
+
+  /// No description provided for @studioTrendsLinkFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法打开原文'**
+  String get studioTrendsLinkFailed;
+
+  /// No description provided for @studioTrendsSummary.
+  ///
+  /// In zh, this message translates to:
+  /// **'热点摘要'**
+  String get studioTrendsSummary;
+
+  /// No description provided for @studioTrendsEvidenceLoading.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在查找相关内容…'**
+  String get studioTrendsEvidenceLoading;
+
+  /// No description provided for @studioTrendsEvidenceFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法获取摘要。'**
+  String get studioTrendsEvidenceFailed;
+
+  /// No description provided for @studioTrendsEvidenceEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无来源提供摘要。可先查看榜单原文。'**
+  String get studioTrendsEvidenceEmpty;
+
+  /// No description provided for @studioTrendsRelated.
+  ///
+  /// In zh, this message translates to:
+  /// **'相关内容'**
+  String get studioTrendsRelated;
+
+  /// No description provided for @studioTrendsRelatedEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无可展示的相关内容。'**
+  String get studioTrendsRelatedEmpty;
+
+  /// No description provided for @studioTrendsDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'平台选题和文案'**
+  String get studioTrendsDraft;
+
+  /// No description provided for @studioTrendsXiaohongshu.
+  ///
+  /// In zh, this message translates to:
+  /// **'小红书'**
+  String get studioTrendsXiaohongshu;
+
+  /// No description provided for @studioTrendsDouyin.
+  ///
+  /// In zh, this message translates to:
+  /// **'抖音'**
+  String get studioTrendsDouyin;
+
+  /// No description provided for @studioTrendsGenerate.
+  ///
+  /// In zh, this message translates to:
+  /// **'生成选题和文案'**
+  String get studioTrendsGenerate;
+
+  /// No description provided for @studioTrendsGenerating.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在生成…'**
+  String get studioTrendsGenerating;
+
+  /// No description provided for @studioTrendsRegenerate.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新生成'**
+  String get studioTrendsRegenerate;
+
+  /// No description provided for @studioTrendsDraftTruncated.
+  ///
+  /// In zh, this message translates to:
+  /// **'文案达到生成长度上限，请重新生成。'**
+  String get studioTrendsDraftTruncated;
+
+  /// No description provided for @studioTrendsDraftFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'生成失败，请稍后重试。'**
+  String get studioTrendsDraftFailed;
+
+  /// No description provided for @studioTrendsModelUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'模型服务暂时不可用，请稍后重试。'**
+  String get studioTrendsModelUnavailable;
+
+  /// No description provided for @studioTrendsCopy.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制文案'**
+  String get studioTrendsCopy;
+
+  /// No description provided for @studioTrendsCopied.
+  ///
+  /// In zh, this message translates to:
+  /// **'已复制文案'**
+  String get studioTrendsCopied;
+
+  /// No description provided for @studioTrendsCopyFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能复制文案，请重试。'**
+  String get studioTrendsCopyFailed;
+
   /// No description provided for @studioWritePrompt.
   ///
   /// In zh, this message translates to:
@@ -14532,6 +14760,12 @@ abstract class L10n {
   /// **'服务器故障，正在自动重试…'**
   String get studioModelServerRetrying;
 
+  /// No description provided for @studioModelApplyFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'模型已同步，手机引擎暂时无法应用。'**
+  String get studioModelApplyFailed;
+
   /// No description provided for @studioSyncModelsFailed.
   ///
   /// In zh, this message translates to:
@@ -14583,7 +14817,7 @@ abstract class L10n {
   /// No description provided for @studioKnowledgeReadFailed.
   ///
   /// In zh, this message translates to:
-  /// **'无法读取所选知识库，请重新选择分类后再试。'**
+  /// **'无法读取知识来源，请重试。'**
   String get studioKnowledgeReadFailed;
 
   /// No description provided for @studioApiKeyNeeded.
@@ -14813,6 +15047,12 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'当前账号没有可用分组。'**
   String get studioGroupEmpty;
+
+  /// No description provided for @studioWorkspaceLoadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法打开本机工作区。'**
+  String get studioWorkspaceLoadFailed;
 
   /// No description provided for @studioWorkspaceRestartRequired.
   ///
@@ -22205,6 +22445,138 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'内容已保存到所选目录，可在知识库中查看和检索。'**
   String get knowledgeImportSaved;
+
+  /// No description provided for @knowledgeSelectSources.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择本轮检索来源'**
+  String get knowledgeSelectSources;
+
+  /// No description provided for @knowledgeSelectionApply.
+  ///
+  /// In zh, this message translates to:
+  /// **'使用所选来源'**
+  String get knowledgeSelectionApply;
+
+  /// No description provided for @knowledgeLocalScope.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地知识库'**
+  String get knowledgeLocalScope;
+
+  /// No description provided for @knowledgeSelectRoot.
+  ///
+  /// In zh, this message translates to:
+  /// **'根目录（全部本地资料）'**
+  String get knowledgeSelectRoot;
+
+  /// No description provided for @knowledgeSelectFolder.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择当前文件夹（含子目录）'**
+  String get knowledgeSelectFolder;
+
+  /// No description provided for @knowledgeNoSearchableText.
+  ///
+  /// In zh, this message translates to:
+  /// **'此文件没有可检索的正文'**
+  String get knowledgeNoSearchableText;
+
+  /// No description provided for @knowledgeCloudTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'微信知识库'**
+  String get knowledgeCloudTitle;
+
+  /// No description provided for @knowledgeCloudKey.
+  ///
+  /// In zh, this message translates to:
+  /// **'微信知识助理 API Key'**
+  String get knowledgeCloudKey;
+
+  /// No description provided for @knowledgeCloudManage.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接微信知识库'**
+  String get knowledgeCloudManage;
+
+  /// No description provided for @knowledgeCloudKeyHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'在微信知识助理的「开放能力」获取 API Key。选用微信库时，本轮问题将发送给微信知识助理执行检索。'**
+  String get knowledgeCloudKeyHelp;
+
+  /// No description provided for @knowledgeCloudQueryHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'选用微信库时，本轮问题将发送给微信知识助理执行检索。'**
+  String get knowledgeCloudQueryHelp;
+
+  /// No description provided for @knowledgeCloudOpenKeys.
+  ///
+  /// In zh, this message translates to:
+  /// **'前往开放能力'**
+  String get knowledgeCloudOpenKeys;
+
+  /// No description provided for @knowledgeCloudClawBot.
+  ///
+  /// In zh, this message translates to:
+  /// **'管理 ClawBot 连接'**
+  String get knowledgeCloudClawBot;
+
+  /// No description provided for @knowledgeCloudClawBotHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'在微信知识助理的「微信连接」扫码绑定 ClawBot。转发给它的资料会进入「微信转发」。'**
+  String get knowledgeCloudClawBotHelp;
+
+  /// No description provided for @knowledgeCloudConnected.
+  ///
+  /// In zh, this message translates to:
+  /// **'已连接到微信知识助理'**
+  String get knowledgeCloudConnected;
+
+  /// No description provided for @knowledgeCloudChangeKey.
+  ///
+  /// In zh, this message translates to:
+  /// **'更换 API Key'**
+  String get knowledgeCloudChangeKey;
+
+  /// No description provided for @knowledgeCloudNoLibraries.
+  ///
+  /// In zh, this message translates to:
+  /// **'这个账号暂时没有可用的微信知识库。'**
+  String get knowledgeCloudNoLibraries;
+
+  /// No description provided for @knowledgeCloudUnauthorized.
+  ///
+  /// In zh, this message translates to:
+  /// **'API Key 无效或权限不足，请检查后重试。'**
+  String get knowledgeCloudUnauthorized;
+
+  /// No description provided for @knowledgeCloudRateLimited.
+  ///
+  /// In zh, this message translates to:
+  /// **'微信知识助理限流，请稍后重试。'**
+  String get knowledgeCloudRateLimited;
+
+  /// No description provided for @knowledgeCloudUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法读取微信知识库，请重试。'**
+  String get knowledgeCloudUnavailable;
+
+  /// No description provided for @knowledgeSourcePartial.
+  ///
+  /// In zh, this message translates to:
+  /// **'部分知识库检索失败，本轮会使用可用的来源。'**
+  String get knowledgeSourcePartial;
+
+  /// No description provided for @knowledgeCloudOpenOriginal.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开原始网页'**
+  String get knowledgeCloudOpenOriginal;
 
   /// No description provided for @launchScreenTitle.
   ///

@@ -1,6 +1,9 @@
 // A draft stores stable asset IDs. Only readable titles and verified material IDs leave the composer.
 export const mentionToken = id => '\uFFF9' + id + '\uFFFB'
 export const mentionPattern = () => /\uFFF9([a-f\d]{32})\uFFFB/g
+export const projectSourceKey = source => source && JSON.stringify([source.id,source.materialId,source.revision])
+export const projectMaterialKey = row => projectSourceKey(row.sourceProject) ||
+  (row.librarySourceId ? 'library:' + row.librarySourceId : 'file:' + row.src)
 
 export function expandMentions(draft, rows) {
   const offsets = {}

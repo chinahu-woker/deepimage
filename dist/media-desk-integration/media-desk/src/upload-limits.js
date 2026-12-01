@@ -6,6 +6,8 @@ export const DOCUMENT_TYPES = Object.freeze({
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.lrc': 'text/plain',
   '.md': 'text/markdown',
   '.markdown': 'text/markdown',
 })

@@ -59,7 +59,6 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
   late final _entrance = AnimationController(vsync: this, duration: AppMotion.standard);
   Offset _startOffset = const Offset(0, 8);
   bool _started = false;
-  bool _openedWorkspace = false;
   int _switchGeneration = 0;
   bool _computer = false;
   bool _checkingComputer = false;
@@ -204,7 +203,7 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
     // The same runtime setup and bundled skills used by dsh-Go's onboarding.
     final access = ref.watch(studioWorkspaceAccessProvider);
     final restoringSession = ref.watch(_initialSessionProvider).isLoading;
-    ref.watch(studioEngineStartupProvider);
+    ref.watch(studioEngineStartupProvider.select((_) => null));
     ref.listen(studioEngineModelSetupProvider, (_, _) {});
     ref.listen(managedSearchSetupProvider, (_, _) {});
     ref.listen(uiSkillAutoInstallProvider, (_, _) {});
@@ -220,9 +219,9 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
       }
     });
     final host = ref.watch(activeHostProvider);
-    final waitingForWorkspace = !access.hasError && (restoringSession || access.isLoading);
-    if (!_computer && waitingForWorkspace && !_openedWorkspace) return const DoFullScreenLoading();
-    if (!waitingForWorkspace && access.value == true) _openedWorkspace = true;
+    // Resolve only the saved selection before showing the workspace. Engine
+    // access and preparation continue while the chat shell is on screen.
+    if (!_computer && restoringSession) return const DoFullScreenLoading();
     final switchButton = _modeButton(fromComputer: _computer);
     final knowledgeButton = DshThemeStyle.of(context).isStudio
         ? IconButton(
@@ -250,7 +249,7 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
       page = needsPairing
           ? RemoteScreen(headerAction: switchButton, headerBack: _modeButton(fromComputer: true, back: true))
           : widget.remoteHome ?? HomeShell(headerAction: switchButton);
-    } else if (!waitingForWorkspace && (access.hasError || access.value != true)) {
+    } else if (!access.isLoading && (access.hasError || access.value != true)) {
       final l = context.l10n;
       page = Scaffold(
         appBar: AppBar(title: Text(l.studioChat), actions: [knowledgeButton, switchButton]),
@@ -261,9 +260,10 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (access.error is PlatformException &&
-                          (access.error as PlatformException).code == 'workspace_restart_required')
-                        Text(l.studioWorkspaceRestartRequired, textAlign: TextAlign.center),
+                      Text(switch (access.error) {
+                        PlatformException(code: 'workspace_restart_required') => l.studioWorkspaceRestartRequired,
+                        _ => l.studioWorkspaceLoadFailed,
+                      }, textAlign: TextAlign.center),
                       TextButton(
                         onPressed: () => ref.invalidate(studioWorkspaceAccessProvider),
                         child: Text(l.commonRetry),
@@ -281,47 +281,44 @@ class _StudioWorkspaceState extends ConsumerState<StudioWorkspace> with SingleTi
             : Row(mainAxisSize: MainAxisSize.min, children: [knowledgeButton, switchButton]),
       );
     }
-    return DoLoadingGate(
-      loading: !_computer && waitingForWorkspace,
-      child: Scaffold(
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedBuilder(
-              animation: _entrance,
-              child: StudioDeviceAction(
-                onSwitch: (_) => _switchMode(fromComputer: _computer),
-                child: RepaintBoundary(child: page),
-              ),
-              builder: (_, child) => Transform.translate(offset: _offset, child: child),
+    return Scaffold(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedBuilder(
+            animation: _entrance,
+            child: StudioDeviceAction(
+              onSwitch: (_) => _switchMode(fromComputer: _computer),
+              child: RepaintBoundary(child: page),
             ),
-            if (_checkingComputer) ...[
-              Center(
-                child: Material(
-                  color: Theme.of(context).colorScheme.surface,
-                  elevation: 2,
-                  borderRadius: BorderRadius.circular(16),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                        const SizedBox(width: 12),
-                        Text(context.l10n.deepOperationConnectComputer),
-                        IconButton(
-                          tooltip: context.l10n.commonCancel,
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () => _switchMode(fromComputer: false),
-                        ),
-                      ],
-                    ),
+            builder: (_, child) => Transform.translate(offset: _offset, child: child),
+          ),
+          if (_checkingComputer) ...[
+            Center(
+              child: Material(
+                color: Theme.of(context).colorScheme.surface,
+                elevation: 2,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                      const SizedBox(width: 12),
+                      Text(context.l10n.deepOperationConnectComputer),
+                      IconButton(
+                        tooltip: context.l10n.commonCancel,
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () => _switchMode(fromComputer: false),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

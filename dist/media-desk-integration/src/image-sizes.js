@@ -1,4 +1,7 @@
+import { RELAY_ORIGIN as relayOrigin } from './endpoints.js'
+
 export const squareImageSize = { '1:1': '1024x1024' }
+const modelFamily = model => (model || '').split('/').pop().replace(/-\d{4}-\d{2}-\d{2}$/, '').toLowerCase()
 
 const flexibleImageSizes = {
   ...squareImageSize,
@@ -24,8 +27,28 @@ function dimensionsFor(ratio, pixels, longestEdge = Infinity) {
 const qualityNames = { auto: '自适应', low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致' }
 const backgroundNames = { auto: '自适应', transparent: '透明', opaque: '不透明' }
 
+export function canvasImageRoute(provider) {
+  let endpoint
+  try { endpoint = new URL(provider.endpoint) } catch { return undefined }
+  if (!/^https?:$/.test(endpoint.protocol) || endpoint.username || endpoint.password || !/\/images\/generations\/?$/.test(endpoint.pathname)) return undefined
+  const model = modelFamily(provider.model)
+  if (provider.requestBody === undefined && endpoint.origin === relayOrigin && endpoint.pathname === '/v1/images/generations' && !endpoint.search && !endpoint.hash) {
+    const qwen = /^qwen-image-(?:2\.0|3\.0)(?:-pro)?$/.test(model)
+    const wan = /^wan2\.7-image(?:-pro)?$/.test(model)
+    if (qwen || wan || model === 'qwen-image') {
+      endpoint.pathname = '/ali/api/v1/services/aigc/multimodal-generation/generation'
+      return { protocol:'bailian', endpoint:endpoint.href, imageReferenceLimit:wan ? 9 : qwen ? 3 : 0,
+        referenceSizeLimit:model === 'wan2.7-image-pro' ? '2K' : undefined, referenceFileLimit:qwen ? 10 * 1024 * 1024 : undefined }
+    }
+  }
+  if (/^gpt-image-(?:1\.5|1-mini|2(?:\.[56]-(?:flare|sunburst))?)$/.test(model)) {
+    endpoint.pathname = endpoint.pathname.replace(/\/generations\/?$/, '/edits')
+    return { protocol:'multipart', endpoint:endpoint.href, imageReferenceLimit:16 }
+  }
+}
+
 export function canvasImageOptions(provider) {
-  const model = (provider.model || '').split('/').pop().replace(/-\d{4}-\d{2}-\d{2}$/, '').toLowerCase()
+  const model = modelFamily(provider.model)
   const qwen = model === 'qwen-image-2.1-turbo' || /^(?:qwen-image-(?:2\.[01]|3\.0)|wan2\.7-image)(?:-pro)?$/.test(model)
   const flare = /^gpt-image-2\.[56]-(?:flare|sunburst)$/.test(model)
   const customGpt = flare || model === 'gpt-image-2'
@@ -51,5 +74,7 @@ export function canvasImageOptions(provider) {
     addRule('quality', '画质', flare ? qualityNames : { auto: '自适应', low: '低', medium: '中', high: '高' })
     addRule('background', '背景', provider.requestBody?.output_format === 'jpeg' ? { auto: '自适应', opaque: '不透明' } : backgroundNames)
   }
-  return { levels, rules }
+  const { imageReferenceLimit = 0, referenceSizeLimit } = canvasImageRoute(provider) || {}
+  const imageReferenceSizes = imageReferenceLimit ? Object.keys(levels).filter(size => !referenceSizeLimit || Number.parseFloat(size) <= Number.parseFloat(referenceSizeLimit)) : []
+  return { levels, rules, imageReferenceLimit, imageReferenceSizes, mode:imageReferenceLimit ? ['text', 'singleImage', 'multiReference'] : ['text'] }
 }

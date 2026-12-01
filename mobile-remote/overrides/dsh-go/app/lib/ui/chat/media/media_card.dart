@@ -34,7 +34,6 @@ import '../../../state/sessions_state.dart';
 import '../../common/app_sheet.dart';
 import '../../common/bleed.dart';
 import '../../common/brief_notice.dart';
-import '../../fx/image_gen/image_generation.dart';
 import '../../settings/media_settings_page.dart' show MediaSettingsPage;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -44,6 +43,7 @@ import '../widgets/image_actions.dart';
 import '../widgets/message_actions.dart' show copyMessage;
 import '../widgets/message_menu.dart';
 import 'media_format.dart';
+import 'media_generation_grid.dart';
 import 'media_grid.dart';
 import 'media_image_feedback.dart';
 import 'media_viewer.dart';
@@ -93,7 +93,7 @@ abstract final class MediaCardMetrics {
 }
 
 /// A generated batch.
-class MediaCard extends ConsumerWidget {
+class MediaCard extends ConsumerStatefulWidget {
   const MediaCard({super.key, required this.meta, this.sessionId});
 
   final MediaMeta meta;
@@ -102,9 +102,32 @@ class MediaCard extends ConsumerWidget {
   final String? sessionId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MediaCard> createState() => _MediaCardState();
+}
+
+class _MediaCardState extends ConsumerState<MediaCard> {
+  late bool _sawGeneration = widget.meta.status == MediaStatus.running;
+
+  MediaMeta get meta => widget.meta;
+
+  @override
+  void didUpdateWidget(MediaCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previous = oldWidget.meta;
+    if (oldWidget.sessionId != widget.sessionId ||
+        previous.kind != meta.kind ||
+        (previous.rid != null && meta.rid != null && previous.rid != meta.rid) ||
+        (previous.job != null && meta.job != null && previous.job != meta.job)) {
+      _sawGeneration = false;
+    }
+    if (meta.status == MediaStatus.running) _sawGeneration = true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final sessionId =
-        this.sessionId ?? MarkdownImageScope.maybeOf(context)?.sessionId ?? ref.watch(currentSessionProvider);
+        widget.sessionId ?? MarkdownImageScope.maybeOf(context)?.sessionId ?? ref.watch(currentSessionProvider);
+    final reveal = _sawGeneration;
     final windowHeight = MediaQuery.sizeOf(context).height;
     final maxHeight = MediaGridMetrics.maxHeightFor(windowHeight);
     final job = meta.job;
@@ -149,6 +172,7 @@ class MediaCard extends ConsumerWidget {
                               index: i,
                               radius: layout.radiusOf(i),
                               size: cell.size,
+                              reveal: reveal,
                             )
                           : _Missing(radius: layout.radiusOf(i)),
                     ),
@@ -181,6 +205,7 @@ class MediaCell extends ConsumerStatefulWidget {
     required this.size,
     this.onTap,
     this.fit = BoxFit.cover,
+    this.reveal = false,
   });
 
   final String? sessionId;
@@ -190,6 +215,7 @@ class MediaCell extends ConsumerStatefulWidget {
   final Size size;
   final FutureOr<void> Function()? onTap;
   final BoxFit fit;
+  final bool reveal;
 
   @override
   ConsumerState<MediaCell> createState() => _MediaCellState();
@@ -206,6 +232,7 @@ class _MediaCellState extends ConsumerState<MediaCell> {
   int _attempt = 0;
   Future<ImageProvider?>? _posterFuture;
   ImageProvider? _videoPoster;
+  bool _posterLoading = false;
   ArtifactFiles? _posterFiles;
   MediaVideoChannel? _posterChannel;
   (String?, String)? _posterSource;
@@ -267,15 +294,21 @@ class _MediaCellState extends ConsumerState<MediaCell> {
     _posterSource = source;
     _videoPoster = null;
     _posterFuture = null;
+    _posterLoading = false;
     final session = widget.sessionId;
     if (session == null) return;
     final future = _posterFuture = mediaVideoThumbnail(files, channel, session, _item);
+    _posterLoading = true;
     future.then(
       (poster) {
-        if (mounted && identical(_posterFuture, future)) setState(() => _videoPoster = poster);
+        if (!mounted || !identical(_posterFuture, future)) return;
+        setState(() {
+          _posterLoading = false;
+          _videoPoster = poster;
+        });
       },
       onError: (Object _) {
-        /* A missing thumbnail never prevents playback. */
+        if (mounted && identical(_posterFuture, future)) setState(() => _posterLoading = false);
       },
     );
   }
@@ -329,32 +362,36 @@ class _MediaCellState extends ConsumerState<MediaCell> {
         width: widget.size.width,
         height: widget.size.height,
         gaplessPlayback: true,
-        frameBuilder: (context, child, frame, sync) => sync
-            ? child
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (frame == null) const MediaImageFeedback(),
-                  AnimatedOpacity(
-                    opacity: frame == null ? 0 : 1,
-                    duration: AppMotion.of(context, AppMotion.standard),
-                    curve: AppMotion.std,
-                    child: child,
-                  ),
-                ],
+        frameBuilder: (context, child, frame, sync) {
+          if (widget.reveal) {
+            return frame == null ? const MediaGenerationGrid() : MediaGenerationReveal(child: child);
+          }
+          if (sync) return child;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (frame == null) const MediaImageFeedback(),
+              AnimatedOpacity(
+                opacity: frame == null ? 0 : 1,
+                duration: AppMotion.of(context, AppMotion.standard),
+                curve: AppMotion.std,
+                child: child,
               ),
+            ],
+          );
+        },
         errorBuilder: (_, error, _) => MediaImageFeedback(error: imageErrorText(error), onRetry: _retry),
       );
     } else if (item.isVideo) {
-      content = Center(child: Text(l10n.mediaVideoNoPoster, style: Theme.of(context).textTheme.labelMedium));
+      content = widget.reveal && (_posterLoading || _future != null && _error == null)
+          ? const MediaGenerationGrid()
+          : Center(child: Text(l10n.mediaVideoNoPoster, style: Theme.of(context).textTheme.labelMedium));
     } else if (gone) {
       content = MediaImageFeedback(error: l10n.mediaFileGone, caption: widget.meta.prompt, onRetry: _retry);
     } else if (_error != null) {
       content = MediaImageFeedback(error: imageErrorText(_error!), onRetry: _retry);
     } else {
-      content = item.isVideo
-          ? Center(child: Text(l10n.mediaVideoNoPoster, style: Theme.of(context).textTheme.labelMedium))
-          : const MediaImageFeedback();
+      content = widget.reveal ? const MediaGenerationGrid() : const MediaImageFeedback();
     }
     if (item.isVideo) {
       content = Stack(
@@ -569,19 +606,10 @@ class _StateBox extends StatelessWidget {
       textAlign: TextAlign.center,
       style: AppType.tabular(theme.textTheme.labelMedium!.copyWith(color: dsh.textTertiary)),
     );
-    if (!failed) {
-      // Being made: a churning mosaic of the theme's colours fills the final shape
-      // (Libraries.dev Image), the job's line on top.
+    if (meta.status == MediaStatus.running) {
       return SizedBox.fromSize(
         size: layout.size,
-        child: ImageGeneration(
-          generating: true,
-          cardBg: dsh.codeWellHeader,
-          borderRadius: BorderRadius.circular(MediaGridMetrics.outerRadius),
-          child: Center(
-            child: Padding(padding: const EdgeInsets.all(16), child: label),
-          ),
-        ),
+        child: MediaGenerationGrid(caption: text),
       );
     }
     return SizedBox.fromSize(

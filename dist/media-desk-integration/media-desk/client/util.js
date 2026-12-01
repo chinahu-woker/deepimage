@@ -148,9 +148,82 @@ export function displayItem(item) {
   return { ...item, title: production.title, ...(src ? { kind: 'image', media: { src, w: 3, h: 2 } } : {}) }
 }
 
+function isExpiredSignedUrl(raw) {
+  if (!/^https?:\/\//i.test(raw)) return false
+  try {
+    const url = new URL(raw)
+    const dateParam = url.searchParams.get('X-Tos-Date') || url.searchParams.get('X-Amz-Date')
+    const expiresParam = url.searchParams.get('X-Tos-Expires') || url.searchParams.get('X-Amz-Expires')
+    if (dateParam && expiresParam) {
+      const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(dateParam)
+      const ttl = Number(expiresParam)
+      if (m && Number.isFinite(ttl)) {
+        const issuedMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])
+        if (Date.now() > issuedMs + ttl * 1000) return true
+      }
+    }
+    const unixExp = Number(url.searchParams.get('Expires'))
+    if (Number.isFinite(unixExp) && unixExp > 1_000_000_000 && Date.now() > unixExp * 1000) return true
+  } catch { /* Ignore invalid URLs; image onError will still guard. */ }
+  return false
+}
+
+function normalizeMediaSrc(src) {
+  if (typeof src !== 'string') return ''
+  const trimmed = src.trim()
+  if (!trimmed || isExpiredSignedUrl(trimmed)) return ''
+  return trimmed.startsWith('media-desk/') ? '/' + trimmed : trimmed
+}
+
+/** 按优先级收集项目已有的图片/视频候选封面，不单独生成封面图。 */
+export function coverCandidatesOf(item) {
+  if (!item) return []
+  const seen = new Set()
+  const list = []
+  const push = (kind, raw) => {
+    const src = normalizeMediaSrc(raw)
+    if (!src) return
+    const key = `${kind}:${src}`
+    if (seen.has(key)) return
+    seen.add(key)
+    list.push({ kind, src })
+  }
+
+  push('image', item.production?.cover?.src)
+  push('image', item.media?.poster)
+  if (item.kind !== 'video') push('image', item.media?.src)
+  for (const img of item.production?.images || []) push('image', img?.src)
+  for (const shot of item.production?.shots || []) push('image', shot?.src)
+  for (const shot of item.videoProject?.shots || []) push('image', shot?.src)
+  for (const set of item.creativeImageSets || []) {
+    for (const img of set?.images || []) push('image', img?.src)
+  }
+  for (const run of item.creativeRuns || []) {
+    push('image', run?.campaign?.poster?.src)
+    for (const job of Object.values(run?.visualJobs || {})) push('image', job?.src)
+  }
+  for (const mat of item.materials || []) {
+    if (mat?.kind === 'image') push('image', mat.src)
+  }
+
+  for (const shot of item.videoProject?.shots || []) {
+    push('video', shot?.video?.src)
+    for (const ver of shot?.video?.versions || []) push('video', ver?.src)
+  }
+  for (const run of item.creativeRuns || []) {
+    for (const exp of run?.exports || []) push('video', exp?.src)
+    for (const step of run?.steps || []) push('video', step?.src)
+  }
+  for (const mat of item.materials || []) {
+    if (mat?.kind === 'video') push('video', mat.src)
+  }
+  if (item.kind === 'video') push('video', item.media?.src)
+
+  return list
+}
+
 export function posterOf(item) {
-  if (!item.media) return null
-  return item.media.poster || (item.kind === 'video' ? null : item.media.src)
+  return coverCandidatesOf(item).find(entry => entry.kind === 'image')?.src || null
 }
 
 function escapeHtml(text) {

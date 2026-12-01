@@ -7,13 +7,15 @@ import { access, copyFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile
 import releaseVerification from './release-verifier.cjs'
 import uninstallRuntime from './uninstall-runtime.cjs'
 import updateState from './update-state.cjs'
+import { WEBSITE_ORIGIN, DOWNLOAD_ORIGIN } from './endpoints.js'
+
+const integratedWebsiteOrigin = WEBSITE_ORIGIN
+const integratedDownloadOrigin = DOWNLOAD_ORIGIN
 
 const apiBase = 'https://api.github.com/repos/chinahu-woker/deepimage'
 const allowedDownloadHosts = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'])
 const maxArchiveBytes = 40 * 1024 * 1024
 const maxNotesLength = 16_000
-const integratedWebsiteOrigin = 'https://deepoperation.aikna.cn'
-const integratedDownloadOrigin = 'https://download.deepoperation.aikna.cn'
 
 export const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'claimNotice', 'prepare', 'uninstall'].includes(value.action) || (['prepare', 'claimNotice'].includes(value.action) ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')

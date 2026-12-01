@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { computeInsights, proposeRules } from '../media-desk/src/learn.js'
+import { publishingAccountProfile } from '../media-desk/src/editorial-profile.js'
 import { importPosts, normalizePosts } from '../media-desk/src/monid.js'
 import { PublishingInsights, publishingSnapshot } from '../media-desk/src/publishing-insights.js'
+import { migrateState } from '../media-desk/src/seed.js'
 import { Store } from '../media-desk/src/store.js'
 import { XiaohongshuService } from '../xiaohongshu-plugin/src/publisher.js'
 
@@ -53,6 +55,8 @@ test('同步保留编辑，忽略缺失的计数，基线后的净变化按天�
   const state = empty()
   record(state, profile('10'), '2026-11-20T03:00:00Z')
   const id = state.items[0].id
+  const owner = state.accounts[0].id
+  delete state.items[0].reviewAccountId
   state.items[0].title = '手动编辑'
   let view = computeInsights(state)
   assert.equal(view.top[0].likes, 10)
@@ -61,6 +65,7 @@ test('同步保留编辑，忽略缺失的计数，基线后的净变化按天�
   assert.deepEqual(view.daily, [])
   const later = '2026-11-21T03:00:00Z'
   record(state, profile('14'), later)
+  assert.equal(state.items[0].reviewAccountId, owner, 'legacy items are linked by existing platform post ID on resync')
   record(state, profile('14'), later)
   const missing = normalizePosts('小红书', { code: 0, data: { notes: [{ id: noteId }] } })
   importPosts(state, { account: { platform: '小红书', id: 'author' }, profile: {}, posts: missing, now: '2026-11-21T04:00:00Z' })
@@ -122,15 +127,71 @@ test('主页范围、缺失指标、真实零作品和跨平台排行', () => {
 
 test('主页身份解析后合并已导入的同一账号', () => {
   const state = empty()
-  const save = (id, sessionKey, followers, day) => importPosts(state, { account: { platform: '抖音', id }, sessionKey,
-    profile: { nickname: id, followers }, posts: [], now: '2026-11-' + day + 'T01:00:00Z' })
-  save('slot', 'slot', 14, 20)
+  const save = (id, sessionKey, followers, day, posts = []) => importPosts(state, { account: { platform: '抖音', id }, sessionKey,
+    profile: { nickname: id, followers }, posts, now: '2026-11-' + day + 'T01:00:00Z' })
+  save('slot', 'slot', 14, 20, [{ id: 'from-slot', title: '账号作品' }])
+  state.accounts[0].planningProfile = { identity: '独立手作品牌' }
   save('real', undefined, 15, 21)
-  save('real', 'slot', undefined, 22)
+  assert.equal(state.items[0].reviewAccountId, undefined, 'a login slot alone does not identify a creator')
+  save('real', 'slot', undefined, 22, [{ id: 'from-slot', title: '账号作品' }])
   assert.deepEqual(state.accounts.map(row=>[row.externalId,row.followers,row.sessionKey]), [['抖音:real',15,'slot']])
+  assert.equal(state.accounts[0].planningProfile.identity, '独立手作品牌')
+  assert.equal(state.items[0].reviewAccountId, state.accounts[0].id)
   save('slot', 'slot', 0, 23)
   assert.equal(state.accounts[0].externalId, '抖音:real')
-  assert.equal(state.accounts[0].followers, 0)
+  assert.equal(state.accounts[0].followers, 15, 'an unresolved login slot cannot replace a known creator’s profile')
+})
+
+test('historical evidence uses a uniquely matching import batch, never a matching nickname alone', () => {
+  const state = empty()
+  const time = '2026-11-20T03:00:00Z'
+  record(state, profile('10'), time)
+  const owner = state.accounts[0].id
+  state.accounts[0].handle = '已改昵称'
+  delete state.items[0].reviewAccountId
+  state.items.push({ id: 'unknown-post', imported: true, externalId: '小红书:unknown', platform: '小红书', source: state.accounts[0].handle })
+  state.accounts.push({ id: 'other', platform: '小红书', externalId: '小红书:other', fetchedAt: time })
+  migrateState(state)
+  assert.equal(state.items[0].reviewAccountId, undefined)
+  state.accounts.pop()
+  migrateState(state)
+  assert.equal(state.items.find(item => item.externalId === '小红书:' + noteId).reviewAccountId, owner)
+  assert.equal(state.items.find(item => item.id === 'unknown-post').reviewAccountId, undefined)
+})
+
+test('analytics ignores mismatched authors and unpublished works before linking evidence', () => {
+  const mixed = profile('10')
+  mixed.userBasicInfo.userId = 'author'
+  mixed.feeds.push({ id: 'another-post', noteCard: { user: { userId: 'someone-else' }, displayTitle: '其他账号' } })
+  assert.deepEqual(publishingSnapshot(account, mixed, 'session').posts.map(post => post.id), [noteId])
+  delete mixed.userBasicInfo.userId
+  assert.deepEqual(publishingSnapshot(account, mixed, 'session').posts, [])
+  const works = ['草稿', '定时发布', '仅自己可见', '已发布'].map((status, i) => ({ platformId: `12345678${i}`, status, metrics: [] }))
+  works.push({ platformId: '123456789', status: '已发布', authorId: 'someone-else', metrics: [] })
+  assert.deepEqual(publishingSnapshot({ platform: 'douyin' }, { owner: { id: 'author' }, works }, 'session').posts.map(post => post.id), ['123456783'])
+})
+
+test('a fresh login with an unresolved owner does not expose the previous owner’s planning profile', async () => {
+  const state = empty()
+  const slot = { platform: 'douyin', id: 'slot', name: '发布账号' }
+  let release
+  const publisher = { publishingAccounts: () => [slot],
+    accountProfile: () => new Promise(resolve => { release = resolve }) }
+  const review = new PublishingInsights({ read: async () => state, mutate: async (_label, change) => change(state) }, publisher, '/test/relogin')
+  const key = review.key(slot)
+  await review.sync({ platform: slot.platform, id: slot.id, confirmed: true, force: true })
+  release({ profile: { owner: { id: 'creator-a', nickname: '原创作者' }, works: [] } })
+  await until(() => !review.jobs.has(key))
+  const old = publishingAccountProfile(state.accounts, key, '抖音', state.reviewSync[key].owner)
+  old.planningProfile = { identity: '旧账号画像' }
+
+  await review.sync({ platform: slot.platform, id: slot.id, confirmed: true, force: true })
+  assert.equal(review.planningAccounts()[0].identityPending, true)
+  release({ profile: { owner: { nickname: '新创作者' }, works: [] } })
+  await until(() => !review.jobs.has(key))
+  assert.equal(review.planningAccounts()[0].identityPending, false)
+  assert.equal(publishingAccountProfile(state.accounts, key, '抖音', state.reviewSync[key].owner).planningProfile, undefined)
+  assert.equal(state.accounts.find(row => row.id === old.id).planningProfile.identity, '旧账号画像')
 })
 
 test('启动、连登、并行请求和退出后的快速重新登录不会重复采集或写入旧任务', async t => {

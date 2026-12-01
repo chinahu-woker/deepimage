@@ -1,8 +1,9 @@
 import React from 'react'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
+import { workflowQuote } from '../../src/comfyui.js'
 import { getActiveVideoVersionId, getShotVideoTask, getShotVideoVersions } from '../src/video-versions.js'
 import { projectBoard, projectMedia } from '../src/project-board.js'
-import { getDesk, request, setDesk, toast, openToonflowView } from './desk.js'
+import { getDesk, request, setDesk, toast, openToonflowView, releaseProjectEditor, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { Icon } from './ui.jsx'
 import { Loading } from './loading.jsx'
@@ -82,56 +83,122 @@ function ShotDocument({ shot, panel, busy, error, onEdit, onCancel, onChange, on
 
 // The embedded editor uses one connection. Finish the previous project's import before mounting its successor.
 let pendingCanvasImport
-export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onCard, focus, onFocusDone }, control) {
+export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, foreground = true, onCard, focus, onFocusDone }, control) {
   const id = item.id
+  const destination = useDesk(state=>state.projectCanvasDestination?.itemId === id ? state.projectCanvasDestination : null)
   const [canvas, setCanvas] = React.useState('')
   const [frameLoaded, setFrameLoaded] = React.useState(false)
   const [frameLoading, setFrameLoading] = React.useState(false)
+  const [editingVideo, setEditingVideo] = React.useState(false)
   const [connectionId, setConnectionId] = React.useState('')
   const currentConnection = React.useRef('')
+  const recentSelection = React.useRef(null)
   const canvasToRestore = React.useRef('')
   const [hasWorkspace, setHasWorkspace] = React.useState(false)
   const [activeDirectory, setActiveDirectory] = React.useState('')
   const [activeCanvas, setActiveCanvas] = React.useState('')
   const [deferredCanvas, setDeferredCanvas] = React.useState('')
+  const [waitingForExport,setWaitingForExport] = React.useState(false)
   const [imported, setImported] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const [warnings, setWarnings] = React.useState([])
+  const [referenceLinksPending, setReferenceLinksPending] = React.useState(false)
   const [startAttempt, setStartAttempt] = React.useState(0)
   const frame = React.useRef(null)
+  const currentEditor = React.useRef(null)
   const active = React.useRef(true)
   const inFlight = React.useRef(false)
+  const importedConnection = React.useRef('')
   const reply = React.useRef(null)
   const [graph, setGraph] = React.useState(null)
-  const projectVisible = Boolean(activeDirectory && activeDirectory === (graph || item.videoProject?.toonflow)?.directory)
+  const projectDirectory = (graph || item.videoProject?.toonflow)?.directory
+  const currentDirectory = React.useRef(projectDirectory)
+  currentDirectory.current = projectDirectory
+  const projectVisible = Boolean(activeDirectory && activeDirectory === projectDirectory)
   const [boardReady, setBoardReady] = React.useState(false)
   const focusDone = React.useRef(onFocusDone)
   focusDone.current = onFocusDone
   const submittedFocus = React.useRef(null)
   const cardHandler = React.useRef(onCard)
   cardHandler.current = onCard
-  const board = React.useMemo(() => graph && projectBoard(item, graph), [item, graph])
+  const board = React.useMemo(() => graph && (!item.exploreProjectId || graph.textNode) && projectBoard(item, graph), [item, graph])
   const revision = React.useMemo(() => JSON.stringify([
     item.title, item.body, projectMedia(item).map(row => row.src), item.videoProject?.ratio,
-    item.videoProject?.shots?.map(shot => [shot.prompt || shot.visual, shot.seconds, getActiveVideoVersionId(shot), getShotVideoVersions(shot).map(version => [version.id, version.src])]) || [],
+    item.videoProject?.shots?.map(shot => [shot.prompt || shot.visual, shot.seconds, getActiveVideoVersionId(shot),
+      getShotVideoVersions(shot).map(version => [version.id, version.src]), shot.referenceMaterials?.map(({kind,src})=>[kind,src])]) || [],
   ]), [item])
-  React.useEffect(() => {
-    if (projectVisible && activeCanvas) setDesk({ activeProjectCanvas: { itemId: id, canvasId: activeCanvas } })
+  const primaryCanvasId = item.videoProject?.toonflow?.canvasId
+  const agentVideoRevision = (item.creativeRuns || []).filter(run=>(run.canvasId || primaryCanvasId) === activeCanvas && run.stage === 'execute')
+    .flatMap(run=>run.steps.filter(step=>step.nodeId && ['video','footage'].includes(step.recipe?.kind))
+      .map(step=>[step.nodeId,step.requestId,step.status,step.versionId,step.error]))
+  const syncPrimaryVideos = activeCanvas === primaryCanvasId && agentVideoRevision.length > 0
+  const canvasMediaRevision = JSON.stringify([
+    ...(item.workflowRuns || []).filter(run=>run.canvasId === activeCanvas && run.nodeId).map(run=>[run.requestId,run.status]),
+    ...agentVideoRevision,
+    ...(item.creativeImageSets || []).filter(set=>(set.canvasId || item.videoProject?.toonflow?.canvasId) === activeCanvas)
+      .flatMap(set=>set.images.filter(row=>row.status === 'completed' && row.src).map(row=>row.src)),
+    ...(item.creativeAudioProductions || []).filter(row=>(row.canvasId || item.videoProject?.toonflow?.canvasId) === activeCanvas && row.output?.src)
+      .map(row=>row.output.src),
+  ])
+  const resetEditorBinding = React.useCallback(() => {
+    releaseProjectEditor(id,currentEditor.current?.sessionId)
+    currentEditor.current = null
+    setEditingVideo(false)
+    const current = getDesk().activeProjectCanvas
+    if (current?.itemId === id && current.editor) setDesk({ activeProjectCanvas:{ ...current, editor:null } })
+  }, [id])
+  React.useLayoutEffect(() => {
+    const present = recentSelection.current
+    const selected = present?.directory === activeDirectory && present?.canvasId === activeCanvas ? present : null
+    if (foreground && getDesk().focusId === id && projectVisible && activeCanvas) setDesk({ activeProjectCanvas: { itemId: id, canvasId: activeCanvas, connectionId,
+      ...(selected && { selectedNodeIds:selected.selectedNodeIds,selectedMediaOutputs:selected.selectedMediaOutputs }),
+      ...(currentEditor.current?.canvasId === activeCanvas && { editor:currentEditor.current }) } })
     else if (getDesk().activeProjectCanvas?.itemId === id) setDesk({ activeProjectCanvas: null })
-  }, [id, activeCanvas, projectVisible])
+  }, [id, foreground, activeCanvas, activeDirectory, projectVisible, connectionId])
   React.useEffect(() => {
     if (!canvas || !board || activeCanvas !== board.canvasId || imported !== revision) return
     frame.current?.contentWindow?.postMessage({ type: 'deepoperation:project-board', board }, new URL(canvas).origin)
   }, [board, canvas, activeCanvas, imported, revision])
   React.useEffect(() => {
-    if (!focus || !boardReady || !board || !canvas || busy || submittedFocus.current === focus.requestId) return
-    const nodeId = board.targets[focus.target] || (focus.canvasId ? focus.target : null)
+    if (!foreground || !focus || !projectVisible || !graph || !canvas || busy || submittedFocus.current === focus.requestId) return
+    const nodeId = (boardReady && board?.targets[focus.target]) || (focus.canvasId && focus.target)
     if (!nodeId) return
     submittedFocus.current = focus.requestId
-    frame.current?.contentWindow?.postMessage({ type: 'deepoperation:focus-card', directory: board.directory,
-      canvasId: focus.canvasId || board.canvasId, nodeId, requestId: focus.requestId, itemId: id }, new URL(canvas).origin)
-  }, [focus, boardReady, board, canvas, busy, id])
+    frame.current?.contentWindow?.postMessage({ type: 'deepoperation:focus-card', directory: graph.directory,
+      canvasId: focus.canvasId || graph.canvasId, nodeId, requestId: focus.requestId, itemId: id }, new URL(canvas).origin)
+  }, [foreground, focus, boardReady, board, canvas, busy, id, graph, projectVisible])
+  React.useEffect(() => {
+    if (!foreground || !destination || !projectVisible || (imported === null && !error) || busy || waitingForExport || !connectionId || !canvas) return
+    const target = frame.current?.contentWindow
+    if (!target) return
+    const origin = new URL(canvas).origin
+    const requestId = crypto.randomUUID()
+    let settled = false
+    const finish = error => {
+      settled = true
+      if (getDesk().focusId !== id || getDesk().projectCanvasDestination !== destination) return
+      setDesk({projectCanvasDestination:null})
+      if (error) toast(t(error),{error:true,title:t('无法打开原任务画布')})
+    }
+    const receive = event => {
+      const message = event.data
+      if (event.source !== target || event.origin !== origin || message?.type !== 'deepoperation:task-canvas-opened' ||
+          message.requestId !== requestId || message.directory !== projectDirectory || message.canvasId !== destination.canvasId) return
+      finish(message.error)
+    }
+    window.addEventListener('message',receive)
+    const timer = setTimeout(()=>{
+      target.postMessage({type:'deepoperation:cancel-task-canvas',requestId},origin)
+      finish(t('打开原任务画布超时，请重试。'))
+    },15000)
+    target.postMessage({type:'deepoperation:open-task-canvas',requestId,directory:projectDirectory,canvasId:destination.canvasId},origin)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('message',receive)
+      if (!settled) target.postMessage({type:'deepoperation:cancel-task-canvas',requestId},origin)
+    }
+  },[foreground,destination,projectVisible,projectDirectory,imported,error,connectionId,canvas,busy,waitingForExport,id])
   const sendAppearance = React.useCallback(() => {
     const root = frame.current?.closest('.md-root')
     if (!canvas || !frame.current?.contentWindow || !root) return
@@ -141,12 +208,18 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
       background: value('--dsw-alias-bg-base'), surface: value('--dsw-alias-bg-layer-2'),
       text: value('--dsw-alias-label-primary'), secondary: value('--dsw-alias-label-secondary'),
       border: value('--dsw-alias-border-l2'), accent: value('--dsw-alias-link'),
-    } }, new URL(canvas).origin)
+      primary: value('--primary'), primaryText: value('--on-primary'), hover: value('--hover'),
+      active: value('--active'), danger: value('--dsw-alias-danger'),
+    }, fontFamily: style.fontFamily, radius: Number.parseFloat(value('--r-md')) }, new URL(canvas).origin)
   }, [canvas])
 
   React.useEffect(() => {
     active.current = true
-    return () => { active.current = false; if (getDesk().activeProjectCanvas?.itemId === id) setDesk({ activeProjectCanvas: null }) }
+    return () => {
+      active.current = false
+      releaseProjectEditor(id,currentEditor.current?.sessionId)
+      if (getDesk().activeProjectCanvas?.itemId === id) setDesk({ activeProjectCanvas: null })
+    }
   }, [])
 
   React.useEffect(() => {
@@ -177,6 +250,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
         setError('')
         setCanvas('')
         setFrameLoaded(false)
+        resetEditorBinding()
         currentConnection.current = ''
         setConnectionId('')
         setHasWorkspace(false)
@@ -196,13 +270,57 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
       clearInterval(timer)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [canvas, frameLoaded, projectVisible, activeCanvas])
+  }, [canvas, frameLoaded, projectVisible, activeCanvas, resetEditorBinding])
 
   React.useEffect(() => {
     if (!canvas) return undefined
     const targetOrigin = new URL(canvas).origin
+    let sourceSyncTimer
+    let workflowOnly = true
     const receive = event => {
       if (event.source !== frame.current?.contentWindow || event.origin !== targetOrigin) return
+      if (event.data?.type === 'deepoperation:agent-video-sources') {
+        const {directory,canvasId} = event.data
+        const connectionId = currentConnection.current
+        const current = getDesk().activeProjectCanvas
+        if (!connectionId || directory !== currentDirectory.current || current?.itemId !== id ||
+            current.connectionId !== connectionId || current.canvasId !== canvasId) return
+        workflowOnly &&= event.data.workflowOnly === true
+        clearTimeout(sourceSyncTimer)
+        sourceSyncTimer = setTimeout(()=>{
+          const syncOnlyWorkflow = workflowOnly
+          workflowOnly = true
+          const active = getDesk().activeProjectCanvas
+          if (active?.itemId !== id || active.canvasId !== canvasId || active.connectionId !== connectionId) return
+          const primary = getDesk().state?.items.find(row=>row.id === id)?.videoProject?.toonflow?.canvasId
+          void request('toonflow/import',{id,connectionId,expectedActiveCanvasId:canvasId,
+            ...((syncOnlyWorkflow || canvasId !== primary) && {workflowCanvasId:canvasId}),
+            ...(syncOnlyWorkflow && {workflowSourcesOnly:true}),reveal:false}).then(data=>{
+            const latest = getDesk().activeProjectCanvas
+            if (latest?.itemId === id && latest.canvasId === canvasId && latest.connectionId === connectionId && data.warnings?.length) {
+              setWarnings(data.warnings)
+            }
+          }).catch(()=>{})
+        },100)
+        return
+      }
+      if (event.data?.type === 'deepoperation:freecut-exported' && event.data.directory === currentDirectory.current) {
+        void request('video/freecut/exports/sync',{itemId:id}).catch(()=>{})
+      }
+      if (event.data?.type === 'deepoperation:freecut' && typeof event.data.active === 'boolean') {
+        const { active, directory, canvasId, editorId, sessionId, name, revision, videoCount } = event.data
+        if (!directory || directory !== currentDirectory.current || typeof canvasId !== 'string' || typeof editorId !== 'string' ||
+            typeof sessionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(sessionId)) return
+        if (!active && currentEditor.current?.sessionId !== sessionId) return
+        if (!active || currentEditor.current?.sessionId !== sessionId) releaseProjectEditor(id,currentEditor.current?.sessionId)
+        currentEditor.current = active ? { editorId, sessionId, name, canvasId,...(Number.isSafeInteger(videoCount) && videoCount >= 0 && {videoCount}),
+          revision:typeof revision === 'string' && revision.length <= 256 ? revision : undefined } : null
+        setEditingVideo(active)
+        const current = getDesk().activeProjectCanvas
+        if (current?.itemId === id && current.canvasId === canvasId) setDesk({
+          activeProjectCanvas:{ ...current, editor:currentEditor.current },
+        })
+      }
       if (event.data?.type === 'deepoperation:canvas-loading' && typeof event.data.active === 'boolean') setFrameLoading(event.data.active)
       if (event.data?.type === 'deepoperation:canvas-connected' && typeof event.data.connectionId === 'string' && event.data.connectionId && event.data.connectionId !== currentConnection.current) {
         currentConnection.current = event.data.connectionId
@@ -210,6 +328,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
         setError('')
       }
       if (event.data?.type === 'deepoperation:canvas-disconnected' && event.data.connectionId === currentConnection.current) {
+        releaseProjectEditor(id,currentEditor.current?.sessionId)
         currentConnection.current = ''
         setConnectionId('')
       }
@@ -220,7 +339,59 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
       }
       if (event.data?.type === 'deepoperation:board-ready' && event.data.itemId === id) setBoardReady(true)
       if (event.data?.type === 'deepoperation:open-card' && event.data.itemId === id) cardHandler.current?.(event.data.action)
+      if (event.data?.type === 'deepoperation:workflow-request') {
+        const { requestId, directory, canvasId, nodeId, operation, payload } = event.data
+        const current = getDesk().activeProjectCanvas
+        const expected = currentDirectory.current
+        const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 256
+        if (!validId(requestId)) return
+        const reply = value => event.source?.postMessage({ type:'deepoperation:workflow-response', requestId, ...value }, targetOrigin)
+        if (!expected || directory !== expected || current?.itemId !== id || canvasId !== current.canvasId || !validId(nodeId)) {
+          return reply({ error:'画布已切换，请在原工作流节点重试。' })
+        }
+        let result
+        if (operation === 'catalog') result = request('workflows/catalog')
+        else if (operation === 'detail' && validId(payload?.workflowId)) result = request('workflows/detail?' + new URLSearchParams({ workflowId:payload.workflowId }))
+        else if (operation === 'quote') {
+          try { return reply({ result:workflowQuote(payload.spec, payload.inputs) }) }
+          catch (error) { return reply({ error:error.message }) }
+        }
+        else if (operation === 'check' && validId(payload?.requestId)) {
+          result = request('workflows/runs?' + new URLSearchParams({ id })).then(({runs})=>{
+            const run = runs.find(run=>run.canvasId === canvasId && run.nodeId === nodeId && run.requestId === payload.requestId)
+            if (!payload.refresh || !run?.localPort || run.status !== 'unknown') return {run}
+            return request('workflows/status?' + new URLSearchParams({id,requestId:run.requestId}))
+          })
+        }
+        else if (operation === 'close-missing' && validId(payload?.requestId)) {
+          result = request('workflows/local/close-missing',{id,canvasId,nodeId,requestId:payload.requestId,confirmed:payload.confirmed})
+        }
+        else if (operation === 'start' && payload && validId(payload.requestId) && validId(payload.workflowId)) {
+          const connectionId = currentConnection.current
+          if (!connectionId) return reply({ error:'画布正在重新连接，请稍后重试。' })
+          result = request('workflows/start', { ...payload, id, canvasId, nodeId, connectionId })
+        } else return reply({ error:'工作流操作无效。' })
+        void result.then(result => reply({ result })).catch(error => reply({ error:error.message, status:error.status }))
+      }
       if (event.data?.type === 'deepoperation:canvas-workspace') setHasWorkspace(true)
+      if (event.data?.type === 'deepoperation:canvas-selection') {
+        const {directory,canvasId,nodeIds,mediaOutputs}=event.data
+        if (typeof directory !== 'string' || typeof canvasId !== 'string' || !Array.isArray(nodeIds) ||
+            !nodeIds.every(value=>typeof value === 'string' && value.length > 0 && value.length <= 256)) return
+        const current=getDesk().activeProjectCanvas
+        const previous=recentSelection.current
+        const nextSelection=new Set(nodeIds.slice(0,100))
+        const selectedNodeIds=previous?.directory === directory && previous?.canvasId === canvasId
+          ? previous.selectedNodeIds.filter(nodeId=>nextSelection.delete(nodeId)) : []
+        const selectedMediaOutputs=Array.isArray(mediaOutputs) ? mediaOutputs.slice(0,100) : undefined
+        const selection={directory,canvasId,selectedNodeIds:[...selectedNodeIds,...nextSelection],selectedMediaOutputs}
+        recentSelection.current=selection
+        if (current?.itemId === id && current.connectionId === currentConnection.current &&
+            current.canvasId === canvasId && directory === currentDirectory.current) {
+          setDesk({activeProjectCanvas:{...current,selectedNodeIds:selection.selectedNodeIds,selectedMediaOutputs}})
+        }
+        return
+      }
       if (event.data?.type === 'deepoperation:active-canvas' && typeof event.data.directory === 'string' && typeof event.data.canvasId === 'string') {
         setActiveDirectory(event.data.directory)
         setHasWorkspace(true)
@@ -234,11 +405,13 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
         if (itemId !== id || !Number.isSafeInteger(index) || index < 0 || typeof versionId !== 'string' || !versionId || versionId.length > 128 ||
             typeof requestId !== 'string' || requestId.length > 128) return
         const expected = getDesk().state?.items.find(row => row.id === id)
-        const respond = error => event.source.postMessage({ type: 'deepoperation:video-version-selected', id: requestId, error }, targetOrigin)
+        const respond = (error, selectionRevision) => event.source.postMessage({
+          type:'deepoperation:video-version-selected', id:requestId, error, selectionRevision,
+        },targetOrigin)
         void request('video/version', { id, index, versionId }).then(async data => {
           const updated = data.state?.items.find(row => row.id === id)
           await applyVideoCommand(id, updated, expected)
-          respond('')
+          respond('',data.selectionRevision)
         }).catch(error => respond(error?.message || '切换视频版本失败。'))
       }
     }
@@ -247,6 +420,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
     window.addEventListener('message', receive)
     return () => {
+      clearTimeout(sourceSyncTimer)
       observer.disconnect()
       window.removeEventListener('message', receive)
       reply.current?.finish()
@@ -278,19 +452,23 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
     },
   }), [canvas, hasWorkspace])
 
-  const importProject = React.useCallback(async (sync = false, reveal = false) => {
+  const importProject = React.useCallback(async () => {
     if (!connectionId || inFlight.current || !active.current) return
     inFlight.current = true
     setBusy(true)
     setError('')
-    const pending = request('toonflow/import', { id, connectionId, sync, syncMaterials: sync, reveal: reveal || sync || imported === null, restoreCanvasId: canvasToRestore.current || undefined })
+    const pending = request('toonflow/import', { id, connectionId, reveal: imported === null, restoreCanvasId: canvasToRestore.current || undefined })
     pendingCanvasImport = pending
     try {
       const data = await pending
       if (active.current && connectionId === currentConnection.current) {
-        if (data.deferred) { setDeferredCanvas(data.canvasId); return }
+        setWaitingForExport(Boolean(data.waitingForExport))
+        if (data.waitingForExport) return
+        setReferenceLinksPending(data.referenceLinksPending === true)
+        if (data.deferred) { setDeferredCanvas(data.canvasId); setWarnings(data.warnings || []); return }
         canvasToRestore.current = ''
         setDeferredCanvas('')
+        importedConnection.current = connectionId
         setGraph(data.graph)
         setImported(revision)
         setWarnings(data.warnings || [])
@@ -305,8 +483,28 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
   }, [id, connectionId, imported, revision])
 
   React.useEffect(() => {
-    if (frameLoaded && !busy && !error && imported !== revision && (!deferredCanvas || deferredCanvas === activeCanvas)) void importProject()
-  }, [frameLoaded, busy, error, imported, revision, importProject, deferredCanvas, activeCanvas])
+    if (foreground && frameLoaded && connectionId && !busy && !error && !waitingForExport && (imported !== revision || importedConnection.current !== connectionId) &&
+        (!deferredCanvas || deferredCanvas === activeCanvas)) void importProject()
+  }, [foreground, frameLoaded, connectionId, busy, error, waitingForExport, imported, revision, importProject, deferredCanvas, activeCanvas])
+  React.useEffect(()=>{
+    if (!foreground || !waitingForExport || busy || error) return
+    const timer = setTimeout(importProject,1800)
+    return ()=>clearTimeout(timer)
+  },[foreground,waitingForExport,busy,error,importProject])
+  React.useEffect(() => {
+    if (!foreground || !frameLoaded || !connectionId || !projectVisible || !activeCanvas || imported === null) return
+    let current = true
+    void (async () => {
+      if (canvasMediaRevision === '[]') {
+        const { runs } = await request('workflows/runs?' + new URLSearchParams({ id }))
+        if (!current || !runs.some(run => run.canvasId === activeCanvas && run.nodeId)) return
+      }
+      const data = await request('toonflow/import',{id,connectionId,expectedActiveCanvasId:activeCanvas,
+        ...(!syncPrimaryVideos && {workflowCanvasId:activeCanvas}),reveal:false})
+      if (current && data.warnings?.length) setWarnings(data.warnings)
+    })().catch(error => { if (current && error.status !== 403) toast(error.message, { error:true, title:'同步生成结果失败' }) })
+    return () => { current = false }
+  }, [id, foreground, connectionId, activeCanvas, frameLoaded, projectVisible, imported, canvasMediaRevision, syncPrimaryVideos])
 
   async function retry() {
     if (connectionId && projectVisible) { void importProject(); return }
@@ -316,6 +514,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
       canvasToRestore.current = activeCanvas
     }
     currentConnection.current = ''
+    resetEditorBinding()
     setConnectionId('')
     setCanvas('')
     setFrameLoaded(false)
@@ -330,10 +529,12 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
   }
 
   const connecting = frameLoading || !projectVisible || (imported === null && !error)
-  return <section className={`md-project-graph${connecting ? ' is-connecting' : ''}`} aria-label={t('无限画布')} aria-busy={!error && (connecting || busy)}>
+  return <section className={`md-project-graph${connecting ? ' is-connecting' : ''}${editingVideo ? ' is-editing-video' : ''}`} aria-label={t('无限画布')} aria-busy={!error && (connecting || busy)}>
     {canvas ? <iframe key={startAttempt} ref={frame} title={t('无限画布')} src={canvas} allow="clipboard-write" referrerPolicy="no-referrer"
       onLoad={() => {
         currentConnection.current = ''
+        recentSelection.current = null
+        resetEditorBinding()
         setConnectionId('')
         setHasWorkspace(false)
         setActiveDirectory('')
@@ -349,12 +550,11 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, onC
       {error ? <>
         <p role="alert">{error}</p>
         <button type="button" className="md-btn is-small" onClick={retry}>{t('重试')}</button>
-      </> : connecting ? <Loading label={t('正在加载画布…')} compact={false} /> : null}
+      </> : waitingForExport ? <p role="status">{t('正在后台导出成片，完成后会打开原画布。')}</p>
+        : connecting ? <Loading label={t('正在加载画布…')} compact={false} /> : null}
       {warnings.length ? <p role="status">{warnings.join(' ')}</p> : null}
+      {referenceLinksPending && <button type="button" className="md-btn is-small" onClick={retry} disabled={busy}>{t('重试同步')}</button>}
     </div> : null}
-    {!connecting && imported !== null ? <button type="button" className="md-btn is-small md-project-graph-sync" disabled={busy} onClick={() => {
-      if (window.confirm(t('同步会用本项目更新节点画布中的简报和分镜。继续吗？'))) void importProject(true)
-    }}>{busy ? <Loading label={t('正在同步项目…')} /> : t('同步项目')}</button> : null}
   </section>
 })
 

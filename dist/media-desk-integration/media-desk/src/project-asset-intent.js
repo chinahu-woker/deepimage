@@ -5,8 +5,23 @@ const create = /(?:生成|制作|绘制|生图|画|做|创作|补齐|补充|写|
 const negative = /(?:先?别|先?不要|先?不用|暂不|无需|不需要|不必)\s*/
 const generic = /资产(?:图片|图|素材)/
 
+export const visualReferenceTerm = /参考(?:的)?图(?:片)?|设定图|资产图/
+export const visualDraftTerm = /草案|(?:当前|现有|这(?:个|份)|本次|上(?:个|一份)|刚才的?)(?:视频|创作){0,1}(?:分镜|方案)|(?:整批|本批)|第\s*[\d一二三四五六七八九十两]+\s*镜/
+export const negativeVisualAction = /(?:暂时不|先别|不要|不希望|不需要|不想|不用|不必|请勿|暂不|别|取消).{0,28}(?:生成|制作|绘制|画|做|更换|替换|换|改|使用|用作|作为|用|选|绑定)/
+const visualInquiry = /[？?]|怎么|如何|为什么|(?:我?想|只想|先)(?:知道|了解|问)|请问|(?:只|仅)\s*(?:查看|看|了解|问)|^(?:请\s*|帮我\s*|先\s*)*(?:查看|检查|看一下|看看|给我看|列出|是否|能否|能不能|要不要|说明|介绍)|(?:参考图|设定图).{0,12}(?:进度|状态|好了吗|出了吗)/
+
+export function visualReferenceInquiry(message) {
+  if (!visualReferenceTerm.test(message)) return false
+  const clauses = message.split(/[，,。！!；;\n]+/).map(clause=>clause.trim()).filter(Boolean)
+  const lead = clauses[0] || ''
+  return clauses.some(clause=>visualReferenceTerm.test(clause) && (visualInquiry.test(clause) || negativeVisualAction.test(clause))) ||
+    visualInquiry.test(lead) || negativeVisualAction.test(lead) && !/(?:视频|成片|音频|配乐)/.test(lead) ||
+    clauses.some(clause=>/^(?:只|仅)\s*(?:查看|看|了解|问)/.test(clause))
+}
+
 export function projectAssetRequest(message) {
   const text = message.trim().replace(/^(?:请|麻烦|帮我|给我|我想要|我要)\s*/g,'')
+  if (visualReferenceTerm.test(text) && (visualReferenceInquiry(text) || visualDraftTerm.test(text))) return null
   if (/^(?:如何|怎么|怎样|什么|有哪些|可以吗|只(?:看|查|评审)|列出)/.test(text)) return null
   const clauses = text.split(/[，,。！？；;\n]+/).map(clause=>clause.trim())
   const authorized = clauses.filter(clause => {

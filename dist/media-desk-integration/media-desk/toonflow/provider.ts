@@ -6,13 +6,15 @@ async function bridge(this: ProviderContext, data: ProviderTaskData, resume = fa
   const token = String(config.token || '')
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint) || !token) throw new Error('deepOperation 本地视频桥接不可用')
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-  const payload = { itemId: data.itemId, index: data.index, requestId: data.requestId, model: data.model, prompt: data.prompt, ratio: data.ratio, duration: data.duration, resolution: data.resolution, generateAudio: data.generateAudio, referenceMedia: data.referenceMedia, expectedPrompt: data.expectedPrompt, expectedRatio: data.expectedRatio, expectedDuration: data.expectedDuration, expectedSource: data.expectedSource }
+  const payload = { itemId: data.itemId, index: data.index, requestId: data.requestId, model: data.model, prompt: data.prompt, ratio: data.ratio, duration: data.duration, resolution: data.resolution, generateAudio: data.generateAudio, referenceMedia: data.referenceMedia, expectedPrompt: data.expectedPrompt, expectedRatio: data.expectedRatio, expectedDuration: data.expectedDuration, expectedSource: data.expectedSource, expectedActiveVersionId: data.expectedActiveVersionId, expectedSelectionRevision: data.expectedSelectionRevision, expectedShotKey:data.expectedShotKey }
   const request = async (path: string, method: string) => {
     const response = await this.tool.fetch(endpoint + path, { method, headers, ...(method === 'POST' ? { body: JSON.stringify(payload) } : {}), signal: this.signal })
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; code?: string }
       const error = new Error(detail.error || `deepOperation 视频桥接失败（HTTP ${response.status}）`)
-      if (method === 'POST' && ([400, 403, 404, 413, 422].includes(response.status) || (response.status === 409 && detail.code === 'STALE_CANVAS_BINDING'))) throw Object.assign(error, { code: 'MEDIA_TASK_FAILED' })
+      if (detail.code === 'CANVAS_VIDEO_NOT_SUBMITTED' || (method === 'POST' && ([400, 403, 404, 413, 422].includes(response.status) || (response.status === 409 && detail.code === 'STALE_CANVAS_BINDING')))) {
+        throw Object.assign(error, { code:'MEDIA_TASK_FAILED' })
+      }
       throw error
     }
     return response
@@ -60,8 +62,8 @@ function prepareVideoTask(request: VideoRequest): ProviderTaskData {
     if (video.type === 'url') referenceMedia.push({ kind: 'video', url: video.url })
     else {
       const name = String(video.name || '').split(/[\\/]/).pop() || ''
-      if (!/^public-[a-f0-9]{64}\.(?:mp4|mov|webm)$/.test(name)) throw new Error('当前视频渠道需要公网视频链接，请引用通过公开视频直链添加的素材。')
-      referenceMedia.push({ kind: 'video', sourceFile: name })
+      if (/^public-[a-f0-9]{64}\.(?:mp4|mov|webm)$/.test(name)) referenceMedia.push({ kind: 'video', sourceFile: name })
+      else attach(video, 'video')
     }
   }
   for (const audio of request.audios || []) attach(audio, 'audio')
@@ -77,9 +79,14 @@ function prepareVideoTask(request: VideoRequest): ProviderTaskData {
     .join('').trim()
   if (!prompt && !sourceText) throw new Error('请填写视频提示词。')
   if (prompt.length > 8000) throw new Error(`视频提示词和引用文本共 ${prompt.length} 字，超过 8000 字。请缩短后再生成。`)
-  const data = { itemId, index, requestId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, model: request.model, prompt, ratio: request.ratio || '', duration: request.duration || 0,
+  const agentRequestId = request.other?.agentRequestId
+  const requestId = typeof agentRequestId === 'string' && /^[a-f0-9-]{36}$/.test(agentRequestId) ? agentRequestId : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const data = { itemId, index, requestId, model: request.model, prompt, ratio: request.ratio || '', duration: request.duration || 0,
     resolution: request.resolution === 'default' ? undefined : request.resolution, generateAudio: request.generateAudio,
-    expectedRatio: String(request.other?.expectedRatio || ''), expectedDuration: Number(request.other?.expectedDuration) || undefined, expectedPrompt: String(request.other?.expectedPrompt || ''), expectedSource: originalSource.slice(0, 4000) }
+    expectedRatio: String(request.other?.expectedRatio || ''), expectedDuration: Number(request.other?.expectedDuration) || undefined, expectedPrompt: String(request.other?.expectedPrompt || ''), expectedSource: originalSource.slice(0, 4000),
+    expectedShotKey:typeof request.other?.expectedShotKey === 'string' && request.other.expectedShotKey || undefined,
+    expectedActiveVersionId: typeof request.other?.expectedActiveVersionId === 'string' ? request.other.expectedActiveVersionId : undefined,
+    expectedSelectionRevision: typeof request.other?.expectedSelectionRevision === 'number' ? request.other.expectedSelectionRevision : undefined }
   return Object.fromEntries(Object.entries({ ...data, referenceMedia }).filter(([, value]) => value !== undefined)) as ProviderTaskData
 }
 
@@ -105,6 +112,7 @@ export default {
       { type: 'hidden', field: 'expectedPrompt', value: '' },
       { type: 'hidden', field: 'expectedRatio', value: '' },
       { type: 'hidden', field: 'expectedDuration', value: 0 },
+      { type: 'hidden', field: 'expectedShotKey', value: '' },
     ],
   }] /* WORKBENCH_MODELS_END */,
   async getPrice(this: ProviderContext, request: ProviderPriceRequest): Promise<ProviderPrice | null> {
@@ -121,21 +129,55 @@ export default {
     return await response.json() as ProviderPrice
   },
   async generateImage(this: ProviderContext, request: ImageRequest): Promise<MediaAsset[]> {
-    if (request.images?.length || request.mask) throw new Error('工作台图片桥接暂不支持参考图或蒙版')
-    if ((request.n && request.n !== 1) || request.outputFormat) throw new Error('工作台每次生成一张图片，输出格式由服务商决定')
+    const reject = (message: string) => Object.assign(new Error(message), { code:'MEDIA_TASK_FAILED' })
+    if ((request.n && request.n !== 1) || request.outputFormat) throw reject('工作台每次生成一张图片，输出格式由服务商决定')
     const config = this.config as { endpoint?: string; token?: string }
     const endpoint = String(config.endpoint || ''), token = String(config.token || '')
-    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint) || !token) throw new Error('deepOperation 本地图片桥接不可用')
-    const response = await this.tool.fetch(`${endpoint}/image`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: request.model, prompt: request.prompt, ratio: request.ratio, size: request.size, quality: request.quality ?? request.other?.quality, background: request.other?.background }), signal: this.signal })
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint) || !token) throw reject('deepOperation 本地图片桥接不可用')
+    const images = request.images || []
+    if (images.length > 16) throw reject('最多可连接 16 张参考图。')
+    if (request.mask && !images.length) throw reject('蒙版需要搭配参考图。')
+    let encodedBytes = 0
+    const reference = (input: MediaInput, mask = false) => {
+      if (input.type !== 'base64' || !(mask ? /^image\/png$/i : /^image\/(png|jpeg|webp)$/i).test(input.mimeType)) {
+        throw reject(mask ? '请使用 PNG 蒙版。' : '请使用 PNG、JPG 或 WebP 参考图。')
+      }
+      encodedBytes += input.data.length
+      if (encodedBytes > Math.ceil(20 * 1024 * 1024 / 3) * 4 + 128) throw reject('参考图和蒙版合计不能超过 20 MB。')
+      return { mimeType:input.mimeType.toLowerCase(), data:input.data }
+    }
+    const body = { model:request.model, prompt:request.prompt, ratio:request.ratio, size:request.size, quality:request.quality ?? request.other?.quality,
+      background:request.other?.background, images:images.map(input => reference(input)), ...(request.mask && { mask:reference(request.mask, true) }) }
+    const response = await this.tool.fetch(`${endpoint}/image`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: this.signal })
     if (!response.ok) {
-      const detail = await response.json().catch(() => ({})) as { error?: string }
+      const detail = await response.json().catch(() => ({})) as { error?: string; credentialRejected?: boolean }
       const error = new Error(detail.error || `图片生成失败（HTTP ${response.status}）`)
-      if ([400, 403, 404, 413, 422].includes(response.status)) throw Object.assign(error, { code: 'MEDIA_TASK_FAILED' })
+      if ([400, 401, 403, 404, 413, 415, 422].includes(response.status)) throw Object.assign(error, { code:'MEDIA_TASK_FAILED', credentialRejected:detail.credentialRejected === true })
       throw error
     }
     const data = new Uint8Array(await response.arrayBuffer())
     if (!data.byteLength) throw new Error('图片模型未返回有效图片')
     return [{ type: 'binary', data, mimeType: response.headers.get('content-type') || 'image/png', mediaType: 'image' }]
+  },
+  async generateAudio(this: ProviderContext, request: AudioRequest): Promise<MediaAsset[]> {
+    const reject = (message: string) => Object.assign(new Error(message), { code:'MEDIA_TASK_FAILED' })
+    if (request.images?.length || request.audios?.length) throw reject('当前配音模型只接收朗读文本。参考音色请使用支持音频输入的 ComfyUI 工作流。')
+    const text = (request.text || request.prompt || '').trim()
+    if (!text || text.length > 20000) throw reject('请输入 1 至 20000 个字符的配音文案。')
+    const config = this.config as { endpoint?: string; token?: string }
+    const endpoint = String(config.endpoint || ''), token = String(config.token || '')
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint) || !token) throw reject('deepOperation 本地配音桥接不可用')
+    const response = await this.tool.fetch(`${endpoint}/audio`,{method:'POST',signal:this.signal,
+      headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({model:request.model,text})})
+    if (!response.ok) {
+      const detail = await response.json().catch(()=>({})) as { error?: string }
+      const message = detail.error || `音频生成失败（HTTP ${response.status}）`
+      throw [400,401,403,404,409,413,415,422,429].includes(response.status) ? reject(message) : new Error(message)
+    }
+    const data = new Uint8Array(await response.arrayBuffer())
+    const mimeType = response.headers.get('content-type') || ''
+    if (!data.length || !mimeType.startsWith('audio/')) throw new Error('供应商没有返回有效的音频。')
+    return [{type:'binary',data,mimeType,mediaType:'audio'}]
   },
   async generateVideo(this: ProviderContext, request: VideoRequest): Promise<MediaAsset[]> {
     let task: ProviderTaskData

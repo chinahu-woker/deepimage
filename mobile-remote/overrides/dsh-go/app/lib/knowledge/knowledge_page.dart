@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' show PathMetric;
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,7 +15,11 @@ import '../ui/common/do_page_loading.dart';
 import '../l10n/l10n.dart';
 import '../state/connection_state.dart';
 import '../state/hosts_state.dart';
+import '../ui/providers/provider_widgets.dart' show FormBottomBar;
 import '../ui/remote/wechat_knowledge_store.dart';
+import '../ui/shell/page_frame.dart';
+import '../ui/theme/app_icons.dart';
+import '../ui/theme/theme.dart';
 import '../links/share_intake.dart';
 import 'knowledge_import_page.dart';
 import 'knowledge_share.dart';
@@ -19,6 +27,11 @@ import 'knowledge_ingest.dart';
 import 'knowledge_state.dart';
 import 'knowledge_store.dart';
 import 'sag2.dart';
+import 'wechat_cloud_knowledge.dart';
+import 'wechat_cloud_page.dart';
+
+part 'knowledge_source_picker.dart';
+part 'knowledge_source_rail.dart';
 
 String knowledgeLabel(BuildContext context, String zh, String en) =>
     Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
@@ -56,34 +69,12 @@ Iterable<({KnowledgeCategory folder, int depth, String path})> _categoryPaths(
   }
 }
 
-Future<KnowledgeSelection?> pickKnowledgeCategory(BuildContext context, String scope) async {
-  final categories = await KnowledgeStore(scope).categories();
-  if (!context.mounted) return null;
-  return showModalBottomSheet<KnowledgeSelection>(
-    context: context,
-    builder: (sheet) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        children: [
-          ListTile(title: Text(knowledgeLabel(sheet, '选择本轮检索目录（含子目录）', 'Search a folder and its subfolders'))),
-          for (final item in _categoryPaths(sheet, _foldersByParent(categories)))
-            ListTile(
-              contentPadding: EdgeInsetsDirectional.only(start: 16 + 14.0 * item.depth.clamp(0, 10), end: 16),
-              leading: const Icon(Icons.folder_outlined),
-              title: Text(_folderName(sheet, item.folder)),
-              onTap: () => Navigator.pop(sheet, (scope: scope, category: item.folder.id, name: item.path)),
-            ),
-        ],
-      ),
-    ),
-  );
-}
+String knowledgeSourcesName(KnowledgeSources sources) =>
+    [sources.local?.name, sources.wechat?.library.name].whereType<String>().join(' + ');
 
 bool openKnowledgeCitation(BuildContext context, String url) {
   final uri = Uri.tryParse(url);
-  if (uri?.scheme != knowledgeCitationScheme) return false;
-  if (uri?.host != 'source' || uri!.pathSegments.length != 1) return true;
-  final id = int.tryParse(uri.pathSegments.single);
+  if (uri == null || uri.scheme != knowledgeCitationScheme) return false;
   final ProviderContainer container;
   try {
     container = ProviderScope.containerOf(context, listen: false);
@@ -91,6 +82,25 @@ bool openKnowledgeCitation(BuildContext context, String url) {
     return true;
   }
   final scope = container.read(knowledgeScopeProvider);
+  final segments = uri.pathSegments;
+  if (uri.host == 'wechat' && scope != null && segments.length == 2 && segments.every(isWeChatKnowledgeId)) {
+    if (!container.read(weChatCloudEnabledProvider)) {
+      final l = context.l10n;
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('${l.knowledgeCloudTitle} · ${l.remoteUnavailable}')));
+      return true;
+    }
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => WeChatCloudSourcePage(source: (scope: scope, keyId: segments[0], id: segments[1])),
+        ),
+      ),
+    );
+    return true;
+  }
+  if (uri.host != 'source' || segments.length != 1) return true;
+  final id = int.tryParse(segments.single);
   if (id != null && scope != null) {
     unawaited(() async {
       final KnowledgeHit? hit;
@@ -485,6 +495,13 @@ class _KnowledgePageState extends ConsumerState<KnowledgePage> {
       appBar: AppBar(
         title: Text(knowledgeTitle(context)),
         actions: [
+          if (scope != null && ref.watch(weChatCloudEnabledProvider))
+            IconButton(
+              icon: const Icon(Icons.cloud_outlined),
+              tooltip: context.l10n.knowledgeCloudTitle,
+              onPressed: () =>
+                  Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => WeChatCloudPage(scope: scope))),
+            ),
           if (scope != null)
             IconButton(
               icon: const Icon(Icons.create_new_folder_outlined),

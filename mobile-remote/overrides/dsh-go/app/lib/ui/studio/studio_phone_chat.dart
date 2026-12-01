@@ -10,8 +10,9 @@ import '../common/do_motion.dart';
 import '../../knowledge/knowledge_page.dart';
 import '../../knowledge/knowledge_state.dart';
 import '../../knowledge/knowledge_store.dart' show knowledgeCitationScheme;
-import '../../knowledge/sag2.dart';
 import '../chat/render/markdown_body.dart';
+import '../chat/widgets/attachments.dart';
+import '../chat/widgets/plus_panel.dart';
 import '../../companion/companion_agent_phone_tools.dart';
 import '../../companion/companion_memory_id.dart';
 import '../../l10n/l10n.dart';
@@ -52,7 +53,7 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
   bool _editingApi = false;
   bool _needsSignIn = false;
   String? _error;
-  KnowledgeSelection? _knowledge;
+  KnowledgeSources? _knowledge;
 
   bool get _busy => _turn != null;
   String get _settingsKey => 'studio.model.${widget.accountId}';
@@ -149,18 +150,25 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
         final container = ProviderScope.containerOf(context, listen: false);
         try {
           setState(() => _searchingKnowledge = true);
-          final hits = await retrieveKnowledge(
+          final evidence = await retrieveKnowledgeSources(
             container,
             selection,
             prompt,
             () => current() && ref.read(knowledgeScopeProvider) == selection.scope,
             cancelled: turn.future,
           );
-          if (!current() || ref.read(knowledgeScopeProvider) != selection.scope) return;
-          for (var count = hits.length; count >= 0; count--) {
-            messages.last['content'] = knowledgeContext(prompt, hits.take(count).toList());
+          if (!mounted || !current() || ref.read(knowledgeScopeProvider) != selection.scope) return;
+          if (evidence.failed) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.knowledgeSourcePartial)));
+          }
+          for (var count = evidence.length; count >= 0; count--) {
+            messages.last['content'] = evidence.context(prompt, maxHits: count);
             if (settings != null || utf8.encode(jsonEncode({'messages': messages})).length <= 15000) break;
-            if (count <= 1) {
+            if (count <= evidence.minimumHits) {
+              if (evidence.minimumHits == 2) {
+                messages.last['content'] = evidence.context(prompt, maxHits: 2, excerptLimit: 240);
+                if (utf8.encode(jsonEncode({'messages': messages})).length <= 15000) break;
+              }
               setState(() => _error = context.l10n.studioLimit);
               return;
             }
@@ -302,6 +310,16 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
     }
   }
 
+  Future<void> _openSources(String scope) async {
+    bool current() => mounted && widget.active && !_busy && ref.read(knowledgeScopeProvider) == scope;
+    final choice = await showPlusPanel(context, chatActions: false, knowledge: true);
+    if (!mounted || !current() || choice is! KnowledgeChoice) return;
+    final selection = await pickKnowledgeSources(context, scope, _knowledge);
+    if (current() && selection != null) {
+      setState(() => _knowledge = selection.local == null && selection.wechat == null ? null : selection);
+    }
+  }
+
   @override
   void didUpdateWidget(covariant StudioPhoneChat oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -321,6 +339,7 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final phoneToolsAvailable = ref.watch(androidSystemFeaturesProvider);
+    final knowledgeScope = ref.watch(knowledgeScopeProvider);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
       child: Column(
@@ -420,28 +439,24 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
               child: Text(l.commonSignIn),
             ),
           if (_error case final error?) Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (ref.watch(knowledgeScopeProvider) case final String scope)
+          if (knowledgeScope != null && _knowledge?.scope == knowledgeScope)
             Align(
               alignment: AlignmentDirectional.centerStart,
-              child: _knowledge?.scope == scope
-                  ? InputChip(
-                      label: Text(_searchingKnowledge ? l.chatMentionSearching : _knowledge!.name),
-                      onDeleted: _busy ? null : () => setState(() => _knowledge = null),
-                    )
-                  : ActionChip(
-                      label: Text(knowledgeLabel(context, '引用知识库', 'Use knowledge base')),
-                      onPressed: _busy
-                          ? null
-                          : () async {
-                              final selection = await pickKnowledgeCategory(context, scope);
-                              if (mounted && selection != null && ref.read(knowledgeScopeProvider) == scope) {
-                                setState(() => _knowledge = selection);
-                              }
-                            },
-                    ),
+              child: InputChip(
+                label: Text(
+                  _searchingKnowledge ? l.chatMentionSearching : knowledgeSourcesName(_knowledge!),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onDeleted: _busy ? null : () => setState(() => _knowledge = null),
+              ),
             ),
           Row(
             children: [
+              if (knowledgeScope != null) ...[
+                AttachButton(onPressed: _busy ? null : () => unawaited(_openSources(knowledgeScope))),
+                const SizedBox(width: 8),
+              ],
               Expanded(
                 child: TextField(
                   controller: _draft,

@@ -7,6 +7,7 @@ import 'package:dsh_app/ui/studio/studio_page.dart';
 import 'package:dsh_app/state/app_info.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/widgets/inline_activity_status.dart';
 import 'package:dsh_app/ui/common/do_motion.dart';
 import 'package:dsh_app/ui/common/do_page_loading.dart';
 import 'package:dsh_app/ui/remote/deepoperation_login_sheet.dart';
@@ -242,13 +243,14 @@ void main() {
         overrides: harness.overrides,
       ),
     );
+    final waiting = find.byType(AppInfo.studioLocalRuntime ? InlineActivityStatus : DoLoadingMark);
     await pumpFrames(tester, 8);
-    expect(find.byType(DoLoadingMark), findsNothing);
+    expect(waiting, findsNothing);
     final send = [...history, user(3, '写一句海盐卷的上新文案。')];
     final controller = harness.controllers['s1']!;
     controller.emit(turn(send, running: true));
     await tester.pump();
-    expect(find.byType(DoLoadingMark), findsOneWidget);
+    expect(waiting, findsOneWidget);
     expect(tester.widget<DoSentEntrance>(find.byType(DoSentEntrance).last).animate, isTrue);
     await tester.pump(const Duration(milliseconds: 200));
     controller.emit(
@@ -258,12 +260,12 @@ void main() {
       ], running: true),
     );
     await tester.pump();
-    expect(find.byType(DoLoadingMark), findsNothing);
+    expect(waiting, findsNothing);
     controller.emit(turn(send, running: true, stopping: true));
     await tester.pump();
-    expect(find.byType(DoLoadingMark), findsNothing);
+    expect(waiting, findsNothing);
     controller.emit(turn(send, error: 'offline'));
     await tester.pump();
-    expect(find.byType(DoLoadingMark), findsNothing);
+    expect(waiting, findsNothing);
   }, skip: !AppInfo.remoteOnly);
 }

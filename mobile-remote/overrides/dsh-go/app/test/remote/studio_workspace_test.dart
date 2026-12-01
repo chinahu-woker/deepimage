@@ -184,9 +184,7 @@ void main() {
     expect(tester.state(home), same(shell));
   }, skip: !studioDirectAccountEnabled);
 
-  testWidgets('workspace access reload keeps the existing shell and removes its full-screen stage on completion', (
-    tester,
-  ) async {
+  testWidgets('workspace access checks leave the existing shell visible', (tester) async {
     SharedPreferences.setMockInitialValues({});
     usePhoneSurface(tester);
     final carrier = FakePluginCarrier();
@@ -215,7 +213,7 @@ void main() {
     final container = ProviderScope.containerOf(tester.element(shell));
     final check = container.read(_workspaceCheckProvider.notifier).recheck();
     await _finishSwitch(tester);
-    expect(find.byType(DoFullScreenLoading), findsOneWidget);
+    expect(find.byType(DoFullScreenLoading), findsNothing);
     expect(tester.state(shell), same(state));
     check.complete(true);
     await _finishSwitch(tester);

@@ -143,8 +143,86 @@ const groups = [
   ['小米与华为', [['xiaomiAppId', '小米 AppID', 'text'], ['xiaomiAppKey', '小米 AppKey', 'secret'], ['xiaomiChannel', '小米通知渠道 ID', 'text'], ['huaweiAppId', '华为 AppID', 'text'], ['huaweiCategory', '华为消息分类', 'text'], ['honorAppId', '荣耀 AppID', 'text']]],
   ['其他安卓厂商', [['oppoAppKey', 'OPPO AppKey', 'secret'], ['oppoAppSecret', 'OPPO AppSecret', 'secret'], ['vivoAppId', 'vivo AppID', 'text'], ['vivoAppKey', 'vivo AppKey', 'secret'], ['meizuAppId', '魅族 AppID', 'text'], ['meizuAppKey', '魅族 AppKey', 'secret']]],
 ];
+function renderTrendSources(config) {
+  const providers = config.trendProviders || {};
+  const panel = node('section', null, { class: 'panel' });
+  panel.append(node('h2', '创作工作台热点源'), node('p', '选择预设榜单，或填写兼容 Easel v1 JSON 的 HTTPS 接口。', {class:'muted'}));
+  const rows = node('div', null, {id:'trend-source-rows'});
+  const add = node('button', '添加热点源', {type:'button', class:'secondary'});
+  const sync = () => { add.disabled = !config.editable || rows.children.length >= (config.maxTrendSources ?? 8); };
+  function append(source) {
+    const fieldset = node('fieldset', null, {class:'trend-source', 'data-source-id':source.id});
+    fieldset.disabled = !config.editable;
+    const grid = node('div', null, {class:'config-grid'});
+    const field = (key, title, type, value, limit) => {
+      const control = node('input', null, {type, 'data-field':key, maxlength:limit, autocomplete:'off'});
+      control.value = value;
+      control.required = type !== 'password';
+      const label = node('label'); label.append(node('span',title), control); grid.append(label);
+      return control;
+    };
+    const label = field('label','来源名称','text',source.label,80);
+    const format = node('select',null,{'data-field':'format'});
+    format.append(node('option','自定义 HTTPS（Easel v1）',{value:'easel-v1'}));
+    for (const [key,provider] of Object.entries(providers)) format.append(node('option',provider.label,{value:key}));
+    format.value = source.format || 'easel-v1';
+    const formatLabel = node('label'); formatLabel.append(node('span','来源类型'),format); grid.append(formatLabel);
+    const url = field('url','采集接口 URL','url',source.url,2048);
+    url.placeholder = 'https://collector.example.com/trends';
+    const token = field('token','访问令牌（可选）','password','',1024);
+    token.placeholder = source.hasToken ? '已配置，留空保留' : '需要 Bearer 鉴权时填写';
+    const checkbox = (key, title, checked) => {
+      const label = node('label', null, {class:'check'}), control = node('input', null, {type:'checkbox', 'data-field':key});
+      control.checked = checked; label.append(control,node('span',title)); return label;
+    };
+    const actions = node('div', null, {class:'trend-source-actions'});
+    actions.append(checkbox('enabled','启用',source.enabled));
+    const clear = source.hasToken ? checkbox('clearToken','清除令牌',false) : null;
+    if (clear) actions.append(clear);
+    let previousProvider = providers[format.value];
+    let customUrl = previousProvider ? '' : source.url;
+    const updateFormat = () => {
+      const provider = providers[format.value];
+      const builtIn = Boolean(provider);
+      if (!previousProvider && builtIn) customUrl = url.value;
+      if (provider && (!label.value.trim() || label.value === previousProvider?.label)) label.value = provider.label;
+      url.value = provider?.url ?? customUrl;
+      previousProvider = provider;
+      url.parentElement.hidden = token.parentElement.hidden = builtIn;
+      url.required = !builtIn;
+      if (clear) clear.hidden = builtIn;
+    };
+    format.addEventListener('change', updateFormat);
+    updateFormat();
+    const remove = node('button','移除',{type:'button',class:'quiet'});
+    remove.addEventListener('click',() => { fieldset.remove(); state.dirty = true; sync(); });
+    actions.append(remove); fieldset.append(grid,actions); rows.append(fieldset); sync();
+    return fieldset;
+  }
+  for (const source of config.values.trendSources || []) append(source);
+  rows.addEventListener('input',() => { state.dirty = true; });
+  add.addEventListener('click',() => {
+    if (add.disabled) return;
+    const row = append({id:crypto.randomUUID(),label:'',url:'',enabled:true});
+    state.dirty = true;
+    row.querySelector('[data-field=label]').focus();
+  });
+  sync(); panel.append(rows,add); return panel;
+}
+
+function readTrendSources() {
+  return [...$('trend-source-rows').children].map(row => {
+    const field = name => row.querySelector('[data-field=' + name + ']');
+    const token = field('token').value.trim();
+    const format = field('format').value;
+    return {id:row.dataset.sourceId,label:field('label').value.trim(),url:field('url').value.trim(),enabled:field('enabled').checked,format,
+      ...(format !== 'easel-v1' ? {} : field('clearToken')?.checked ? {token:null} : token ? {token} : {})};
+  });
+}
+
 function renderConfig(config) {
   state.config = config; state.dirty = false; $('config-fields').replaceChildren();
+  $('config-fields').append(renderTrendSources(config));
   for (const [title, fields] of groups) { const panel = node('section', null, { class: 'panel' }); panel.append(node('h2', title)); const grid = node('div', null, { class: 'config-grid' });
     for (const [key, title, type] of fields) { const label = node('label', null, { class: type === 'boolean' ? 'check' : '' }); const control = node(type === 'select' ? 'select' : 'input', null, { name: key, 'data-type': type });
       if (type === 'boolean') { control.type = 'checkbox'; control.checked = Boolean(config.values[key]); }
@@ -162,6 +240,7 @@ function renderConfig(config) {
 $('config-form').addEventListener('submit', async e => {
   e.preventDefault(); const config = state.config; if (!config) return;
   const values = {}, clearSecrets = []; for (const control of $('config-form').querySelectorAll('[name]')) { const type = control.dataset.type; if (type === 'secret' && !control.value) continue; values[control.name] = type === 'boolean' ? control.checked : type === 'number' ? Number(control.value) : control.value; }
+  values.trendSources = readTrendSources();
   for (const control of $('config-form').querySelectorAll('[data-clear]:checked')) clearSecrets.push(control.dataset.clear);
   if (clearSecrets.length && !confirm('这次保存会清除选中的服务凭据，相关服务可能停止。是否保存？')) return;
   const authEpoch=state.authEpoch,epoch=state.epoch;

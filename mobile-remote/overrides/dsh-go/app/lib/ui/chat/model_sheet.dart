@@ -588,7 +588,7 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
               selected: selected,
               selection: _selection,
               device: device,
-              title: l10n.viewModelSelect,
+              title: readListHeading(l10n.viewModelSelect, view.status),
               warning: serverFault ? l10n.studioModelServerRetrying : null,
               onModel: !active || view.readOnly ? null : _pickModel,
               onEffort: !active || view.readOnly ? null : _pickEffort,

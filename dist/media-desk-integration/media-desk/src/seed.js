@@ -117,7 +117,33 @@ export function migrateState(state) {
   // 加入英文之前的数据都是中文示例
   if (state.sampleLang === undefined) state.sampleLang = 'zh'
   if (state.sampleLang === 'en') stashChineseLeftovers(state)
+  linkLegacyReviewPosts(state)
   return migratePresets(state)
+}
+
+function linkLegacyReviewPosts(state) {
+  const posts = new Map(state.items.filter(item => item.imported && !item.sample && !item.reviewAccountId && item.externalId).map(item => [item.id, item]))
+  if (!posts.size) return
+  // Earlier imports recorded the same timestamp on the account and every metric in that batch.
+  const batches = new Map()
+  for (const account of state.accounts || []) {
+    if (account.sample || !account.externalId) continue
+    const sync = state.reviewSync?.[account.sessionKey]
+    const resolved = !account.sessionKey || account.externalId !== `${account.platform}:${account.sessionKey}`
+    if (!resolved) continue
+    const times = new Set([account.fetchedAt, sync && account.externalId === `${account.platform}:${sync.owner}` ? sync.fetchedAt : null])
+    for (const time of times) {
+      if (!time) continue
+      const key = `${account.platform}:${time}`
+      batches.set(key, batches.has(key) ? null : account.id)
+    }
+  }
+  for (const metric of state.metrics || []) {
+    const post = posts.get(metric.itemId)
+    if (!post || metric.sample || !metric.fetchedAt || post.externalId !== metric.externalId || post.platform !== metric.platform) continue
+    const owner = batches.get(`${metric.platform}:${metric.fetchedAt}`)
+    if (owner) post.reviewAccountId = owner
+  }
 }
 
 const SAMPLE_HANDLE = { zh: '示例账号', en: 'Sample account' }

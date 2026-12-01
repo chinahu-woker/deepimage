@@ -1,6 +1,7 @@
 // 工作台的唯一写入口：对话、界面操作都走这里，统一校验字段并产出回执。
 // 模型输出也是不可信输入，所以这里只放行白名单字段。
 import { boardDocument } from './project-board.js'
+import { projectMaterialKey } from './material-mention.js'
 import { DOCUMENT_TYPES, MAX_DOCUMENT_TEXT } from './upload-limits.js'
 import { currentLang, platformName, tr } from './i18n.js'
 
@@ -168,12 +169,22 @@ const handlers = {
   update_item(state, op) {
     const item = findById(state.items, op.id)
     const { status, scheduledAt, ...fields } = pick(ITEM_FIELDS, op)
-    if (fields.materials && Array.isArray(op.originalMaterialSources)) {
+    if (fields.materials && Array.isArray(op.originalMaterialKeys) && Array.isArray(op.keptMaterialKeys)) {
+      const original = new Set(op.originalMaterialKeys)
+      const kept = new Set(op.keptMaterialKeys)
+      const current = (item.materials || []).filter(row=>!original.has(projectMaterialKey(row)) || kept.has(projectMaterialKey(row)))
+      const known = new Set((item.materials || []).map(row=>row.src))
+      fields.materials = [...current,...fields.materials.filter(row=>!known.has(row.src) && !original.has(projectMaterialKey(row)))]
+    } else if (fields.materials && Array.isArray(op.originalMaterialSources)) {
       const original = new Set(op.originalMaterialSources)
       const kept = new Set(fields.materials.map(row => row.src))
       const current = (item.materials || []).filter(row=>!original.has(row.src) || kept.has(row.src))
       const present = new Set(current.map(row=>row.src))
       fields.materials = [...current, ...fields.materials.filter(row=>!original.has(row.src) && !present.has(row.src))]
+    } else if (fields.materials) {
+      const preserved = (item.materials || []).filter(row=>row.sourceProject || row.librarySourceId)
+      const preservedSources = new Set(preserved.map(row=>row.src))
+      fields.materials = [...preserved,...fields.materials.filter(row=>!preservedSources.has(row.src))]
     }
     Object.assign(item, fields)
     if (scheduledAt !== undefined) applySchedule(item, scheduledAt)

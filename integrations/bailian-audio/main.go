@@ -1,7 +1,10 @@
 // Bridges New API audio requests to a Beijing Model Studio workspace.
+//go:debug httpmuxgo121=0
+
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
@@ -15,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,29 +50,56 @@ type result struct {
 	Code      string
 	RequestID string `json:"request_id"`
 	Output    struct {
-		Text  *string
-		Audio struct{ URL string }
+		Text      *string
+		Audio     struct{ URL string }
+		Sentence  *asrSentence
+		Sentences []asrSentence
 	}
+}
+
+type asrSentence struct {
+	ID    int    `json:"sentence_id"`
+	Start *int64 `json:"begin_time"`
+	End   *int64 `json:"end_time"`
+	Text  string `json:"text"`
+	Final bool   `json:"sentence_end"`
+	Words []struct {
+		Start       *int64 `json:"begin_time"`
+		End         *int64 `json:"end_time"`
+		Text        string
+		Punctuation string
+	}
+}
+
+func requestModelStudio(r *http.Request, path string, input object, stream bool) (*http.Response, *problem) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil, fail(400, "Invalid request.")
+	}
+	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, fail(500, "Invalid workspace configuration.")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	if stream {
+		req.Header.Set("X-DashScope-SSE", "enable")
+	}
+	upstream, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fail(502, "Could not reach Model Studio.")
+	}
+	return upstream, nil
 }
 
 func infer(r *http.Request, path string, input object) (result, *problem) {
 	var res result
-	data, err := json.Marshal(input)
-	if err != nil {
-		return res, fail(400, "Invalid request.")
-	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint+path, bytes.NewReader(data))
-	if err != nil {
-		return res, fail(500, "Invalid workspace configuration.")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", r.Header.Get("Authorization"))
-	upstream, err := httpClient.Do(req)
-	if err != nil {
-		return res, fail(502, "Could not reach Model Studio.")
+	upstream, p := requestModelStudio(r, path, input, false)
+	if p != nil {
+		return res, p
 	}
 	defer upstream.Body.Close()
-	err = json.NewDecoder(io.LimitReader(upstream.Body, 8<<20)).Decode(&res)
+	err := json.NewDecoder(io.LimitReader(upstream.Body, 8<<20)).Decode(&res)
 	if upstream.StatusCode != 200 || res.Code != "" {
 		status := upstream.StatusCode
 		if status < 400 || status > 599 {
@@ -80,6 +111,86 @@ func infer(r *http.Request, path string, input object) (result, *problem) {
 		return res, fail(502, "Invalid response from Model Studio.")
 	}
 	return res, nil
+}
+
+func timedTranscript(r *http.Request, path string, input object) (object, *problem) {
+	upstream, p := requestModelStudio(r, path, input, true)
+	if p != nil {
+		return nil, p
+	}
+	defer upstream.Body.Close()
+	if upstream.StatusCode != http.StatusOK {
+		return nil, fail(502, fmt.Sprintf("Model Studio returned HTTP %d for timestamped transcription.", upstream.StatusCode))
+	}
+	sentences := map[int]asrSentence{}
+	var text *string
+	collect := func(event result) bool {
+		if event.Code != "" {
+			return false
+		}
+		if event.Output.Text != nil {
+			text = event.Output.Text
+		}
+		for _, sentence := range event.Output.Sentences {
+			if sentence.Final {
+				sentences[sentence.ID] = sentence
+			}
+		}
+		if sentence := event.Output.Sentence; sentence != nil && sentence.Final {
+			sentences[sentence.ID] = *sentence
+		}
+		return true
+	}
+	if strings.HasPrefix(upstream.Header.Get("Content-Type"), "text/event-stream") {
+		scanner := bufio.NewScanner(upstream.Body)
+		scanner.Buffer(make([]byte, 8192), 8<<20)
+		for scanner.Scan() {
+			line, found := strings.CutPrefix(scanner.Text(), "data:")
+			if !found {
+				continue
+			}
+			line = strings.TrimSpace(line)
+			if line == "" || line == "[DONE]" {
+				continue
+			}
+			var event result
+			if json.Unmarshal([]byte(line), &event) != nil || !collect(event) {
+				return nil, fail(502, "Invalid timed transcription from Model Studio.")
+			}
+		}
+		if scanner.Err() != nil {
+			return nil, fail(502, "Timed transcription stream ended unexpectedly.")
+		}
+	} else {
+		var event result
+		if json.NewDecoder(io.LimitReader(upstream.Body, 8<<20)).Decode(&event) != nil || !collect(event) {
+			return nil, fail(502, "Invalid timed transcription from Model Studio.")
+		}
+	}
+	if text == nil {
+		return nil, fail(502, "Model Studio returned no transcript.")
+	}
+	ids := make([]int, 0, len(sentences))
+	for id := range sentences {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	segments, words := []object{}, []object{}
+	for _, id := range ids {
+		sentence := sentences[id]
+		if sentence.Start != nil && sentence.End != nil && *sentence.End > *sentence.Start && strings.TrimSpace(sentence.Text) != "" {
+			segments = append(segments, object{"id": id, "start": float64(*sentence.Start) / 1000, "end": float64(*sentence.End) / 1000, "text": sentence.Text})
+		}
+		for _, word := range sentence.Words {
+			if word.Start != nil && word.End != nil && *word.End > *word.Start && strings.TrimSpace(word.Text+word.Punctuation) != "" {
+				words = append(words, object{"start": float64(*word.Start) / 1000, "end": float64(*word.End) / 1000, "word": word.Text + word.Punctuation})
+			}
+		}
+	}
+	if strings.TrimSpace(*text) != "" && len(segments) == 0 && len(words) == 0 {
+		return nil, fail(502, "Model Studio returned text without timestamps.")
+	}
+	return object{"text": *text, "segments": segments, "words": words}, nil
 }
 
 var outputTypes = map[string]string{"wav": "audio/wav", "mp3": "audio/mpeg", "pcm": "application/octet-stream"}
@@ -208,8 +319,8 @@ func transcribe(w http.ResponseWriter, r *http.Request) *problem {
 		return fail(400, "Invalid transcription model.")
 	}
 	format := r.PostFormValue("response_format")
-	if format != "" && format != "text" && format != "json" {
-		return fail(400, "Supported transcript formats: json, text.")
+	if format != "" && format != "text" && format != "json" && format != "verbose_json" {
+		return fail(400, "Supported transcript formats: json, text, verbose_json.")
 	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
@@ -241,7 +352,17 @@ func transcribe(w http.ResponseWriter, r *http.Request) *problem {
 	if language := r.PostFormValue("language"); language != "" {
 		params["language_hints"] = []string{language}
 	}
-	res, p := infer(r, "/aigc/multimodal-generation/generation", object{"model": transcriptionModel, "input": object{"messages": messages}, "parameters": params})
+	const asrPath = "/aigc/multimodal-generation/generation"
+	payload := object{"model": transcriptionModel, "input": object{"messages": messages}, "parameters": params}
+	if format == "verbose_json" {
+		result, p := timedTranscript(r, asrPath, payload)
+		if p != nil {
+			return p
+		}
+		reply(w, 200, result)
+		return nil
+	}
+	res, p := infer(r, asrPath, payload)
 	if p != nil {
 		return p
 	}

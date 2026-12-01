@@ -46,6 +46,7 @@ import 'media/media_paths.dart';
 import 'composer_toast.dart';
 import 'dsh_ui/dsh_ui.dart';
 import 'render/markdown_image.dart';
+import 'render/markdown_body.dart';
 import 'run_info.dart';
 import 'trajectory_sheet.dart';
 import 'turn_summary.dart' show forgetToolSummaries;
@@ -59,6 +60,8 @@ import 'widgets/command_row.dart';
 import 'widgets/notice_row.dart';
 import 'widgets/question_card.dart';
 import 'widgets/stream_motion.dart';
+import 'widgets/inline_activity_status.dart';
+import 'widgets/stream_row.dart' show StreamRowFrame;
 import 'widgets/tool_row.dart';
 import 'widgets/turn_failure_text.dart' show modelRefusalCodes;
 import 'widgets/turn_footnote.dart';
@@ -107,9 +110,13 @@ class ChatList extends ConsumerStatefulWidget {
     this.onToast,
     this.onSwitchModel,
     this.toTop,
+    this.preview,
+    this.restoring = false,
   });
 
   final String sessionId;
+  final List<ChatItem>? preview;
+  final bool restoring;
 
   /// Where the status bar's tap arrives (iOS).
   final StatusBarTop? toTop;
@@ -166,6 +173,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
   final _beforeKey = GlobalKey();
   final _historyKey = GlobalKey();
   double _anchorPixels = 0;
+  bool _showingPreview = false;
 
   // A centered viewport clamps its leading extent to <= 0. With a short
   // reverse segment that leaves empty space above the first row. Its actual
@@ -643,7 +651,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     bool compactTools = false,
   }) {
     final previous = _builtState;
-    if (s.loading || !foldTurns) {
+    if (s.loading || !foldTurns || _studioProgress) {
       _settling.clear();
     } else if (_pinned && previous != null && !previous.loading && !identical(previous.turns, s.turns)) {
       // 只在眼前这一轮结束时平滑收起；冷打开、加载历史和往上翻时直接收起。
@@ -662,6 +670,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     final inputs = (
       foldTurns,
       compactTools,
+      _studioProgress,
       artifacts,
       s.loading,
       s.syncing,
@@ -705,7 +714,13 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     final oldestTurn = s.turns.firstOrNull?.startSeq;
     if (oldestTurn != null) _oldestRowSeq = math.min(_oldestRowSeq ?? oldestTurn, oldestTurn);
     final prepended = previousOldest != null && _oldestRowSeq != null && _oldestRowSeq! < previousOldest;
-    _rows = _rowCache.update(s, foldTurns: foldTurns, artifacts: artifacts, compactTools: compactTools);
+    _rows = _rowCache.update(
+      s,
+      foldTurns: foldTurns,
+      artifacts: artifacts,
+      compactTools: compactTools,
+      collapseActivity: _studioProgress,
+    );
     _index = _rowCache.index;
     // Only a draft streaming on keeps the other rows' widgets: anything else
     // may change what a row shows beyond its own item (running, pending,
@@ -944,10 +959,50 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(chatProvider(widget.sessionId));
+    final live = ref.watch(chatProvider(widget.sessionId));
+    final showingPreview = widget.preview != null && live.items.isEmpty && !live.controlReady;
+    if (_showingPreview != showingPreview) {
+      _showingPreview = showingPreview;
+      _built.clear();
+    }
+    final s = showingPreview ? ChatState(items: widget.preview!, loading: false, syncing: true) : live;
+    if (widget.restoring && s.items.isEmpty) {
+      final color = Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .38);
+      Widget bar(double width, double height) => FractionallySizedBox(
+        widthFactor: width,
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
+          child: SizedBox(height: height),
+        ),
+      );
+      return ExcludeSemantics(
+        key: const ValueKey('chat-history-loading'),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, widget.topInset + 20, 20, 0),
+              child: Column(
+                children: [
+                  Align(alignment: AlignmentDirectional.centerEnd, child: bar(.47, 42)),
+                  const SizedBox(height: 24),
+                  for (final width in [.84, .92, .65])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Align(alignment: AlignmentDirectional.centerStart, child: bar(width, 12)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     _running = s.running;
     // Her conversation reads as talk: marks out, what she used folded away.
-    _hers = ref.watch(companionSessionFilterProvider)(ref.watch(activeHostProvider), widget.sessionId);
+    final host = ref.watch(activeHostProvider);
+    _hers = ref.watch(companionSessionFilterProvider)(host, widget.sessionId);
     _deriveRows(
       s,
       foldTurns: _hers || ref.watch(settingsProvider.select((s) => s.foldCompletedTurns)),
@@ -1050,10 +1105,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
                         SliverToBoxAdapter(child: SizedBox(height: widget.topInset + AppSpace.sm)),
                         SliverToBoxAdapter(
                           key: _historyKey,
-                          child: _HistoryHeader(
-                            loading: s.loadingOlder,
-                            hasMore: s.hasMoreHistory,
-                          ),
+                          child: _HistoryHeader(loading: s.loadingOlder, hasMore: s.hasMoreHistory),
                         ),
                         SliverList(
                           key: _beforeKey,
@@ -1084,10 +1136,18 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
                                 constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
                                 child: Padding(
                                   padding: EdgeInsets.fromLTRB(shapes.gutter, 10, shapes.gutter, 4),
-                                  child: const Align(
-                                    alignment: AlignmentDirectional.centerStart,
-                                    child: DoLoadingMark(),
-                                  ),
+                                  child: _studioProgress
+                                      ? StreamRowFrame(
+                                          child: InlineActivityStatus(
+                                            icon: const Icon(AppIcons.chat),
+                                            label: context.l10n.chatReplying,
+                                            active: true,
+                                          ),
+                                        )
+                                      : const Align(
+                                          alignment: AlignmentDirectional.centerStart,
+                                          child: DoLoadingMark(),
+                                        ),
                                 ),
                               ),
                             ),
@@ -1099,11 +1159,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
                 ),
               ),
               if (rows.isEmpty && (s.loading || s.syncing) && s.error == null)
-                Positioned.fill(
-                  top: widget.topInset,
-                  bottom: bottomPad,
-                  child: const DoPageLoading(),
-                ),
+                Positioned.fill(top: widget.topInset, bottom: bottomPad, child: const DoPageLoading()),
               // 浮层与阅读列边缘、与输入条之间都是 12(和顶栏、输入条同一层);
               // 手机上阅读列就是整屏宽。
               Positioned(
@@ -1311,6 +1367,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
 
   /// This is the companion's conversation (伙伴小屋).
   bool _hers = false;
+  bool get _studioProgress => AppInfo.deepOperationRelay && !_hers;
 
   Widget _reply(AssistantChatItem item, bool showActions, TurnTrace? footnote) {
     // Her expression and action marks move her in the room; here they are not words.
@@ -1331,6 +1388,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
         : null;
     final message = AssistantMessage(
       item: item,
+      studioProgress: _studioProgress,
       showActions: showActions,
       onBranch: branchable ? () => _branch(item) : null,
       branching: _forkingId == item.id,
@@ -1529,6 +1587,18 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
   }
 
   Widget _rowWidget(ChatRow row) {
+    if (_showingPreview) {
+      return switch (row) {
+        UserRow(:final item) => IgnorePointer(child: UserBubble(text: withoutAppNotes(item.text))),
+        AssistantRow(:final item) => MarkdownBody(
+          text: dshUiPlainText(item.text),
+          selectable: false,
+          replyTypography: true,
+          preview: true,
+        ),
+        _ => const SizedBox.shrink(),
+      };
+    }
     final (seq, messageKey) = switch (row) {
       AssistantRow(:final item) => (item.seq, item.rowKey),
       ToolCallRow(:final item) => (item.seq, null),
@@ -1576,6 +1646,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
       ToolCallRow(:final item, :final card) => ToolRow(
         item: item,
         card: card,
+        studioProgress: _studioProgress,
         onRespond: _respond,
         onAllowAll: _allowAll,
         autoAnswered: _autoAnswered,
@@ -1585,10 +1656,12 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
         key: PageStorageKey((widget.sessionId, run.key)),
         row: run,
         buildRow: _rowWidget,
+        studio: _studioProgress,
       ),
       ToolGroupRow(:final tools, :final live) => ToolGroup(
         tools: tools,
         live: live,
+        studioProgress: _studioProgress,
         onRespond: _respond,
         onAllowAll: _allowAll,
         autoAnswered: _autoAnswered,
@@ -1597,6 +1670,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
       final TurnProcessRow row => TurnProcess(
         row: row,
         settle: _settling.remove(row.key),
+        studio: _studioProgress,
         buildRow: _rowWidget,
         gapBefore: (r, prev) => _gapBefore(r, prev, _builtShapes),
       ),

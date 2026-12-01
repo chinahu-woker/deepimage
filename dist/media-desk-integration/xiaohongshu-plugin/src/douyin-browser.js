@@ -225,7 +225,12 @@ export class DouyinBrowser {
         if (!data || data.status_code && data.status_code !== 0) return
         if (!list) {
           const p = data.user_profile
-          if (p) Object.assign(owner, { nickname: p.nick_name, followers: p.follower_count })
+          if (p) {
+            const creatorId = p.sec_uid || p.sec_user_id
+            if (typeof creatorId === 'string' && creatorId) owner.id = creatorId
+            Object.assign(owner, { nickname: p.nick_name, followers: p.follower_count,
+              avatar: p.avatar_thumb?.url_list?.[0] || p.avatar_url || owner.avatar })
+          }
           return
         }
         if (!Array.isArray(data.aweme_list)) return
@@ -233,13 +238,15 @@ export class DouyinBrowser {
         for (const work of data.aweme_list) {
           const platformId = work.aweme_id
           if (typeof platformId !== 'string' || !/^\d{8,}$/.test(platformId)) continue
-          owner.id ||= work.author?.sec_uid || undefined
+          const authorId = work.author?.sec_uid || undefined
+          owner.id ||= authorId
+          if (authorId && authorId === owner.id) owner.avatar ||= work.author?.avatar_thumb?.url_list?.[0]
           const stats = work.statistics ?? {}
           const metrics = Object.entries({ 播放: stats.play_count, 点赞: stats.digg_count, 评论: stats.comment_count, 分享: stats.share_count, 收藏: stats.collect_count })
             .filter(([, value]) => value != null).map(([name, value]) => ({ name, value }))
           const status = work.status || {}
-          const excluded = status.is_delete || status.is_prohibited || status.in_reviewing
-          works.set(platformId, { platformId, title: work.item_title || work.desc || '无标题作品', date: work.create_time, metrics, excluded: Boolean(excluded),
+          const excluded = status.is_delete || status.is_prohibited || status.in_reviewing || status.private_status === 1
+          works.set(platformId, { platformId, authorId, title: work.item_title || work.desc || '无标题作品', date: work.create_time, metrics, excluded: Boolean(excluded),
             url: 'https://www.douyin.com/' + (work.images?.length ? 'note/' : 'video/') + platformId })
         }
       }).catch(() => {}).finally(() => pending.delete(read))
@@ -281,7 +288,7 @@ export class DouyinBrowser {
           const metrics = labels.flatMap(label => { const i = lines.indexOf(label); return i >= 0 && lines[i + 1] ? [{ name: label, value: lines[i + 1] }] : [] })
           const date = lines.find(line => /\d{4}年\d{1,2}月\d{1,2}日/.test(line)) || ''
           const duration = lines.find(line => /^\d{1,2}:\d{2}(?::\d{2})?$/.test(line)) || ''
-          const status = lines.find(line => /^(已发布|审核中|审核失败|未通过|仅自己可见)$/.test(line)) || ''
+          const status = lines.find(line => /^(已发布|审核中|审核失败|未通过|仅自己可见|草稿|定时发布|待发布)$/.test(line)) || ''
           const selector = '[data-aweme-id],[data-item-id]'
           const tagged = card.closest(selector) || card.querySelector(selector)
           let platformId = tagged?.dataset.awemeId || tagged?.dataset.itemId

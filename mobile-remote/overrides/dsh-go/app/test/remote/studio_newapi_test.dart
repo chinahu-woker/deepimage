@@ -3,9 +3,12 @@ import 'dart:convert';
 
 import 'package:dsh_remote/dsh_remote.dart' show RemoteApiException;
 import 'package:dsh_app/remote/secret_store.dart';
+import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/managed_search_state.dart';
 import 'package:dsh_app/state/studio_account_state.dart';
 import 'package:dsh_app/ui/studio/studio_newapi.dart';
 import 'package:dsh_app/ui/studio/studio_model.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +24,14 @@ http.Response _signedIn(String cookie) => _ok({
   'access_token': 'fixture-access',
   'user': {'id': 91},
 }, cookie: cookie);
+
+class _SearchAccount extends StudioAccountController {
+  @override
+  Future<StudioAccount> build() async => const StudioAccount('fixture-account', 'fixture-cookie');
+
+  @override
+  Future<String> accessToken() async => 'fixture-access';
+}
 
 void main() {
   test('old and expired audio catalogs refresh while current grants round trip', () {
@@ -448,7 +459,7 @@ void main() {
     });
   }
 
-  test('a saved NewAPI session syncs locally after a restart', () async {
+  test('a restart reuses a fresh grant and refreshes a stale grant for the saved session', () async {
     final store = MemorySecretStore();
     var renewals = 0;
     StudioNewApiClient fake() => StudioNewApiClient(
@@ -510,14 +521,25 @@ void main() {
     expect(store.values.values.any((value) => value.contains('fixture-access')), isFalse);
 
     final second = start();
-    addTearDown(second.dispose);
     expect((await second.read(studioAccountProvider.future))?.identity, signedIn.account);
-    expect(await second.read(studioAccountProvider.notifier).syncModels(), isTrue);
+    expect(await second.read(studioAccountProvider.notifier).syncModels(automatic: true), isTrue);
+    expect(second.read(studioModelSyncProvider).phase, StudioModelSyncPhase.ready);
+    expect(renewals, 0);
+    second.dispose();
+
+    final key = studioLoginModelKey(signedIn.account);
+    final savedGrant = jsonDecode(store.values[key]!) as Map<String, dynamic>;
+    savedGrant['voiceCatalogSyncedAt'] = DateTime.now().subtract(const Duration(minutes: 16)).millisecondsSinceEpoch;
+    await store.write(key, jsonEncode(savedGrant));
+    final third = start();
+    addTearDown(third.dispose);
+    expect((await third.read(studioAccountProvider.future))?.identity, signedIn.account);
+    expect(await third.read(studioAccountProvider.notifier).syncModels(automatic: true), isTrue);
     expect(renewals, 1);
     expect(store.values.values.any((value) => value.contains('rotated-fixture-cookie')), isTrue);
   }, skip: !studioDirectAccountEnabled);
 
-  testWidgets('temporary server failures retry in order and signing out cancels retries', (tester) async {
+  testWidgets('temporary failures back off, pause in the background, and stop on sign out', (tester) async {
     final store = MemorySecretStore();
     var checks = 0;
     var status = 200;
@@ -586,6 +608,12 @@ void main() {
     expect(checks, 2);
     expect(container.read(studioModelSyncProvider).phase, StudioModelSyncPhase.serverUnavailable);
 
+    account.setForeground(false);
+    await tester.pump(const Duration(minutes: 2));
+    expect(await account.syncModels(automatic: true), isFalse);
+    expect(checks, 2);
+    account.setForeground(true);
+    expect(await account.syncModels(automatic: true), isFalse);
     status = 200;
     await tester.pump(const Duration(seconds: 4));
     expect(checks, 2);
@@ -608,4 +636,54 @@ void main() {
     expect(checks, 5);
     expect(container.read(studioModelSyncProvider).phase, StudioModelSyncPhase.idle);
   }, skip: !studioDirectAccountEnabled);
+
+  testWidgets('web search settings are reused on quick resume and do not poll offscreen', (tester) async {
+    var checks = 0;
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final kicks = StreamController<void>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        studioAccountProvider.overrideWith(_SearchAccount.new),
+        networkKicksProvider.overrideWithValue(kicks.stream),
+        studioModelClientProvider.overrideWithValue(
+          () => MockClient.streaming((request, _) async {
+            expectSync(request.url.path, '/api/v1/mobile/search-config');
+            checks++;
+            return http.StreamedResponse(Stream.value(utf8.encode('{"enabled":false,"count":5}')), 200);
+          }),
+        ),
+      ],
+    );
+    try {
+      container.read(studioAccountProvider);
+      await tester.pump();
+      expect(container.read(studioAccountProvider).value?.identity, 'fixture-account');
+      final config = managedSearchConfigProvider('fixture-account');
+      final loaded = await tester.runAsync(() async {
+        container.listen(config, (_, _) {});
+        return container.read(config.future).timeout(const Duration(seconds: 3));
+      });
+      expect(loaded?.count, 5);
+      expect(checks, 1);
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(minutes: 11));
+      expect(checks, 1);
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      kicks.add(null);
+      await tester.pump();
+      expect(checks, 1);
+      await tester.pump(const Duration(minutes: 11));
+      expect(checks, 2);
+    } finally {
+      container.dispose();
+      unawaited(kicks.close());
+    }
+  });
 }

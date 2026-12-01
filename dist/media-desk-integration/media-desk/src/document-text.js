@@ -9,22 +9,27 @@ const unreadable = '无法读取文档，请检查文件格式和完整性。'
 const tooComplex = '文档过于复杂，请拆分后重新上传。'
 const encrypted = '文档已加密，请解锁后重新上传。'
 
-export async function extractDocumentText(path, ext) {
+export async function extractDocumentText(path, ext, signal) {
+  signal?.throwIfAborted()
   const worker = new Worker(new URL(import.meta.url), {
     workerData: { path, ext, extractDocument: true }, execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   })
   let timeout
+  let cancel
   try {
     return await new Promise((resolve, reject) => {
       const fail = key => reject(Object.assign(new Error(tr(key)), { status: 422 }))
       timeout = setTimeout(() => fail(tooComplex), 30000)
+      cancel = () => reject(signal.reason)
+      signal?.addEventListener('abort', cancel, { once: true })
       worker.once('message', result => result.error ? fail(result.error) : resolve(result))
       worker.once('error', error => fail(error.code === 'ERR_WORKER_OUT_OF_MEMORY' ? tooComplex : unreadable))
       worker.once('exit', () => fail(unreadable))
     })
   } finally {
     clearTimeout(timeout)
+    signal?.removeEventListener('abort', cancel)
     await worker.terminate()
   }
 }
@@ -87,7 +92,7 @@ async function readWord(path, ext) {
   return (await new WordExtractor().extract(path)).getBody()
 }
 
-async function readMarkdown(path) {
+async function readPlainText(path) {
   const data = await readFile(path)
   const marker = data.subarray(0, 2).toString('hex')
   const encoding = marker === 'fffe' ? 'utf-16le' : marker === 'feff' ? 'utf-16be' : 'utf-8'
@@ -99,7 +104,8 @@ async function readMarkdown(path) {
 if (parentPort && workerData?.extractDocument) {
   try {
     const { path, ext } = workerData
-    const raw = ext === '.pdf' ? await readPdf(path) : ext === '.md' ? await readMarkdown(path) : await readWord(path, ext)
+    const raw = ext === '.pdf' ? await readPdf(path)
+      : ['.txt', '.lrc', '.md', '.markdown'].includes(ext) ? await readPlainText(path) : await readWord(path, ext)
     const text = raw.replace(/\r\n?/g, '\n').trim()
     parentPort.postMessage({ text: text.slice(0, MAX_DOCUMENT_TEXT), ...(text.length > MAX_DOCUMENT_TEXT ? { truncated: true } : {}) })
   } catch (error) {

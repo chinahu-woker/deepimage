@@ -6,7 +6,9 @@ The relay console at `https://distance.aikna.cn/admin/` uses New API administrat
 
 # deepOperation 手机远程版 · 本地开发交付
 
-本项目位于独立的 `mobile-remote/` 目录，包含多用户 Relay、电脑内置连接模块和 DSH Go Android 修改版。
+本项目位于独立的 `mobile-remote/` 目录，包含多用户 Relay、电脑内置连接模块以及 Android / iOS App。当前 App 版本为 **0.1.8**，更新内容与分发限制见 [App 更新记录](docs/APP-RELEASES.md)。
+
+App 0.1.8 shares the Android / iOS fixes described in the [release notes](docs/APP-RELEASES.md). Android updates are distributed through the website; iOS currently uses development signing for registered devices.
 
 手机通过相同 New API 账号和电脑确认配对；电脑主动连出 WSS，Harness 仍只在本机监听。会话、模型调用、工具执行和审批以电脑为准。Relay 转发上游 Noise 密文，不保存密码、模型 API Key 或聊天正文。首版禁用 P2P/TURN。
 
@@ -16,7 +18,8 @@ The relay console at `https://distance.aikna.cn/admin/` uses New API administrat
 
 - 主插件源码位于 `../dist/media-desk-integration`，手机绑定已合并进此源码。源码版本以该目录的 `package.json` 为准。
 - 手机连接能力已合并到主插件，无需安装第二个电脑插件。
-- 手机：`deepoperation-0.1.2-android-arm64.apk`，使用新的像素标志，默认连接正式 Relay，沿用原本地开发签名，可覆盖安装。证书摘要见 `android-signature.txt`。
+- Android：官网 [下载中心](https://deepoperation.aikna.cn/downloads) 和应用内检查更新，使用 `app.deepoperation.mobile` 及原有签名，支持保留数据覆盖更新。当前版本的安装包和校验信息在仓库 `../output/DeepOperation-Android-0.1.8-<构建号>/`。
+- iOS：开发签名包位于 `../output/DeepOperation-iOS-0.1.8-<构建号>/`，仅适用于描述文件已登记的设备；尚未开通 TestFlight 或公开安装渠道。
 - 版本依据：`upstream-lock.json`；上游修改以 `overrides/` 明确保存，`upstream/` 是可再生成的本地检出。
 
 ## 本地启动
@@ -58,7 +61,7 @@ PostgreSQL 使用独立数据卷和版本化 JSONB 授权状态，单实例通�
 5. 选择已配对电脑，读取/继续会话、选择电脑上的模型、新建任务、审批、停止及查看附件。电脑离线时不能执行任务。
 6. 撤销手机后连接应断开。重新配对需要新的二维码和本机确认。
 
-正式签名包尚未发布。本轮只运行本地 0.2.5 源码预览；后续生成的单一插件包可使用以下方式安装：
+以下为早期电脑插件 0.2.5 的本地联调示例，当前电脑插件版本以 `pc-source.json` 指向的源码为准，和 App 版本分别维护：
 
 ```sh
 dsh plugin --profile web add /absolute/path/dsh-media-generation-0.2.5.tgz
@@ -92,4 +95,4 @@ AGPL 手机修改版提供对应源码，保留原始声明及第三方许可。
 
 详细结果和未完成的人工验收见 `docs/VALIDATION.md`。Docker 多架构构建、反向代理、备份与回滚见 `docs/DEPLOYMENT.md`。
 
-目前尚未连接 Android 真机，也未在 Windows 主机、蜂窝网络或真实 New API 测试账号上完成整条验收链。模拟认证/任务测试、静态分析和 APK 构建成功不等同于这些实测通过。iOS、离线任务队列、系统推送及小红书/抖音完整手机界面不包含在首版中。
+`docs/VALIDATION.md` 保留早期远程连接版的验收记录，不能代表当前 App 的完整覆盖范围。各版本实际执行的检查见更新记录与安装包旁的 `release.json`；编译和单测通过不等同于所有真机流程均已验证。EMAS 尚未开通，关闭 App 后即时推送仍需完成云端服务及厂商/APNs 配置。

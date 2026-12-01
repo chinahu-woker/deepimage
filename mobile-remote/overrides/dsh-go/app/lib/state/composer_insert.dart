@@ -26,6 +26,7 @@ class ComposerInsert {
   const ComposerInsert({required this.token, required this.sessionId, this.skill})
     : phoneSkill = null,
       attachments = const [],
+      initialPromptDraftKey = null,
       sourceIdentity = null;
 
   /// `/name` for [skill] in [sessionId]'s composer (null: a new conversation).
@@ -34,6 +35,7 @@ class ComposerInsert {
       skill = name,
       phoneSkill = null,
       attachments = const [],
+      initialPromptDraftKey = null,
       sourceIdentity = null;
 
   ComposerInsert.phoneRoute(PreparedPhoneSkill prepared)
@@ -42,15 +44,26 @@ class ComposerInsert {
       skill = null,
       phoneSkill = prepared,
       attachments = const [],
+      initialPromptDraftKey = null,
       sourceIdentity = null;
 
   const ComposerInsert.media(this.attachments, {required this.sessionId, required this.sourceIdentity})
     : token = '',
       skill = null,
+      initialPromptDraftKey = null,
+      phoneSkill = null;
+
+  /// Submit the first prompt in a dedicated conversation via the normal send flow.
+  const ComposerInsert.initialPrompt(this.token, {required String this.sessionId, required String draftKey})
+    : initialPromptDraftKey = draftKey,
+      attachments = const [],
+      sourceIdentity = null,
+      skill = null,
       phoneSkill = null;
 
   final List<DraftAttachment> attachments;
   final String? sourceIdentity;
+  final String? initialPromptDraftKey;
 
   /// A route remains in a read-only in-memory card, never in the ordinary draft.
   final PreparedPhoneSkill? phoneSkill;
@@ -74,10 +87,12 @@ class ComposerInsert {
       other.skill == skill &&
       identical(other.phoneSkill, phoneSkill) &&
       identical(other.attachments, attachments) &&
+      other.initialPromptDraftKey == initialPromptDraftKey &&
       other.sourceIdentity == sourceIdentity;
 
   @override
-  int get hashCode => Object.hash(token, sessionId, skill, phoneSkill, attachments, sourceIdentity);
+  int get hashCode =>
+      Object.hash(token, sessionId, skill, phoneSkill, attachments, sourceIdentity, initialPromptDraftKey);
 
   @override
   String toString() => 'ComposerInsert($token → ${sessionId ?? 'new'})';

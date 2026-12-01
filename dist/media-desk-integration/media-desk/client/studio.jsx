@@ -8,8 +8,10 @@ import { ChatPanel } from './chat.jsx'
 import { downloadCover } from './cover.js'
 import { WorkflowPanel } from './workflows.jsx'
 import { ProjectMaterials } from './projects.jsx'
+import { ProjectDeliveries } from './projectDeliveries.jsx'
+import { CreativeTasks, CreativeTasksButton, useCreativeTasks } from './creativeTasks.jsx'
 import { ReferencePicker } from './reference-picker.jsx'
-import { cancelProduce, closeItem, dispatchOps, getDesk, regenAsset, request, revealSaved, runProduce, saveProduced, setDesk, toast, useDesk } from './desk.js'
+import { cancelProduce, closeItem, dispatchOps, getDesk, projectChatStorageKey, regenAsset, request, revealSaved, runProduce, saveProduced, setDesk, toast, useDesk } from './desk.js'
 import { plural, t } from './i18n.js'
 import { Icon, IconButton } from './ui.jsx'
 import { ProjectCanvas, useVideoProjectStatus, VideoStudio } from './video-studio.jsx'
@@ -512,10 +514,16 @@ function BoardDocumentEditor({ item, action, close }) {
   </form>
 }
 
-function ProjectWorkspace({ item, live, settings }) {
+function ProjectWorkspace({ item, live, settings, foreground }) {
+  const creativeTasks = useCreativeTasks(foreground)
   const chatOpen = useDesk(s => s.studioDock)
+  const timeline = useDesk(s => s.activeProjectCanvas?.itemId === item.id ? s.activeProjectCanvas.editor : null)
+  const editingTimeline = !!timeline
   const model = useDesk(s => s.model)
   const [inspector, setInspector] = React.useState('')
+  const [showDeliveries,setShowDeliveries] = React.useState(false)
+  const deliveryTrigger = React.useRef(null)
+  const showWorkflows = () => setInspector('workflows')
   const [focus, setFocus] = React.useState(null)
   const [picker, setPicker] = React.useState(null)
   const [savingReference, setSavingReference] = React.useState(false)
@@ -527,17 +535,33 @@ function ProjectWorkspace({ item, live, settings }) {
   const hasDraft = Boolean(item.drafts?.script?.text || production?.article || running)
   const draftLabel = t(production?.format === 'post' ? '图文稿' : '脚本与稿件')
   const hasVideoMaterial = item.kind === 'video' || [...(item.materials || []), ...(item.creativeReferences || [])].some(row => row.kind === 'video')
-  const storageKey = 'deepoperation.chat.' + item.id
+  const storageKey = projectChatStorageKey(item.id)
   const [selectedThread, selectThread] = React.useState(() => localStorage.getItem(storageKey) || 'main')
+  const destinationThread = useDesk(state=>state.projectChatDestination?.itemId === item.id ? state.projectChatDestination.threadId : undefined)
+  React.useLayoutEffect(() => {
+    if (foreground) selectThread(destinationThread || localStorage.getItem(storageKey) || 'main')
+    else { setPicker(null); setShowDeliveries(false) }
+  }, [foreground, storageKey, destinationThread])
   const threads = [{ id:'main' }, ...(item.chatThreads || [])]
   const threadId = threads.some(row => row.id === selectedThread) ? selectedThread : 'main'
   const chat = useDesk(s => s.state.chat)
   const creating = React.useRef(false)
   function switchThread(id) {
     setPicker(null)
-    setDesk({ chatQuote:null })
+    setDesk({ chatQuote:null,projectChatDestination:null,projectChatPin:null,projectCanvasDestination:null })
     selectThread(id)
     localStorage.setItem(storageKey, id)
+  }
+  function openDeliveries(event) {
+    deliveryTrigger.current = event.currentTarget
+    setShowDeliveries(true)
+  }
+  function closeDeliveries(restoreFocus) {
+    setShowDeliveries(false)
+    if (restoreFocus !== false) queueMicrotask(()=>deliveryTrigger.current?.focus())
+  }
+  function flushBeforeTaskNavigation(destination) {
+    if (destination.itemId !== item.id) return canvas.current?.flush()
   }
   async function newThread() {
     if (creating.current) return
@@ -562,17 +586,18 @@ function ProjectWorkspace({ item, live, settings }) {
     } finally { leaving.current = false }
   }, [item.id])
   React.useEffect(() => {
+    if (!foreground) return
     const onKey = event => {
       if (event.key === 'Escape' && inspector && !document.querySelector('.md-dialog-mask')) { setInspector(''); return }
       if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.md-tile.is-open,.md-viewer,.md-dialog-mask') && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) void leave()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [leave, inspector])
+  }, [leave, inspector, foreground])
   const onReceipt = (target, receipt) => {
-    if (target === 'workflows') { setInspector('workflows'); return }
+    if (target === 'workflows') { showWorkflows(); return }
     setInspector('')
-    setDesk({ studioDock: false })
+    setDesk({studioDock:false,projectChatPin:null,projectChatDestination:null,projectCanvasDestination:null})
     if (target === 'draft' && receipt?.text === '查看图文稿') target = 'article'
     if (target === 'draft' && receipt?.text === '查看脚本') target = 'script'
     if (receipt && !receipt.nodeId && ['article', 'script'].includes(target) && boardDocument(item, target)) {
@@ -597,42 +622,63 @@ function ProjectWorkspace({ item, live, settings }) {
     } catch (error) { toast(error.message, {error:true}) }
   }
   const exportedVideo = item.videoProject?.openfilmExport
+  const hasBoard = !item.exploreProjectId || Boolean(item.videoProject?.toonflow?.textNode)
   return <>
     <header className="md-project-toolbar">
       <IconButton icon="chevL" label="返回创作项目" onClick={leave} />
       <h1 title={item.title}>{item.title || '未命名项目'}</h1>
       <nav className="md-board-links" aria-label="画布分区">
-        <button type="button" onClick={() => onReceipt('materials')}>参考资料</button>
-        <button type="button" onClick={() => onReceipt('documents')}>文档</button>
-        <button type="button" onClick={() => setInspector('workflows')}>工作流</button>
-        {shots.length ? <button type="button" onClick={() => onReceipt('video')}>分镜 {shots.length}</button> : null}
+        <button type="button" onClick={() => hasBoard ? onReceipt('materials') : openCard('materials')}>参考资料</button>
+        {hasBoard && <button type="button" onClick={() => onReceipt('documents')}>文档</button>}
+        <button type="button" onClick={openDeliveries}>{t('交付记录')}</button>
+        <button type="button" onClick={() => showWorkflows()}>工作流</button>
+        {hasBoard && shots.length > 0 && <button type="button" onClick={() => onReceipt('video')}>分镜 {shots.length}</button>}
       </nav>
       <select className="md-board-jump" value="" aria-label="画布导航" onChange={event => {
         const value = event.target.value
-        if (value === 'workflows') setInspector('workflows')
+        if (value === 'workflows') showWorkflows()
+        else if (value === 'deliveries') openDeliveries(event)
         else if (value.startsWith('open-')) openCard(value.slice(5))
         else onReceipt(value)
       }}>
         <option value="" disabled>画布导航</option>
-        <optgroup label="定位到画布"><option value="materials">参考资料</option><option value="documents">创作文档</option>
+        {hasBoard && <optgroup label="定位到画布"><option value="materials">参考资料</option><option value="documents">创作文档</option>
           {shots.length > 0 && <option value="video">分镜镜头 · {shots.length}</option>}
           {shots.map((_, i) => <option key={i} value={'shot:' + i}>{t('第 {n} 镜', { n: i + 1 })}</option>)}
-        </optgroup>
-        <optgroup label="创作"><option value="workflows">运行 ComfyUI 工作流</option><option value="open-materials">编辑简报与素材</option><option value="open-draft">创作稿件</option><option value="open-plan">分镜设计与设置</option></optgroup>
+        </optgroup>}
+        <optgroup label="创作"><option value="workflows">运行 ComfyUI 工作流</option><option value="open-materials">编辑简报与素材</option><option value="open-draft">创作稿件</option><option value="open-plan">分镜设计与设置</option><option value="deliveries">{t('交付记录')}</option></optgroup>
       </select>
       {exportedVideo?.src ? <a className="md-btn is-small" href={exportedVideo.src} download={`${exportedVideo.title}.mp4`}>{t('下载成片')}</a> : null}
-      <button type="button" className="md-btn is-small md-chat-toggle" aria-expanded={chatOpen} onClick={() => setDesk({ studioDock: !chatOpen })}>
-        <Icon name={chatOpen ? 'scatter' : 'chat'} size={15} />{chatOpen ? t('画布') : t('对话')}
+      <button type="button" className="md-btn is-small md-chat-toggle" aria-expanded={chatOpen} onClick={() => setDesk({
+        studioDock:!chatOpen,...(chatOpen && {projectChatPin:null,projectChatDestination:null}),
+      })}>
+        <Icon name={chatOpen ? 'scatter' : 'chat'} size={15} />{editingTimeline
+          ? chatOpen ? t('收起剪辑助手') : t('剪辑助手')
+          : chatOpen ? t('画布') : t('对话')}
       </button>
+      {foreground && <CreativeTasksButton compact open={creativeTasks.open} onClick={creativeTasks.launch} />}
       <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
     </header>
     <div className={`md-workspace-split ${chatOpen ? 'chat-open' : ''}`}>
       <main className="md-workspace-canvas" aria-label="项目画布">
-        <ProjectCanvas ref={canvas} item={item} focus={focus} onCard={openCard} onFocusDone={id => setFocus(value => value?.requestId === id ? null : value)} />
-    {inspector ? <aside className="md-board-panel" aria-label="画布卡片编辑器"><header><h2>{inspector === 'workflows' ? 'ComfyUI 工作流' : shotIndex != null ? `编辑第 ${shotIndex + 1} 镜` : inspector === 'plan' ? '分镜设计' : inspector === 'materials' ? '项目素材' : boardDocument(item, inspector)?.assetTarget ? '画稿' : boardDocument(item, inspector)?.fields[0]?.label || draftLabel}</h2>
+        <ProjectCanvas ref={canvas} item={item} foreground={foreground} focus={focus} onCard={openCard} onFocusDone={id => setFocus(value => value?.requestId === id ? null : value)} />
+    {foreground && inspector ? <aside className="md-board-panel" aria-label="画布卡片编辑器"><header><h2>{inspector === 'workflows' ? 'ComfyUI 工作流' : shotIndex != null ? `编辑第 ${shotIndex + 1} 镜` : inspector === 'plan' ? '分镜设计' : inspector === 'materials' ? '项目素材' : boardDocument(item, inspector)?.assetTarget ? '画稿' : boardDocument(item, inspector)?.fields[0]?.label || draftLabel}</h2>
       <IconButton icon="close" label="关闭卡片编辑器" onClick={() => setInspector('')} /></header>
       <div className="md-board-inspector">
-        {inspector === 'workflows' ? <WorkflowPanel key={item.id} id={item.id} onResult={src => onReceipt('asset:' + src)} /> : inspector === 'materials' ? <MaterialSection item={item} live={live} settings={settings} onReference={setPicker} />
+        {inspector === 'workflows' ? <WorkflowPanel key={item.id} id={item.id} onTemplateApplied={({nodeId,canvasId,template})=>{
+          onReceipt('canvas',{nodeId,canvasId})
+          toast(t('已载入模板「{name}」。',{name:template.name}))
+        }} onResult={async (src, canvasId) => {
+          try {
+            const { state } = await request('state')
+            if (getDesk().focusId !== item.id) return
+            setDesk({ state })
+            const graph = state.items.find(row => row.id === item.id)?.videoProject?.toonflow
+            const nodeId = graph?.mediaReady?.[src]
+            if (!nodeId && (canvasId || item.exploreProjectId)) { toast('结果已保存，可以下载或在任务所在画布查看。'); return }
+            onReceipt('asset:' + src, nodeId ? { nodeId, canvasId:canvasId || graph.canvasId } : undefined)
+          } catch (error) { toast(error.message, { error:true }) }
+        }} /> : inspector === 'materials' ? <MaterialSection item={item} live={live} settings={settings} onReference={setPicker} />
           : boardDocument(item, inspector) ? <BoardDocumentEditor key={inspector} item={item} action={inspector} close={() => setInspector('')} />
           : inspector === 'plan' || shotIndex != null ? <VideoStudio key={inspector} item={item} shotIndex={shotIndex} onVideo={index => onReceipt('shot-video:' + index)} onReference={(...args) => { onReference(...args); setInspector('') }} />
           : hasDraft ? <div className="md-workspace-sheet"><Sheet item={item} live={live} /></div>
@@ -640,37 +686,38 @@ function ProjectWorkspace({ item, live, settings }) {
       </div>
     </aside> : null}
       </main>
-      <aside className="md-studio-chat" aria-label="创作对话">
+      {foreground && <aside className="md-studio-chat" aria-label="创作对话">
         <ChatDivider />
         <ChatPanel key={chatKey(item.id, threadId)} threadId={threadId} itemId={item.id} creative planning={planning} defaultModel={model}
-          workflowSuggestion={item.videoIntent === 'reference' && !shots.length ? { name: 'reference', message: item.body || t('分析参考片并生成分镜') } : null}
+          workflowSuggestion={!editingTimeline && item.videoIntent === 'reference' && !shots.length ? { name: 'reference', message: item.body || t('分析参考片并生成分镜') } : null}
           head={<div className="md-chat-threads">
             <select aria-label="切换项目对话" value={threadId} onChange={event => switchThread(event.target.value)}>
               {threads.map(({ id }, index) => <option key={id} value={id}>{chat.find(row => row.role === 'user' && inConversation(row, item.id, id))?.text.slice(0, 24) || (index ? '新对话 ' + (index + 1) : '创作助手')}</option>)}
             </select>
             <IconButton icon="plus" label="新建项目对话" onClick={newThread} />
           </div>}
-          suggestions={running ? [] : shots.length ? [t('只检查分镜衔接，按镜号给出建议')] : !hasDraft ? [hasVideoMaterial ? t('根据视频生成图文帖子') : '根据简报生成图文帖子', '根据简报写一份视频脚本', '根据简报生成分镜'] : []}
-          placeholder="告诉我要创建什么，或选中画布节点后描述修改要求"
-          onReference={setPicker} referenceOpen={Boolean(picker)} disabled={savingReference} onReceipt={onReceipt}
+          suggestions={editingTimeline ? [t('查看当前时间线')] : running ? [] : shots.length ? [t('只检查分镜衔接，按镜号给出建议')] : !hasDraft ? [hasVideoMaterial ? t('根据视频生成图文帖子') : '根据简报生成图文帖子', '根据简报写一份视频脚本', '根据简报生成分镜'] : []}
+          placeholder={editingTimeline ? t('例如：把字幕提前 0.3 秒') : t('告诉我要创建什么，或选中画布节点后描述修改要求')}
+          onReference={setPicker} referenceOpen={Boolean(picker)} disabled={savingReference || editingTimeline && !timeline.revision} onReceipt={onReceipt}
+          onOpenDeliveries={openDeliveries} beforeTaskNavigate={flushBeforeTaskNavigation}
         />
-      </aside>
+      </aside>}
     </div>
-    {picker ? <ReferencePicker itemId={item.id} opener={picker} onBusy={setSavingReference} onClose={setPicker} /> : null}
+    {foreground && picker ? <ReferencePicker itemId={item.id} opener={picker} onBusy={setSavingReference} onClose={setPicker} /> : null}
+    {foreground && showDeliveries && <ProjectDeliveries itemId={item.id} onClose={closeDeliveries}
+      beforeNavigate={flushBeforeTaskNavigation} />}
+    {creativeTasks.open && <CreativeTasks itemId={item.id} onClose={creativeTasks.close}
+      beforeNavigate={flushBeforeTaskNavigation} />}
   </>
 }
 
-export function Studio() {
-  const id = useDesk(s => s.focusId)
-  const item = useDesk(s => s.state?.items.find(i => i.id === s.focusId))
-  const origin = useDesk(s => s.sheetOrigin)
-  const live = useDesk(s => s.live[s.focusId])
-  const settings = useDesk(s => s.settings)
+function ProjectSurface({item,foreground,origin,live,settings}) {
   const ref = React.useRef(null)
+  React.useLayoutEffect(() => { ref.current.inert = !foreground }, [foreground])
   // 从卡片的位置展开成整个工作区
   React.useLayoutEffect(() => {
     const el = ref.current
-    if (!id || !el || reducedMotion()) return
+    if (!foreground || !el || reducedMotion()) return
     if (origin) {
       const box = el.getBoundingClientRect()
       const inset = `inset(${origin.y - box.top}px ${box.right - origin.x - origin.w}px ${box.bottom - origin.y - origin.h}px ${origin.x - box.left}px round 20px)`
@@ -678,16 +725,25 @@ export function Studio() {
     } else {
       el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'ease-out' })
     }
-    // 只在切换灵感时播放
+    // 只在项目回到前台时播放
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  }, [foreground])
 
+  return <div className="md-studio" ref={ref} aria-label="创作项目">
+    <ProjectWorkspace item={item} live={live} settings={settings} foreground={foreground} />
+  </div>
+}
+
+export function Studio() {
+  const id = useDesk(s => s.focusId)
+  const items = useDesk(s => s.state?.items)
+  const retained = useDesk(s => s.retainedProjectEditors)
+  const origin = useDesk(s => s.sheetOrigin)
+  const live = useDesk(s => s.live)
+  const settings = useDesk(s => s.settings)
+  const hasItem = items?.some(item=>item.id === id)
   // 打开的这条被删掉或撤销掉时，退回创作首页，不留空白页
-  React.useEffect(() => { if (id && !item) closeItem() }, [id, item])
-  if (!item) return null
-  return (
-    <div className="md-studio" ref={ref} aria-label="创作项目">
-      <ProjectWorkspace key={item.id} item={item} live={live} settings={settings} />
-    </div>
-  )
+  React.useEffect(() => { if (id && !hasItem) closeItem() }, [id, hasItem])
+  return items?.filter(item=>item.id === id || retained[item.id]).map(item=>
+    <ProjectSurface key={item.id} item={item} foreground={item.id === id} origin={origin} live={live[item.id]} settings={settings} />)
 }

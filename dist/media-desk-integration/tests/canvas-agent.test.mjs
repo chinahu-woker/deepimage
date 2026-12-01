@@ -2,11 +2,102 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { failedVideoRequest, runCanvasAgent } from '../media-desk/src/canvas-agent.js'
 import { creativeChatTurn } from '../media-desk/src/creative-chat.js'
+import { agentVideoSources } from '../media-desk/src/agent-video-sources.js'
+import { syncStoryboardLinks } from '../media-desk/src/storyboard-links.js'
+import { Toonflow } from '../media-desk/src/toonflow.js'
 
 const item = { id: 'p', title: '雨声', videoProject: { toonflow: { canvasId: 'main' }, shots: [] } }
 const tool = (tool, args, as) => ({ tool, args, as })
 const tools = (...calls) => ({ mode: 'tools', calls })
 const done = { mode: 'done', reply: '已完成。' }
+
+test('loading another project leaves a pinned canvas connection available', async () => {
+  const canvas = Object.assign(Object.create(Toonflow.prototype),{
+    ready:true,
+    importing:Promise.resolve(),
+    importingScope:{itemId:'other',connectionId:'other-tab'},
+    call:async name=>{
+      assert.equal(name,'getAppState')
+      return {workspaceRoot:'/workspace',connections:[
+        {id:'original-tab',state:{directory:'/workspace/original',canvasId:'film.json'}},
+      ]}
+    },
+  })
+  assert.deepEqual(await canvas.canvasTarget('original','film.json',undefined,'original-tab'),
+    {connectionId:'original-tab',directory:'/workspace/original',canvasId:'film.json'})
+  canvas.call = async ()=>assert.fail('the importing project or connection must stay protected')
+  for (const importingScope of [{itemId:'original',connectionId:'other-tab'},{itemId:'other',connectionId:'original-tab'}]) {
+    canvas.importingScope = importingScope
+    const timeout = AbortSignal.timeout(10)
+    await assert.rejects(canvas.canvasTarget('original','film.json',timeout,'original-tab'),
+      error=>error === timeout.reason || error.cause === timeout.reason)
+  }
+})
+
+test('agent video source connections follow the opened version and exclude inputs used only to make a keyframe', () => {
+  const asset = name=>({kind:'image',location:'project',src:'media-desk/files/' + name + '.jpg'})
+  const [shared,frame,tail] = ['shared','frame','tail'].map(asset)
+  const result = {status:'completed',number:1,nodeId:'video',recipe:{kind:'video',continuation:{inputId:'previous'},manifest:[{id:'previous'}]},src:'media-desk/files/clip.mp4'}
+  const old = {...result,requestId:'request-old',versionId:'old',preparation:{result:{design:[shared],tail}}}
+  const next = {...result,requestId:'request-new',versionId:'new',recipe:{kind:'video',keyframe:{}},preparation:{result:{design:[shared],frame}}}
+  const shot = {activeVideoVersionId:'old',videoVersions:[{id:'old',requestId:old.requestId},{id:'new',requestId:next.requestId}]}
+  const project = {videoProject:{shots:[shot]},creativeRuns:[{
+    stage:'execute',canvasId:'main',steps:[next],shotTakeHistory:{1:[old]},
+  }]}
+  const sources = ()=>agentVideoSources(project,0,'main','video').map(row=>row.src)
+  assert.deepEqual(sources(),[tail.src,shared.src])
+  shot.activeVideoVersionId = 'new'
+  assert.deepEqual(sources(),[frame.src])
+  project.creativeRuns[0].steps[0] = {...next,recipe:{kind:'video',manifest:[{...frame,agentSource:true}]},preparation:undefined}
+  assert.deepEqual(sources(),[frame.src])
+  const mixed = [frame,{kind:'video',location:'canvas',path:'assets/old.mov'},
+    {kind:'audio',location:'project',src:'media-desk/files/voice.wav'}]
+  project.creativeRuns[0].steps[0].sourceManifest = mixed
+  assert.deepEqual(agentVideoSources(project,0,'main','video',{activeId:'new'}),mixed)
+  assert.deepEqual(agentVideoSources(project,undefined,'main','video',{requestId:next.requestId}),mixed)
+  assert.deepEqual(agentVideoSources(project,0,'main','video',{activeId:undefined}),[])
+  assert.deepEqual(agentVideoSources(project,0,'aux','video'),[])
+  assert.deepEqual(agentVideoSources(project,0,'main','replacement-node'),[])
+  shot.activeVideoVersionId = 'manual'
+  assert.deepEqual(agentVideoSources(project,0,'main','video'),[])
+})
+
+test('source connections persist on a dedicated port and do not take ownership of editable references', async () => {
+  const manual = {id:'manual',source:'shared',sourceHandle:'out',target:'video',targetHandle:'in'}
+  let edges = [manual]
+  let saved
+  let writes = 0
+  let replaced = false
+  const asset = name=>({kind:'image',src:'media-desk/files/' + name + '.jpg',nodeId:name})
+  const link = (references,restoreMissing = false) => syncStoryboardLinks({nodeId:'video',targetHandle:'agentSources',references,verify:true,restoreMissing,
+    previous:saved,save:async row=>{ saved = row },mediaNode:row=>row.nodeId,listEdges:async()=>edges,
+    async call(tool,args) {
+      if (tool === 'getCanvasNodes') return {details:{nodes:args.nodeIds.map(id=>id === 'video'
+        ? {id,ports:['in','agentSources'].map(port=>({id:port,type:'target',dataType:'IMAGE'}))}
+        : {id,ports:[{id:'out',type:'source',dataType:'IMAGE'}],outputs:{out:{value:{url:'deepoperation/' + (replaced ? 'different' : id) + '.jpg'}}}})}}
+      assert.equal(tool,'connectNodes')
+      const created = args.connections.map(({edgeId,...row})=>({...row,id:edgeId}))
+      edges = [...edges.filter(edge=>!args.replaceEdgeIds?.includes(edge.id)),...created]
+      writes++
+      return {details:{edges:created}}
+    },
+  })
+  await link([asset('shared')])
+  assert.equal(edges[1].targetHandle,'agentSources')
+  await link([asset('frame')])
+  assert.deepEqual(edges.map(({source,targetHandle})=>[source,targetHandle]),[['shared','in'],['frame','agentSources']])
+  replaced = true
+  await assert.rejects(link([asset('frame')]),/画布素材已更换/)
+  edges = [manual]
+  await link([asset('frame')])
+  assert.equal(writes,2)
+  assert.deepEqual(edges,[manual])
+  replaced = false
+  await link([asset('frame')],true)
+  await link([asset('frame')],true)
+  assert.equal(writes,3)
+  assert.deepEqual(edges.map(({source,targetHandle})=>[source,targetHandle]),[['shared','in'],['frame','agentSources']])
+})
 
 test('a failed text-only shot can resume alongside compatible shots without switching models or resubmitting a job', async () => {
   const project = { ...item, videoProject: { toonflow: { canvasId:'main', shots:{0:'v1',1:'v2',2:'v3'} }, shots:[{},{},{}] } }
@@ -247,7 +338,12 @@ test('a plain numbered-shot request uses the mapped video node, and an existing 
   }
   nativeStatus = {status:'failed', task:{state:'interrupted', resumable:true}}
   assert.match((await run()).reply, /复查原任务/)
-  assert.equal(calls.filter(([,v]) => v.name === 'node:generateVideo').length, 1)
+  nativeStatus = {status:'idle'}
+  project.videoProject.shots[0] = {videoVersions:[{id:'trial',src:'trial.mp4',comparisonOnly:true}]}
+  assert.match((await run()).reply,/开始处理/)
+  project.videoProject.shots[0].activeVideoVersionId = 'trial'
+  assert.match((await run()).reply,/已有成片/)
+  assert.equal(calls.filter(([,v]) => v.name === 'node:generateVideo').length, 2)
   assert.ok(receipts.every(r => r.nodeId === 'existing-video'))
 })
 

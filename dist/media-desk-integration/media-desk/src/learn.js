@@ -17,7 +17,7 @@ function sum(rows, key) {
 }
 
 /** 每篇内容的累计数据。 */
-function itemTotals(state) {
+export function itemTotals(state) {
   const totals = new Map()
   for (const metric of state.metrics) {
     if (!metric.itemId) continue

@@ -7619,6 +7619,126 @@ class L10nZh extends L10n {
   String get studioFindTopic => '找选题';
 
   @override
+  String get studioTrendsBrowse => '逛榜单';
+
+  @override
+  String get studioTrendsBackToChat => '返回对话';
+
+  @override
+  String get studioTrendsRefresh => '刷新榜单';
+
+  @override
+  String get studioSearchRunning => '正在检索网页';
+
+  @override
+  String get studioSearchComplete => '已检索网页';
+
+  @override
+  String studioSearchSources(int count) {
+    return '$count 个来源';
+  }
+
+  @override
+  String get studioSearchNoSources => '未返回来源';
+
+  @override
+  String get studioSearchLinkFailed => '无法打开链接';
+
+  @override
+  String get studioTrendsLoading => '正在加载榜单';
+
+  @override
+  String get studioTrendsSignIn => '登录后即可浏览榜单';
+
+  @override
+  String get studioTrendsUnavailable => '暂时无法获取榜单';
+
+  @override
+  String get studioTrendsNotConfigured => '暂未开放榜单';
+
+  @override
+  String get studioTrendsRefreshFailed => '刷新失败，已保留上次结果。';
+
+  @override
+  String get studioTrendsStale => '该榜单尚未更新';
+
+  @override
+  String get studioTrendsEmpty => '此榜单暂无热点';
+
+  @override
+  String studioTrendsUpdated(String time) {
+    return '采集于 $time';
+  }
+
+  @override
+  String studioTrendsPublished(String time) {
+    return '发布于 $time';
+  }
+
+  @override
+  String get studioTrendsDetail => '热点详情';
+
+  @override
+  String get studioTrendsOpenSource => '查看原文';
+
+  @override
+  String get studioTrendsLinkFailed => '暂时无法打开原文';
+
+  @override
+  String get studioTrendsSummary => '热点摘要';
+
+  @override
+  String get studioTrendsEvidenceLoading => '正在查找相关内容…';
+
+  @override
+  String get studioTrendsEvidenceFailed => '暂时无法获取摘要。';
+
+  @override
+  String get studioTrendsEvidenceEmpty => '暂无来源提供摘要。可先查看榜单原文。';
+
+  @override
+  String get studioTrendsRelated => '相关内容';
+
+  @override
+  String get studioTrendsRelatedEmpty => '暂无可展示的相关内容。';
+
+  @override
+  String get studioTrendsDraft => '平台选题和文案';
+
+  @override
+  String get studioTrendsXiaohongshu => '小红书';
+
+  @override
+  String get studioTrendsDouyin => '抖音';
+
+  @override
+  String get studioTrendsGenerate => '生成选题和文案';
+
+  @override
+  String get studioTrendsGenerating => '正在生成…';
+
+  @override
+  String get studioTrendsRegenerate => '重新生成';
+
+  @override
+  String get studioTrendsDraftTruncated => '文案达到生成长度上限，请重新生成。';
+
+  @override
+  String get studioTrendsDraftFailed => '生成失败，请稍后重试。';
+
+  @override
+  String get studioTrendsModelUnavailable => '模型服务暂时不可用，请稍后重试。';
+
+  @override
+  String get studioTrendsCopy => '复制文案';
+
+  @override
+  String get studioTrendsCopied => '已复制文案';
+
+  @override
+  String get studioTrendsCopyFailed => '未能复制文案，请重试。';
+
+  @override
   String get studioWritePrompt => '根据我的门店特色，帮我写一篇图文帖子。';
 
   @override
@@ -7798,6 +7918,9 @@ class L10nZh extends L10n {
   String get studioModelServerRetrying => '服务器故障，正在自动重试…';
 
   @override
+  String get studioModelApplyFailed => '模型已同步，手机引擎暂时无法应用。';
+
+  @override
   String get studioSyncModelsFailed => '暂时无法同步模型，请稍后重试。';
 
   @override
@@ -7822,7 +7945,7 @@ class L10nZh extends L10n {
   String get studioKnowledgeRelayHelp => '使用账号已授权的 Laya 模型，按内容语言选择模型。索引留在手机上，检索时发送问题和候选片段。';
 
   @override
-  String get studioKnowledgeReadFailed => '无法读取所选知识库，请重新选择分类后再试。';
+  String get studioKnowledgeReadFailed => '无法读取知识来源，请重试。';
 
   @override
   String get studioApiKeyNeeded => '请打开「模型 API」，填入中转站的 API Key 后再发送消息。';
@@ -7941,6 +8064,9 @@ class L10nZh extends L10n {
 
   @override
   String get studioGroupEmpty => '当前账号没有可用分组。';
+
+  @override
+  String get studioWorkspaceLoadFailed => '暂时无法打开本机工作区。';
 
   @override
   String get studioWorkspaceRestartRequired => '切换账号需要重新打开 App。请完全关闭 App 后再打开，账号数据会保留。';
@@ -11928,6 +12054,72 @@ class L10nZh extends L10n {
 
   @override
   String get knowledgeImportSaved => '内容已保存到所选目录，可在知识库中查看和检索。';
+
+  @override
+  String get knowledgeSelectSources => '选择本轮检索来源';
+
+  @override
+  String get knowledgeSelectionApply => '使用所选来源';
+
+  @override
+  String get knowledgeLocalScope => '本地知识库';
+
+  @override
+  String get knowledgeSelectRoot => '根目录（全部本地资料）';
+
+  @override
+  String get knowledgeSelectFolder => '选择当前文件夹（含子目录）';
+
+  @override
+  String get knowledgeNoSearchableText => '此文件没有可检索的正文';
+
+  @override
+  String get knowledgeCloudTitle => '微信知识库';
+
+  @override
+  String get knowledgeCloudKey => '微信知识助理 API Key';
+
+  @override
+  String get knowledgeCloudManage => '连接微信知识库';
+
+  @override
+  String get knowledgeCloudKeyHelp => '在微信知识助理的「开放能力」获取 API Key。选用微信库时，本轮问题将发送给微信知识助理执行检索。';
+
+  @override
+  String get knowledgeCloudQueryHelp => '选用微信库时，本轮问题将发送给微信知识助理执行检索。';
+
+  @override
+  String get knowledgeCloudOpenKeys => '前往开放能力';
+
+  @override
+  String get knowledgeCloudClawBot => '管理 ClawBot 连接';
+
+  @override
+  String get knowledgeCloudClawBotHelp => '在微信知识助理的「微信连接」扫码绑定 ClawBot。转发给它的资料会进入「微信转发」。';
+
+  @override
+  String get knowledgeCloudConnected => '已连接到微信知识助理';
+
+  @override
+  String get knowledgeCloudChangeKey => '更换 API Key';
+
+  @override
+  String get knowledgeCloudNoLibraries => '这个账号暂时没有可用的微信知识库。';
+
+  @override
+  String get knowledgeCloudUnauthorized => 'API Key 无效或权限不足，请检查后重试。';
+
+  @override
+  String get knowledgeCloudRateLimited => '微信知识助理限流，请稍后重试。';
+
+  @override
+  String get knowledgeCloudUnavailable => '暂时无法读取微信知识库，请重试。';
+
+  @override
+  String get knowledgeSourcePartial => '部分知识库检索失败，本轮会使用可用的来源。';
+
+  @override
+  String get knowledgeCloudOpenOriginal => '打开原始网页';
 
   @override
   String get launchScreenTitle => '启动画面';

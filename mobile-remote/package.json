@@ -10,6 +10,7 @@
     "build": "npm run build:server && npm run build --workspace desktop",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test server/test/*.test.ts desktop/test/*.test.ts",
+    "test:owner": "node --import tsx --test desktop/test/owner-invocation.test.ts",
     "test:relay": "node --import tsx --test server/test/relay.test.ts",
     "start": "node --import tsx server/src/main.ts",
     "build:server": "node scripts/build-server.mjs"

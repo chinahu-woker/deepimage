@@ -6,9 +6,9 @@ import { isIP } from 'node:net'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertPublicUrl } from './harvest.js'
-import { directMediaKind } from './project-board.js'
+import { directMediaKind, projectOriginalMedia } from './project-board.js'
 import { getShotVideoVersions } from './video-versions.js'
-import { documentReferenceError, referenceChangeError, referenceLimitError, selectionLimitError } from '../../src/reference-limits.js'
+import { documentReferenceError, referenceChangeError, referenceLimitError, REFERENCE_LIMITS, selectionLimitError } from '../../src/reference-limits.js'
 import { measureReference } from './reference-duration.js'
 import { DOCUMENT_TYPES, MAX_DOCUMENT_TEXT } from './upload-limits.js'
 
@@ -22,6 +22,11 @@ const VIDEO_AUDIO_TYPES = { '.mp3': 'audio/mp3', '.wav': 'audio/wav' }
 
 const trim = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
 const localAsset = src => /^\/?media-desk\/(assets|files)\/([\w.-]+)$/.exec(src || '')
+export const isGenerationMaterial = row => ['image','video','audio'].includes(row?.kind)
+export function projectMaterialFile(store, src) {
+  const local = localAsset(src)
+  if (local) return { root:local[1] === 'files' ? store.filesDir : ASSETS_DIR, name:local[2] }
+}
 
 function materialSource(raw, kind) {
   const src = trim(raw, 2049)
@@ -43,7 +48,7 @@ function materialSource(raw, kind) {
 export function itemMaterials(item) {
   const results = []
   const project = trim(item.title, 160) || '未命名项目'
-  const add = (slot, kind, label, { src, text, versionId, truncated, poster } = {}, section = kind === 'text' ? 'documents' : 'assets', shotIndex) => {
+  const add = (slot, kind, label, { src, text, versionId, truncated, poster, librarySourceId,libraryPath,sourceProject } = {}, section = kind === 'text' ? 'documents' : 'assets', shotIndex) => {
     if (!['image', 'video', 'audio', 'text', 'link'].includes(kind)) return
     const source = materialSource(src, kind)
     const preview = kind === 'video' && materialSource(poster, 'image')
@@ -51,19 +56,25 @@ export function itemMaterials(item) {
     if (!source && !content) return
     const title = trim(label, 180) || project
     const id = createHash('sha256').update(JSON.stringify([item.id, slot, source, content, versionId])).digest('hex').slice(0, 32)
-    results.push({ id, itemId: item.id, project, kind, title, section, ...(shotIndex !== undefined ? { shotIndex } : {}), ...(source ? { src: source } : {}), ...(preview && { preview }), ...(content ? { text: content } : {}), ...(truncated ? { truncated: true } : {}), ...(versionId ? { versionId } : {}) })
+    results.push({ id, itemId: item.id, project, kind, title, section, ...(shotIndex !== undefined ? { shotIndex } : {}), ...(source ? { src: source } : {}), ...(preview && { preview }), ...(content ? { text: content } : {}), ...(truncated ? { truncated: true } : {}), ...(versionId ? { versionId } : {}), ...(librarySourceId && {librarySourceId,libraryPath}),...(sourceProject && {sourceProject}) })
   }
 
-  if (['image', 'video', 'audio'].includes(item.kind)) add('original', item.kind, '原始素材', item.media)
-  else if (item.media?.src) add('preview', 'image', '原始封面', item.media)
+  const original = projectOriginalMedia(item)
+  if (['image', 'video', 'audio'].includes(item.kind)) add('original', item.kind, '原始素材', original)
+  else if (original?.src) add('preview', 'image', '原始封面', original)
   add('brief', 'text', '创作简报', { text: item.body })
   add('source', directMediaKind(item.url), '原始链接', { src: item.url })
   for (const material of item.materials || []) {
-    if (material) add('attached', material.kind === 'link' ? directMediaKind(material.src) : material.kind, material.title, material)
+    if (material) add(material.sourceProject ? JSON.stringify(['project-source',material.sourceProject.id,material.sourceProject.materialId,material.sourceProject.revision])
+      : material.libraryPath ? 'library:' + material.libraryPath : 'attached',
+      material.kind === 'link' ? directMediaKind(material.src) : material.kind, material.title, material)
   }
   for (const run of item.workflowRuns || []) for (const output of run.outputs || []) add('workflow-' + output.id, output.kind, output.title, output)
   add('script', 'text', '脚本', { text: item.drafts?.script?.text })
   add('article-draft', 'text', '文章草稿', { text: item.drafts?.article?.text })
+  for (const run of item.creativeRuns || []) for (const copy of run.campaign?.savedCopy || []) {
+    add('campaign-' + run.id + '-' + copy.platform,'text',`发布文案 · ${copy.platform} · ${copy.title}`,{text:copy.body})
+  }
   const production = item.production
   if (production) {
     add('article', 'text', '成稿', { text: production.article })
@@ -153,23 +164,36 @@ async function measuredSelection(store, rows) {
   return selected
 }
 
-async function selectedCanvas(store, state, itemId, ids) {
+async function selectedCanvas(store, state, itemId, ids, fileLimit) {
   const item = state.items.find(row => row.id === itemId)
   if (!item || !ids.length) return []
   const known = new Set([...listCreativeMaterials(state,itemId), ...(item.creativeReferences || [])].map(row => row.id))
   if (ids.every(id => known.has(id))) return []
   const rows = (await canvasMaterials(store,item)).filter(row => ids.includes(row.id))
-  return Promise.all(rows.map(row => importCanvasMaterial(store,row)))
+  return Promise.all(rows.map(row => importCanvasMaterial(store,row,fileLimit)))
 }
 
-export async function turnMaterials(store, state, itemId, materialIds) {
+export async function turnMaterials(store, state, itemId, materialIds, {fileLimit} = {}) {
   const ids = uniqueMaterialIds(materialIds)
-  const {rows} = selectedMaterials(state,itemId,ids,await selectedCanvas(store,state,itemId,ids))
+  const {rows} = selectedMaterials(state,itemId,ids,await selectedCanvas(store,state,itemId,ids,fileLimit))
   const issue = documentReferenceError(rows)
   if (issue) throw badSelection(issue)
   const hasShotDocument = rows.some(row => row.kind === 'text' && row.itemId === itemId && Number.isInteger(row.shotIndex))
   const previews = hasShotDocument ? await canvasMaterials(store,state.items.find(row => row.id === itemId)) : []
   return withShotPreviews(rows,previews)
+}
+
+export async function generationMaterials(store, state, itemId, materialIds, pinned = []) {
+  const ids = uniqueMaterialIds(materialIds)
+  if (ids.length > REFERENCE_LIMITS.media) throw badSelection('图像、视频和音频合计最多 12 个。')
+  const known = new Map(pinned.map(row=>[row.id,row]))
+  const fresh = await turnMaterials(store,state,itemId,ids.filter(id=>!known.has(id)))
+  for (const row of fresh) known.set(row.id,row)
+  const rows = ids.map(id=>known.get(id))
+  if (rows.some(row=>!isGenerationMaterial(row) || !row.src)) throw badSelection('生成引用只能选择已保存的图片、视频或音频。')
+  const error = referenceLimitError(rows.map(({kind})=>({kind})),{requireDuration:false,requireVisual:false})
+  if (error) throw badSelection(error)
+  return rows
 }
 
 export async function setCreativeReferences(store, itemId, materialIds, expectedIds) {
@@ -208,6 +232,18 @@ export function creativeMaterialContext(item, { limit = 12000, includeDocuments 
   })
 }
 
+export function storyboardDocuments(rows) {
+  const documents = rows.filter(row=>row.kind === 'text')
+  let remaining = 12000
+  return documents.map((row,index)=>{
+    const source = row.text?.trim()
+    if (!source) throw badSelection(`未从「${row.title}」读取到正文。请重新上传可提取文本的文档，或粘贴要使用的段落。`)
+    const text = source.slice(0,Math.min(MAX_DOCUMENT_TEXT,Math.floor(remaining / (documents.length - index))))
+    remaining -= text.length
+    return {title:row.title,text,truncated:Boolean(row.truncated || text.length < source.length)}
+  })
+}
+
 export async function admitHarnessMaterials(store, uploads, sessionId, rows, signal) {
   const parts = []
   const seen = new Set()
@@ -233,7 +269,7 @@ export async function admitHarnessMaterials(store, uploads, sessionId, rows, sig
   return parts
 }
 
-function sniffImage(data) {
+export function sniffImage(data) {
   if (data.length > 8 && data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png'
   if (data.length > 3 && data[0] === 0xff && data[1] === 0xd8) return 'image/jpeg'
   if (data.length > 12 && data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
@@ -282,10 +318,16 @@ export async function loadCreativeReferenceImage(store, item) {
   const selected = item?.creativeReferences?.find(row => row.kind === 'image' && localAsset(row.src))
   if (!selected) return null
   try {
-    return await loadImage(store, localAsset(selected.src))
+    return await readCreativeReferenceImage(store, selected)
   } catch (error) {
     throw referenceError(selected, error)
   }
+}
+
+export async function readCreativeReferenceImage(store, row) {
+  const local = localAsset(row.src)
+  if (!local) throw new Error('图片需要先导入工作台。')
+  return loadImage(store, local)
 }
 
 export async function creativeVideoMedia(store, item) {

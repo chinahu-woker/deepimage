@@ -111,6 +111,10 @@ class DraftStore extends Notifier<DraftState> {
 
   void clear(String key) => save(key, '', const []);
 
+  void restoreIfEmpty(String key, String text, List<DraftAttachment> attachments) {
+    if (ref.mounted && state.drafts[key] == null) save(key, text, attachments);
+  }
+
   /// A deleted session cannot regain a draft through a late preferences load
   /// or the outgoing chat screen's save-on-selection/dispose callback.
   void forget(String key) {

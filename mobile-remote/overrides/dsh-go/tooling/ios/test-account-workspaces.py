@@ -15,6 +15,28 @@ let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try fm.createDirectory(at: base, withIntermediateDirectories: true)
 defer { try? fm.removeItem(at: base) }
 let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64)
+let freshHome = base.appendingPathComponent("fresh-home")
+let freshState = base.appendingPathComponent("fresh-state")
+private let fresh = AccountWorkspaces(home: freshHome, state: freshState)
+try fresh.select(a, legacy: a)
+precondition((try! freshHome.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true)
+precondition((try! fresh.isSelected(a, legacy: nil)))
+try fresh.select(a, legacy: a)
+
+// An already claimed but absent home is a recovery error.
+let parkedHome = base.appendingPathComponent("retained-home")
+try fm.moveItem(at: freshHome, to: parkedHome)
+do {
+  try fresh.select(a, legacy: a)
+  preconditionFailure("An owned but missing workspace must not be replaced")
+} catch {}
+precondition(!fm.fileExists(atPath: freshHome.path))
+try fm.createSymbolicLink(at: freshHome, withDestinationURL: parkedHome)
+do {
+  try fresh.select(a, legacy: a)
+  preconditionFailure("A symlink must not be accepted as the active workspace")
+} catch {}
+
 for stage in 0...3 {
   let root = base.appendingPathComponent("case-\(stage)")
   let home = root.appendingPathComponent("home"), state = root.appendingPathComponent("state")

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../ui/studio/studio_newapi.dart';
@@ -40,14 +41,62 @@ class ManagedSearchConfig {
 final managedSearchConfigProvider = FutureProvider.autoDispose.family<ManagedSearchConfig, String>((ref, owner) async {
   if (ref.watch(studioAccountProvider.select((v) => v.value?.identity)) != owner) throw StateError('Account changed');
   final stop = Completer<void>();
-  final timer = Timer(const Duration(minutes: 10), ref.invalidateSelf);
+  Timer? timer;
+  DateTime? refreshAt;
+  var resume = _searchInBackground() ? Completer<void>() : null;
+  var failed = false;
+  void scheduleRefresh() {
+    timer?.cancel();
+    final at = refreshAt;
+    if (at != null && !_searchInBackground()) {
+      timer = Timer(at.difference(DateTime.now()), ref.invalidateSelf);
+    }
+  }
+
+  final lifecycle = AppLifecycleListener(
+    onHide: () {
+      timer?.cancel();
+      resume ??= Completer<void>();
+    },
+    onResume: () {
+      resume?.complete();
+      resume = null;
+      scheduleRefresh();
+    },
+  );
+  final kicks = ref.read(networkKicksProvider).listen((_) {
+    if (failed && ref.mounted && !_searchInBackground()) ref.invalidateSelf();
+  });
   ref.onDispose(() {
-    timer.cancel();
+    lifecycle.dispose();
+    timer?.cancel();
+    resume?.complete();
+    unawaited(kicks.cancel());
     if (!stop.isCompleted) stop.complete();
   });
-  final data = await relayManagementRequest(ref, owner, '/api/v1/mobile/search-config', abortTrigger: stop.future);
-  return ManagedSearchConfig.parse(data);
-}, retry: (attempt, _) => attempt < 2 ? Duration(seconds: 5 * (attempt + 1)) : null);
+  try {
+    // Riverpod may have scheduled a retry while the app was still visible.
+    while (ref.mounted && resume != null) {
+      await resume!.future;
+    }
+    if (!ref.mounted) throw StateError('Search configuration request was cancelled');
+    final data = await relayManagementRequest(ref, owner, '/api/v1/mobile/search-config', abortTrigger: stop.future);
+    final config = ManagedSearchConfig.parse(data);
+    if (ref.mounted) {
+      refreshAt = DateTime.now().add(const Duration(minutes: 10));
+      scheduleRefresh();
+    }
+    return config;
+  } catch (_) {
+    failed = true;
+    rethrow;
+  }
+}, retry: (attempt, _) => attempt < 2 && !_searchInBackground() ? Duration(seconds: 5 * (attempt + 1)) : null);
+
+bool _searchInBackground() => switch (WidgetsBinding.instance.lifecycleState) {
+  AppLifecycleState.hidden || AppLifecycleState.paused => true,
+  _ => false,
+};
 
 /// Configure only the phone's account-scoped engine, never a connected computer.
 final managedSearchSetupProvider = FutureProvider.autoDispose<bool>((ref) async {

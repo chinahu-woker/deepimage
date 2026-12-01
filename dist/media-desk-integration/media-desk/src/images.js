@@ -153,10 +153,10 @@ function isUrlError(err) {
  * 生成一张图。网关抖动时自动重试一次。
  * @param {object} image - 设置里的生图配置。
  * @param {string} prompt - 提示词。
- * @param {{fetchImpl?: typeof fetch, signal?: AbortSignal}} [options]
+ * @param {{fetchImpl?: typeof fetch, signal?: AbortSignal, retry?: boolean}} [options]
  * @returns {Promise<{buffer: Buffer, ext: string}>} 图片内容和扩展名。
  */
-export async function generateImage(image, prompt, { fetchImpl = fetch, signal } = {}) {
+export async function generateImage(image, prompt, { fetchImpl = fetch, signal, retry = true } = {}) {
   let lastError = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const timeout = AbortSignal.timeout(TIMEOUT_MS)
@@ -170,7 +170,7 @@ export async function generateImage(image, prompt, { fetchImpl = fetch, signal }
     } catch (err) {
       if (signal?.aborted) throw err
       lastError = err
-      if (err.permanent || isUrlError(err)) break
+      if (!retry || err.permanent || isUrlError(err)) break
       const network = err.name === 'TypeError' || err.name === 'TimeoutError'
       if (!err.retryable && !network) break
     }

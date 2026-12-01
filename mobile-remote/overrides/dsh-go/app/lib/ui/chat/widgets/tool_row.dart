@@ -25,10 +25,12 @@ import '../tool_view.dart';
 import '../turn_summary.dart';
 import 'approval_card.dart';
 import 'change_card.dart' show DiffCounts;
+import 'inline_activity_status.dart';
 import 'question_reply_card.dart';
 import 'stream_motion.dart';
 import 'stream_row.dart';
 import 'tool_images.dart';
+import 'web_search_activity.dart';
 
 const _kDetailMaxHeight = 280.0;
 
@@ -72,6 +74,7 @@ class ToolRow extends StatefulWidget {
     this.autoAnswered = const {},
     this.onOpenSubagent,
     this.card = ToolCardPlacement.inline,
+    this.studioProgress = false,
   });
 
   final ToolChatItem item;
@@ -80,6 +83,7 @@ class ToolRow extends StatefulWidget {
   /// 带原生卡片(`meta["dsh-go/view"]`)时卡片画在哪,见 [ToolCardPlacement]。
   /// 不带卡片的调用不受影响。
   final ToolCardPlacement card;
+  final bool studioProgress;
 
   /// 审批卡上的"本对话都允许";null 时不显示。
   final ApprovalAllowAll? onAllowAll;
@@ -96,6 +100,8 @@ class ToolRow extends StatefulWidget {
 
 class _ToolRowState extends State<ToolRow> {
   ToolView? _view;
+  // Keep a live media card when the finished turn folds its tool header away.
+  late final _mediaCardKey = GlobalKey();
 
   /// 用户点过之后的展开状态;没点过时按内容定:带原生卡片的默认展开
   /// (结果到了、卡片出现时也随之展开),其余默认收起。
@@ -115,7 +121,7 @@ class _ToolRowState extends State<ToolRow> {
       if (v.media case final media?) {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
-          child: MediaCard(meta: media),
+          child: MediaCard(key: _mediaCardKey, meta: media),
         );
       }
       return switch (v.pluginView) {
@@ -126,6 +132,8 @@ class _ToolRowState extends State<ToolRow> {
         _ => const SizedBox.shrink(),
       };
     }
+    final search = widget.studioProgress && v.name == 'web_search';
+    final results = search ? WebSearchResults.fromTool(widget.item) : null;
     final expanded = _expandedFor(v);
     final request = widget.item.pendingApproval;
     final auto = request != null && widget.autoAnswered.contains(request.eventId);
@@ -140,6 +148,9 @@ class _ToolRowState extends State<ToolRow> {
           view: v,
           autoAllowing: auto,
           expanded: expanded,
+          studioProgress: widget.studioProgress,
+          search: search,
+          results: results,
           opens: child != null,
           // 卡片正摊开在下面(标题就在卡片上):行里照旧写参数摘要。
           titled: !(expanded && widget.card == ToolCardPlacement.inline && v.pluginView is DshUiParsed),
@@ -153,8 +164,17 @@ class _ToolRowState extends State<ToolRow> {
           child: Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 8),
             child: switch (v.pluginView) {
+              _ when results != null => WebSearchActivity(
+                results: results,
+                details: ToolDetail(view: v),
+              ),
+              _ when search && (v.item.status == ToolStatus.streaming || v.item.status == ToolStatus.running) =>
+                WebSearchLoading(query: v.summary),
               // 生成的图片 / 视频:媒体卡(折进过程里的那一行不画,卡片在外面)。
-              _ when v.media != null && widget.card == ToolCardPlacement.inline => MediaCard(meta: v.media!),
+              _ when v.media != null && widget.card == ToolCardPlacement.inline => MediaCard(
+                key: _mediaCardKey,
+                meta: v.media!,
+              ),
               // 插件工具带了原生卡片(meta["dsh-go/view"]);折进过程里的
               // 那一行不再画卡片(卡片在外面)。
               final parse? when widget.card == ToolCardPlacement.inline => PluginToolCard(
@@ -192,6 +212,9 @@ class _ToolHeader extends StatelessWidget {
     required this.expanded,
     this.opens = false,
     this.titled = true,
+    this.studioProgress = false,
+    this.search = false,
+    this.results,
     required this.onTap,
   });
 
@@ -204,6 +227,9 @@ class _ToolHeader extends StatelessWidget {
 
   /// 摘要用原生卡片的标题(有的话)。
   final bool titled;
+  final bool studioProgress;
+  final bool search;
+  final WebSearchResults? results;
   final VoidCallback onTap;
 
   @override
@@ -212,7 +238,7 @@ class _ToolHeader extends StatelessWidget {
     final dsh = DshColors.of(context);
     final status = view.item.status;
     final blocked = view.sandboxBlocked;
-    final failed = status == ToolStatus.failed && !blocked && (view.phoneResult?.isFault ?? true);
+    final failed = view.isFailure;
 
     final title = titled ? view.pluginTitle : null;
     final summary = blocked ? l10n.chatToolNeedsApproval : title ?? view.summary;
@@ -220,6 +246,76 @@ class _ToolHeader extends StatelessWidget {
     final summaryStyle = view.summaryIsCode && !blocked && title == null
         ? AppType.mono(size: 12.5, color: summaryColor, height: 1.3)
         : StreamRow.detail(context)?.copyWith(color: summaryColor);
+
+    if (studioProgress) {
+      final active = view.isActive && (status != ToolStatus.awaitingApproval || autoAllowing);
+      final sources = results?.sources;
+      final label = search
+          ? active
+                ? l10n.studioSearchRunning
+                : status == ToolStatus.succeeded
+                ? l10n.studioSearchComplete
+                : l10n.activityVerbWebSearch
+          : view.verb;
+      final icon = switch (status) {
+        _ when blocked => AppIcons.approval,
+        ToolStatus.failed => AppIcons.failed,
+        ToolStatus.denied || ToolStatus.awaitingApproval => AppIcons.approval,
+        ToolStatus.cancelled => AppIcons.stopped,
+        ToolStatus.succeeded when !search => AppIcons.done,
+        _ => ToolGlyphs.iconFor(view.name),
+      };
+      final showTrail =
+          !active &&
+          (view.phoneResult != null ||
+              view.diffCounts != null ||
+              status == ToolStatus.awaitingApproval ||
+              status == ToolStatus.denied ||
+              status == ToolStatus.cancelled);
+      final content = InlineActivityStatus(
+        icon: Icon(icon),
+        label: label,
+        active: active,
+        detail: sources == null ? summary : null,
+        ink: failed ? dsh.danger : null,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: [
+            if (showTrail) _StatusTrail(view: view),
+            if (sources != null) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 96),
+                child: Text(
+                  l10n.studioSearchSources(sources.length),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: StreamRow.detail(context),
+                ),
+              ),
+              if (sources.isNotEmpty) WebSearchSourceBadges(sources: sources),
+            ],
+            if (opens) Icon(AppIcons.disclosure, size: 16, color: dsh.textTertiary) else StreamChevron(open: expanded),
+          ],
+        ),
+      );
+      return Semantics(
+        button: true,
+        expanded: opens ? null : expanded,
+        child: StreamRowFrame(
+          onTap: onTap,
+          child: search
+              ? DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    shape: Squircle.border(13),
+                  ),
+                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5), child: content),
+                )
+              : content,
+        ),
+      );
+    }
 
     return Semantics(
       button: true,
@@ -647,10 +743,12 @@ class ToolGroup extends StatefulWidget {
     this.autoAnswered = const {},
     this.onOpenSubagent,
     this.live = false,
+    this.studioProgress = false,
   });
 
   final List<ToolChatItem> tools;
   final bool live;
+  final bool studioProgress;
   final ApprovalResponder onRespond;
   final ApprovalAllowAll? onAllowAll;
   final Set<String> autoAnswered;
@@ -697,6 +795,7 @@ class _ToolGroupState extends State<ToolGroup> {
   ToolRow _row(ToolChatItem tool) => ToolRow(
     key: ValueKey(tool.key),
     item: tool,
+    studioProgress: widget.studioProgress,
     onRespond: widget.onRespond,
     onAllowAll: widget.onAllowAll,
     autoAnswered: widget.autoAnswered,

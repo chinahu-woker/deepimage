@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dsh_remote/dsh_remote.dart' show RemoteApiException;
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' hide AsyncError;
 
 import '../remote/secret_store.dart';
@@ -30,6 +31,7 @@ final studioAccountProfileProvider = FutureProvider.autoDispose.family<StudioAcc
 
 class StudioAccountController extends AsyncNotifier<StudioAccount?> {
   static final _sessionKey = 'studio.newapi.session.${studioNewApiOrigin.origin}';
+  static const _modelFreshness = Duration(minutes: 15);
   static const _syncBackoff = [
     Duration(seconds: 2),
     Duration(seconds: 5),
@@ -44,6 +46,8 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
   int? _syncEpoch;
   DateTime? _lastSync;
   Timer? _syncRetry;
+  DateTime? _retryAt;
+  bool _foreground = true;
   int _syncFailures = 0;
   int _epoch = 0;
   int get sessionRevision => _epoch;
@@ -184,6 +188,9 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
         (() async {
           if (previous != null) await previous.catchError((Object _) => false);
           if (!ref.mounted || epoch != _epoch || state.value?.identity != owner) return false;
+          _syncRetry?.cancel();
+          _syncRetry = null;
+          _retryAt = null;
           return _sync(epoch, selectedGroup: group);
         })().whenComplete(() {
           if (identical(_groupChange, change)) _groupChange = null;
@@ -196,15 +203,17 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
     final epoch = _epoch;
     final pending = _syncing;
     if (pending != null && _syncEpoch == epoch) return pending;
-    if (automatic && _syncRetry?.isActive == true) return Future.value(false);
-    final recent = _lastSync;
-    if (automatic && recent != null && DateTime.now().difference(recent) < const Duration(minutes: 15)) {
-      return Future.value(true);
+    if (automatic) {
+      if (!_foreground || _retryAt != null) return Future.value(false);
+      if (_fresh(_lastSync)) return Future.value(true);
     }
     _syncRetry?.cancel();
     _syncRetry = null;
+    _retryAt = null;
     // A replaced session can still have a token write in flight.
-    final work = pending == null ? _sync(epoch) : pending.catchError((Object _) => false).then((_) => _sync(epoch));
+    final work = pending == null
+        ? _sync(epoch, automatic: automatic)
+        : pending.catchError((Object _) => false).then((_) => _sync(epoch, automatic: automatic));
     late final Future<bool> syncing;
     syncing = work.whenComplete(() {
       if (identical(_syncing, syncing)) _syncing = null;
@@ -213,14 +222,62 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
     return _syncing = syncing;
   }
 
-  Future<bool> _sync(int epoch, {String? selectedGroup}) async {
+  bool _fresh(DateTime? at) {
+    if (at == null) return false;
+    final age = DateTime.now().difference(at);
+    return !age.isNegative && age < _modelFreshness;
+  }
+
+  void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    if (value) {
+      _scheduleRetry();
+    } else {
+      _syncRetry?.cancel();
+      _syncRetry = null;
+    }
+  }
+
+  void _scheduleRetry() {
+    final at = _retryAt;
+    if (!_foreground || at == null) return;
+    _syncRetry?.cancel();
+    final epoch = _epoch;
+    final owner = ref;
+    _syncRetry = Timer(at.difference(DateTime.now()), () {
+      _syncRetry = null;
+      _retryAt = null;
+      if (owner.mounted && epoch == _epoch) unawaited(syncModels(automatic: true));
+    });
+  }
+
+  Future<bool> _sync(int epoch, {String? selectedGroup, bool automatic = false}) async {
     if (epoch != _epoch || !ref.mounted) return false;
     final owner = ref;
     final account = await future;
     if (account == null || !owner.mounted || epoch != _epoch) return false;
     bool current() => owner.mounted && epoch == _epoch && state.value?.identity == account.identity;
     if (!current()) return false;
+    final store = ref.read(secretStoreProvider);
+    final key = studioLoginModelKey(account.identity);
     final sync = ref.read(studioModelSyncProvider.notifier);
+    // This timestamp is saved with the grant even when optional voice
+    // metadata is incomplete. Older grants can still be used while refreshing.
+    if (automatic && ref.read(studioModelSyncProvider).phase == StudioModelSyncPhase.idle) {
+      try {
+        final savedAt = StudioModelSettings.decode(await store.read(key))?.voiceCatalogSyncedAt;
+        if (!current() || !_foreground) return false;
+        if (_fresh(savedAt)) {
+          _lastSync = savedAt;
+          sync.complete(changed: false);
+          return true;
+        }
+      } catch (_) {
+        // A failed cache read should not prevent fetching the current grant.
+      }
+    }
+    if (!current() || automatic && !_foreground) return false;
     sync.start();
     final api = _client();
     try {
@@ -228,8 +285,6 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
       if (!current()) return false;
       final grant = await api.authorizeModel(access, current: current, selectedGroup: selectedGroup);
       if (!current()) return false;
-      final store = ref.read(secretStoreProvider);
-      final key = studioLoginModelKey(account.identity);
       final encoded = grant.encode();
       var changed = false;
       final write = _storageWrites.then((_) async {
@@ -240,6 +295,7 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
       _storageWrites = write.catchError((Object _) {});
       await write;
       if (!current()) return false;
+      if (kDebugMode) debugPrint('Studio model grant synced (models: ${grant.availableModels.length}).');
       _lastSync = DateTime.now();
       _syncFailures = 0;
       sync.complete(changed: changed);
@@ -254,6 +310,10 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
         ],
         _ => [error],
       }.whereType<RemoteApiException>();
+      if (kDebugMode) {
+        final codes = failures.map((cause) => '${cause.code}/${cause.status ?? '-'}').join(', ');
+        debugPrint('Studio model grant sync failed (${codes.isEmpty ? error.runtimeType : codes}).');
+      }
       final unavailable = failures.any(studioServerUnavailable);
       final rateLimited = failures.any((cause) => cause.code == 'RATE_LIMITED');
       _lastSync = null;
@@ -261,10 +321,8 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
       if (unavailable || rateLimited) {
         final delay = rateLimited ? _syncBackoff.last : _syncBackoff[_syncFailures];
         if (_syncFailures < _syncBackoff.length - 1) _syncFailures++;
-        _syncRetry = Timer(delay, () {
-          _syncRetry = null;
-          if (current()) unawaited(syncModels());
-        });
+        _retryAt = DateTime.now().add(delay);
+        _scheduleRetry();
       } else {
         _syncFailures = 0;
       }
@@ -302,6 +360,7 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
   void _resetSync() {
     _syncRetry?.cancel();
     _syncRetry = null;
+    _retryAt = null;
     _syncFailures = 0;
     _lastSync = null;
     ref.read(studioModelSyncProvider.notifier).reset();

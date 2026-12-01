@@ -37,6 +37,8 @@ for group in ("web", "nodes", "tools", "ext"):
     files.update(p.relative_to(source).as_posix() for p in directory.rglob("*") if p.is_file() and p.name != ".DS_Store" and p.suffix != ".map")
 if "build/web/index.html" not in files:
     raise ValueError("Missing canvas web entry")
+if not {"build/web/freeCut/index.html", "build/web/freeCut/LICENSE"}.issubset(files):
+    raise ValueError("Build FreeCut and Toonflow Web before packaging the canvas runtime")
 
 with tempfile.TemporaryDirectory(dir=args.output) as scratch:
     scratch = Path(scratch)

@@ -2,6 +2,7 @@ import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
 import 'package:dsh_app/ui/chat/chat_rows_cache.dart';
+import 'package:dsh_app/ui/chat/tool_view.dart' show ToolCardPlacement;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -81,6 +82,77 @@ List<ChatRow> check(
 }
 
 void main() {
+  test('studio activity keeps its disclosure when reasoning becomes a streaming reply', () {
+    final prompt = user(1, 'Question');
+    final cache = ChatRowsCache(foldActivity: true);
+    List<ChatRow> update(String reasoning, String text) => cache.update(
+      ChatState(
+        running: true,
+        items: [
+          prompt,
+          assistant(2, text, reasoning: reasoning, rowKey: 'live', streaming: true),
+        ],
+      ),
+      foldTurns: true,
+      collapseActivity: true,
+    );
+    final first = update('Look', '');
+    final key = first.whereType<ActivityRunRow>().single.key;
+    final firstIndex = cache.index;
+    final thought = update('Look further', '');
+    expect(identical(cache.index, firstIndex), isTrue);
+    expect(((thought.last as ActivityRunRow).steps.single as AssistantRow).item.reasoning, 'Look further');
+    final started = update('Look further', 'Answer');
+    expect(started.whereType<ActivityRunRow>().single.key, key);
+    expect((started.last as AssistantRow).item.streaming, isTrue);
+    final replyIndex = cache.index;
+    final continued = update('Look further', 'Answer continued');
+    expect(identical(cache.index, replyIndex), isTrue);
+    expect(continued.whereType<ActivityRunRow>().single, same(started.whereType<ActivityRunRow>().single));
+    expect((continued.last as AssistantRow).item.reasoning, isEmpty);
+    expect((continued.last as AssistantRow).item.text, 'Answer continued');
+  });
+
+  test('reasoning arriving after reply text still moves into the studio disclosure', () {
+    final prompt = user(1, 'Question');
+    final cache = ChatRowsCache(foldActivity: true);
+    List<ChatRow> update(String reasoning) => cache.update(
+      ChatState(
+        running: true,
+        items: [
+          prompt,
+          assistant(2, 'Answer', reasoning: reasoning, rowKey: 'live', streaming: true),
+        ],
+      ),
+      foldTurns: true,
+      collapseActivity: true,
+    );
+    expect(update('').whereType<ActivityRunRow>(), isEmpty);
+    final mixed = update('Late reasoning');
+    expect(mixed.whereType<ActivityRunRow>(), hasLength(1));
+    expect((mixed.last as AssistantRow).item.reasoning, isEmpty);
+  });
+
+  test('a media card emerges outside collapsed activity once generation starts', () {
+    final prompt = user(1, 'Make an image');
+    final cache = ChatRowsCache(foldActivity: true);
+    List<ChatRow> update(ToolStatus status) => cache.update(
+      ChatState(
+        running: true,
+        items: [
+          prompt,
+          ToolChatItem(callId: 'media', name: 'generate_image', arguments: '{"prompt":"A forest"}', status: status),
+        ],
+      ),
+      foldTurns: true,
+      collapseActivity: true,
+    );
+    expect(update(ToolStatus.streaming).whereType<ToolCallRow>(), isEmpty);
+    final running = update(ToolStatus.running);
+    expect(running.whereType<ToolCallRow>().single.card, ToolCardPlacement.cardOnly);
+    expect((running.whereType<ActivityRunRow>().single.steps.single as ToolCallRow).card, ToolCardPlacement.rowOnly);
+  });
+
   test('1000 historical rows and the key index survive each streaming update', () {
     final history = [for (var i = 0; i < 1000; i++) assistant(i, 'History $i')];
     final queued = PendingPrompt(requestId: 'queued', text: 'Next', time: DateTime(2026));

@@ -16,6 +16,7 @@
 // ```
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +45,7 @@ import '../../phone/phone_control_screen.dart' show PhoneConfirmModeText;
 import '../../phone/system_actions_page.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import 'plus_action_art.dart';
 
 /// Where a picked attachment comes from.
 enum AttachSource { gallery, camera, files }
@@ -73,6 +75,14 @@ final class SocialPublishChoice extends PlusChoice {
   const SocialPublishChoice();
 }
 
+final class KnowledgeChoice extends PlusChoice {
+  const KnowledgeChoice();
+}
+
+final class MediaLibraryChoice extends PlusChoice {
+  const MediaLibraryChoice();
+}
+
 /// A plugin's tool: the caller runs it, in front of the composer.
 final class NativeToolChoice extends PlusChoice {
   const NativeToolChoice(this.action);
@@ -99,6 +109,9 @@ Future<PlusChoice?> showPlusPanel(
   bool files = true,
   bool generate = false,
   bool call = false,
+  bool chatActions = true,
+  bool knowledge = false,
+  bool mediaLibrary = false,
   String? sessionId,
 }) {
   return showAppSheet<PlusChoice>(
@@ -108,7 +121,15 @@ Future<PlusChoice?> showPlusPanel(
       top: false,
       child: SingleChildScrollView(
         child: SheetNavigator(
-          root: (_) => _PlusRoot(files: files, generate: generate, call: call, sessionId: sessionId),
+          root: (_) => _PlusRoot(
+            files: files,
+            generate: generate,
+            call: call,
+            chatActions: chatActions,
+            knowledge: knowledge,
+            mediaLibrary: mediaLibrary,
+            sessionId: sessionId,
+          ),
         ),
       ),
     ),
@@ -130,53 +151,77 @@ Future<void> showPermissionSheet(BuildContext context, String sessionId) {
 }
 
 class _PlusRoot extends ConsumerWidget {
-  const _PlusRoot({required this.files, required this.generate, required this.call, required this.sessionId});
+  const _PlusRoot({
+    required this.files,
+    required this.generate,
+    required this.call,
+    required this.chatActions,
+    required this.knowledge,
+    required this.mediaLibrary,
+    required this.sessionId,
+  });
 
   final bool files;
   final bool generate;
   final bool call;
+  final bool chatActions;
+  final bool knowledge;
+  final bool mediaLibrary;
   final String? sessionId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final sessionId = this.sessionId;
-    final phoneOn = ref.watch(phoneProvider.select((s) => s.status.enabled));
-    final tiles = [
-      (AttachChoice(AttachSource.gallery), AppIcons.gallery, l10n.chatGallery, 0),
-      (AttachChoice(AttachSource.camera), AppIcons.camera, l10n.chatTakePhoto, 2),
-      if (files) (AttachChoice(AttachSource.files), AppIcons.files, l10n.chatFile, 4),
-      if (generate) (const GenerateChoice(), AppIcons.generateMedia, l10n.mediaGenerateTile, 6),
-      if (call) (const CallChoice(), AppIcons.call, l10n.speechCallTile, 1),
+    final phoneOn = chatActions && ref.watch(phoneProvider.select((s) => s.status.enabled));
+    final os = chatActions ? ref.watch(operatingSystemProvider) : null;
+    final actionGrid = DshThemeStyle.of(context).isStudio || knowledge || mediaLibrary;
+    final tiles = <(PlusChoice, PlusActionArt, String)>[
+      if (chatActions) ...[
+        (const AttachChoice(AttachSource.gallery), PlusActionArt.album, l10n.chatGallery),
+        (const AttachChoice(AttachSource.camera), PlusActionArt.camera, l10n.chatTakePhoto),
+        if (files) (const AttachChoice(AttachSource.files), PlusActionArt.files, l10n.chatFile),
+        if (generate) (const GenerateChoice(), PlusActionArt.generate, l10n.mediaGenerateTile),
+        if (call) (const CallChoice(), PlusActionArt.call, l10n.speechCallTile),
+      ],
+      if (knowledge) (const KnowledgeChoice(), PlusActionArt.knowledge, l10n.mediaKnowledgeButton),
+      if (mediaLibrary) (const MediaLibraryChoice(), PlusActionArt.images, l10n.mediaLibraryTitle),
+      if (actionGrid && os == 'android') (const SocialPublishChoice(), PlusActionArt.publish, l10n.socialTitle),
+    ];
+    final buttons = [
+      for (final (choice, art, label) in tiles)
+        PlusTile(
+          icon: art.icon,
+          art: actionGrid ? art : null,
+          label: label,
+          tint: actionGrid ? art.artTint : art.iconTint,
+          onTap: () => Navigator.pop(context, choice),
+        ),
     ];
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (DshThemeStyle.of(context).isStudio)
-          TileGrid(
-            columns: MediaQuery.textScalerOf(context).scale(16) > 22 ? 2 : 3,
-            spacing: 8,
-            children: [
-              for (final (choice, icon, label, tint) in tiles)
-                PlusTile(icon: icon, label: label, tint: tint, onTap: () => Navigator.pop(context, choice)),
-            ],
+        if (buttons.isNotEmpty && actionGrid)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = PlusPanelMetrics.gap;
+              final available = constraints.maxWidth - 2 * PlusPanelMetrics.side;
+              final cellWidth = math.max(64.0, MediaQuery.textScalerOf(context).scale(16) * 4);
+              final columns = ((available + gap) ~/ (cellWidth + gap)).clamp(2, 4);
+              return TileGrid(columns: columns, spacing: gap, children: buttons);
+            },
           )
-        else
+        else if (buttons.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(PlusPanelMetrics.side, 4, PlusPanelMetrics.side, 0),
             child: Row(
               spacing: PlusPanelMetrics.gap,
-              children: [
-                for (final (choice, icon, label, tint) in tiles)
-                  Expanded(
-                    child: PlusTile(icon: icon, label: label, tint: tint, onTap: () => Navigator.pop(context, choice)),
-                  ),
-              ],
+              children: [for (final button in buttons) Expanded(child: button)],
             ),
           ),
-        const _PluginTools(),
-        if (ref.watch(operatingSystemProvider) == 'android')
+        if (chatActions) const _PluginTools(),
+        if (!actionGrid && os == 'android')
           Padding(
             padding: const EdgeInsets.fromLTRB(PlusPanelMetrics.side, 12, PlusPanelMetrics.side, 0),
             child: ListPageRow(
@@ -185,10 +230,9 @@ class _PlusRoot extends ConsumerWidget {
               onTap: () => Navigator.pop(context, const SocialPublishChoice()),
             ),
           ),
-        if (sessionId != null) ...[const SizedBox(height: 16), _ThisChatCard(sessionId: sessionId)],
+        if (chatActions && sessionId != null) ...[const SizedBox(height: 16), _ThisChatCard(sessionId: sessionId)],
         if (phoneOn) ...[const SizedBox(height: 24), const _PhoneCard()],
-        if (ref.watch(operatingSystemProvider) == 'ohos' &&
-            ref.watch(systemActionsProvider.select((s) => s.enabled))) ...[
+        if (os == 'ohos' && ref.watch(systemActionsProvider.select((s) => s.enabled))) ...[
           const SizedBox(height: 24),
           const _SystemActionsCard(),
         ],
@@ -241,9 +285,17 @@ class _PluginTools extends ConsumerWidget {
 /// One attachment tile: a 60 coloured square and its name, the whole tile
 /// the tap target.
 class PlusTile extends StatelessWidget {
-  const PlusTile({super.key, required this.icon, required this.label, required this.tint, required this.onTap});
+  const PlusTile({
+    super.key,
+    required this.icon,
+    this.art,
+    required this.label,
+    required this.tint,
+    required this.onTap,
+  });
 
   final IconData icon;
+  final PlusActionArt? art;
   final String label;
   final int tint;
   final VoidCallback onTap;
@@ -252,8 +304,11 @@ class PlusTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
-    final bg = colors.identity[tint % colors.identity.length];
+    final art = this.art;
+    final base = colors.identity[tint % colors.identity.length];
+    final bg = art == null ? base : Color.lerp(theme.colorScheme.surface, base, .65)!;
     final fg = colors.onIdentity[tint % colors.onIdentity.length];
+    final square = art == null ? PlusPanelMetrics.square : 54.0;
     return Semantics(
       button: true,
       label: label,
@@ -268,13 +323,19 @@ class PlusTile extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: PlusPanelMetrics.square,
-                height: PlusPanelMetrics.square,
+                width: square,
+                height: square,
                 decoration: ShapeDecoration(color: bg, shape: Squircle.border(AppShape.lg)),
-                child: Icon(icon, size: 26, color: fg),
+                child: art == null ? Icon(icon, size: 26, color: fg) : Center(child: art.draw(fg)),
               ),
               const SizedBox(height: 8),
-              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelLarge),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: art == null ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge,
+              ),
             ],
           ),
         ),

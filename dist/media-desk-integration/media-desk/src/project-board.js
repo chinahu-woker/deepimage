@@ -17,6 +17,12 @@ export function directMediaKind(source) {
   return 'link'
 }
 
+export function projectOriginalMedia(item) {
+  // Explore archives already contain the editable media. The remote catalog
+  // preview is for the project card and can have a short-lived URL.
+  return item.exploreProjectId && /^https?:\/\//i.test(item.media?.src || '') ? undefined : item.media
+}
+
 export function projectMedia(item) {
   const assets = []
   const seen = new Set()
@@ -25,12 +31,19 @@ export function projectMedia(item) {
     seen.add(row.src)
     assets.push({ ...row, section })
   }
-  add({ ...item.media, kind: ['video', 'audio'].includes(item.kind) ? item.kind : 'image', title: item.title }, 'references')
+  const original = projectOriginalMedia(item)
+  if (original) add({ ...original, kind: ['video', 'audio'].includes(item.kind) ? item.kind : 'image', title: item.title }, 'references')
   add({ kind: directMediaKind(item.url), src: item.url, title: '原始素材' }, 'references')
+  for (const set of item.creativeImageSets || []) {
+    for (const row of set.images) if (row.status === 'completed') add({kind:'image',title:row.title,src:row.src},'artwork')
+  }
   for (const row of [...(item.materials || []), ...(item.creativeReferences || [])]) add(row?.kind === 'link' ? { ...row, kind: directMediaKind(row.src) } : row, 'references')
   for (const run of item.workflowRuns || []) for (const output of run.outputs || []) add(output, 'artwork')
   for (const row of productionArtwork(item)) add({ ...row, kind: 'image' }, 'artwork')
-  for (const [index, shot] of (item.videoProject?.shots || []).entries()) add({ kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` }, 'artwork')
+  for (const [index, shot] of (item.videoProject?.shots || []).entries()) {
+    add({ kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` }, 'artwork')
+    for (const reference of shot.referenceMaterials || []) add({...reference,title:'参考 · ' + reference.title},'references')
+  }
   return assets
 }
 
@@ -49,7 +62,9 @@ export function projectBoard(item, graph) {
   if (item.url && directMediaKind(item.url) === 'link' && !materials.some(row => row.src === item.url)) materials.unshift({ kind: 'link', src: item.url, title: project.referenceSummary?.title || '原始链接' })
   const art = []
   let projectMediaIndex = 0
+  const workflowSources = new Set((item.workflowRuns || []).filter(run => run.nodeId).flatMap(run => (run.outputs || []).map(asset => asset.src)))
   for (const asset of projectMedia(item)) {
+    if (workflowSources.has(asset.src)) continue
     const native = (graph.imageNodes || {})[asset.src] || graph.materialVideoNodes?.[asset.src] || graph.audioNodes?.[asset.src]
     const card = { legacy: { x: 0, y: 380 + projectMediaIndex++ * 300 }, key: 'asset-' + (asset.id || asset.src), native, title: asset.title || '素材', kind: asset.kind, body: asset.visual || asset.caption || asset.prompt || (native ? '' : asset.src), action: asset.target ? 'art:' + asset.target : 'materials' }
     if (asset.section === 'references') refs.push(card)

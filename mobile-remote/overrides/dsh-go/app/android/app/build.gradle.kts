@@ -115,7 +115,7 @@ android {
         applicationId = "app.deepoperation.mobile"
         buildConfigField("boolean", "STUDIO_LOCAL_RUNTIME", (studioRuntimeDefine in dartDefines).toString())
         if (sideBuild) applicationIdSuffix = sideSuffix
-        manifestPlaceholders["appLabel"] = if (sideBuild) "DSH Go 测试" else "DSH Go"
+        manifestPlaceholders["appLabel"] = if (sideBuild) "Test · deepOperation" else "deepOperation"
         pushVendors.forEach { (name, env) ->
             manifestPlaceholders[name] = providers.environmentVariable(env).orNull.orEmpty()
         }

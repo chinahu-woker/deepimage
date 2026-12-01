@@ -197,6 +197,8 @@ class ToolView {
     _ => false,
   };
 
+  bool get isFailure => item.status == ToolStatus.failed && !sandboxBlocked && (phoneResult?.isFault ?? true);
+
   /// 第一次 bash 撞上"没有可用沙箱"的拒绝(见 [_sandboxUnavailableMarker])。
   late final bool sandboxBlocked =
       item.status == ToolStatus.failed &&
@@ -283,7 +285,8 @@ class ToolView {
       case 'web_fetch':
         return (arg('url') ?? '').replaceFirst(RegExp(r'^https?://'), '');
       case 'web_search':
-        return arg('query') ?? '';
+        final queries = args?['queries'];
+        return queries is List ? queries.whereType<String>().join(' · ') : arg('query') ?? '';
       case 'todo_write':
         final todos = args?['todos'];
         return todos is List ? appL10n.commonItemCount(todos.length) : '';

@@ -27,19 +27,22 @@ export function publishingSnapshot(account, profile, key) {
   const platform = platformNames[account.platform]
   const posts = new Map()
   let partial = false
-  let ownerId, nickname, followers, interactions, description
+  let ownerId, nickname, followers, interactions, description, avatar
   if (account.platform === 'xiaohongshu') {
     // The authenticated profile reader returns only the notes loaded on the homepage.
     partial = profile.complete !== true
     const basic = profile.userBasicInfo
+    const authors = new Set(profile.feeds.map(feed => feed?.noteCard?.user?.userId).filter(id => typeof id === 'string' && id))
+    ownerId = basic.userId || (authors.size === 1 ? authors.values().next().value : undefined)
     nickname = basic.nickname
     description = basic.desc
+    avatar = basic.images || basic.imageb
     followers = count(profile.interactions.find(row => row.type === 'fans' || row.name === '粉丝')?.count)
     interactions = count(profile.interactions.find(row => row.type === 'interaction' || row.name === '获赞与收藏')?.count)
     for (const feed of profile.feeds) {
       const card = feed?.noteCard
       if (!card || typeof feed.id !== 'string' || !/^[a-z0-9_-]+$/i.test(feed.id)) { partial = true; continue }
-      ownerId ||= card.user?.userId
+      if (!ownerId || card.user?.userId !== ownerId) { partial = true; continue }
       const v = card.interactInfo || {}
       posts.set(feed.id, { id: feed.id, title: card.displayTitle || '无标题笔记', body: card.desc || '', publishedAt: date(card.time), url: 'https://www.xiaohongshu.com/explore/' + feed.id,
         likes: count(v.likedCount), shares: count(v.sharedCount), comments: count(v.commentCount), saves: count(v.collectedCount), views: count(v.viewCount) })
@@ -47,10 +50,12 @@ export function publishingSnapshot(account, profile, key) {
   } else {
     ownerId = profile.owner?.id
     nickname = profile.owner?.nickname
+    avatar = profile.owner?.avatar
     followers = count(profile.owner?.followers)
     partial = !profile.complete
     for (const work of profile.works) {
-      if (['审核中', '审核失败', '未通过'].includes(work.status)) continue
+      if (['审核中', '审核失败', '未通过', '草稿', '定时发布', '待发布', '仅自己可见'].includes(work.status)) continue
+      if (work.authorId && work.authorId !== ownerId) { partial = true; continue }
       if (typeof work.platformId !== 'string' || !/^\d{8,}$/.test(work.platformId)) { partial = true; continue }
       const stats = Object.fromEntries(work.metrics.map(row => [row.name, count(row.value)]))
       posts.set(work.platformId, { id: work.platformId, title: work.title, body: '', publishedAt: date(work.date), url: work.url || null,
@@ -60,7 +65,7 @@ export function publishingSnapshot(account, profile, key) {
   const base = account.platform === 'douyin' ? 'https://www.douyin.com/user/' : 'https://www.xiaohongshu.com/user/profile/'
   const url = ownerId ? base + encodeURIComponent(ownerId) : undefined
   const unmeasured = [...posts.values()].filter(post => !['views', 'likes', 'comments', 'shares', 'saves'].some(field => Number.isFinite(post[field]))).length
-  return { account: { platform, id: ownerId || key, url }, profile: { nickname: nickname || account.name, followers, description },
+  return { account: { platform, id: ownerId || key, url }, profile: { nickname: nickname || account.name, followers, description, avatar },
     posts: [...posts.values()], partial, interactions, unmeasured }
 }
 
@@ -72,14 +77,22 @@ export class PublishingInsights {
     this.scope = createHash('sha256').update(profileDir).digest('hex').slice(0, 16)
     this.jobs = new Map()
     this.statuses = new Map()
+    this.rebinding = new Set()
   }
   key(account) { return this.scope + ':' + account.platform + ':' + account.id }
   accounts() { return this.publisher.publishingAccounts() }
+  planningAccounts() {
+    return this.accounts().map(account => {
+      const sessionKey = this.key(account)
+      return { ...account, platformName: platformNames[account.platform], sessionKey, identityPending: this.rebinding.has(sessionKey) }
+    })
+  }
   status(state) {
     return this.accounts().map(account => {
       const key = this.key(account)
       const saved = state.reviewSync?.[key]
       return { key, name: account.name, platform: platformNames[account.platform], ...saved,
+        identityPending: this.rebinding.has(key),
         status: this.jobs.has(key) ? 'syncing' : this.statuses.get(key)?.status || (saved ? 'ready' : 'pending'),
         error: this.statuses.get(key)?.error }
     })
@@ -103,6 +116,7 @@ export class PublishingInsights {
     return () => { this.stopped = true; clearInterval(timer); this.publisher.loginListeners.delete(onLogin) }
   }
   async sync({ platform, id, confirmed = false, force = false } = {}) {
+    if (confirmed && force && id) this.rebinding.add(this.key({ platform, id }))
     const state = await this.store.read()
     if (this.stopped) return
     for (const account of this.accounts()) {
@@ -153,11 +167,18 @@ export class PublishingInsights {
       if (this.stopped || job.cancelled || !this.accounts().some(a => this.key(a) === key)) return
       draft.reviewSync ??= {}
       if (draft.reviewSync[key]?.fetchedAt >= now) return
-      importPosts(draft, { ...snapshot, now, observe: true, sessionKey: key })
       const prior = draft.reviewSync[key]
+      const resolved = snapshot.account.id !== key
+      const replaced = !resolved && this.rebinding.has(key)
+      if (replaced) {
+        const previous = draft.accounts.find(row => row.sessionKey === key && row.externalId !== `${snapshot.account.platform}:${key}`)
+        if (previous) delete previous.sessionKey
+      }
+      importPosts(draft, { ...snapshot, now, observe: true, sessionKey: key })
+      const owner = resolved || replaced ? snapshot.account.id : prior?.owner ?? key
       draft.reviewSync[key] = { fetchedAt: now, count: snapshot.posts.length, partial: snapshot.partial, unmeasured: snapshot.unmeasured,
-        owner: snapshot.account.id, followers: snapshot.profile.followers ?? (prior?.owner === snapshot.account.id ? prior.followers : undefined),
-        interactions: snapshot.interactions ?? (prior?.owner === snapshot.account.id ? prior.interactions : undefined) }
+        owner, followers: (resolved ? snapshot.profile.followers : undefined) ?? (prior?.owner === owner ? prior.followers : undefined),
+        interactions: (resolved ? snapshot.interactions : undefined) ?? (prior?.owner === owner ? prior.interactions : undefined) }
       withLang(draft.sampleLang, () => {
         const pending = draft.skills.filter(skill => !skill.sample && skill.status === 'proposed' && ['数据复盘', 'Insights'].includes(skill.source))
         const rules = proposeRules({ ...draft, skills: draft.skills.filter(skill => !skill.sample && !pending.includes(skill)) })
@@ -171,6 +192,9 @@ export class PublishingInsights {
           .map(rule => ({ op: 'add_skill', ...rule, status: 'proposed' })))
       })
     }, { undoable: false })
-    if (!job.cancelled) this.statuses.set(key, { status: 'ready' })
+    if (!job.cancelled) {
+      this.rebinding.delete(key)
+      this.statuses.set(key, { status: 'ready' })
+    }
   }
 }

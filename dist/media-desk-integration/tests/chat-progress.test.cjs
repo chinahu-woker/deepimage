@@ -53,6 +53,7 @@ test('chat keeps reporting background production after its reply, and stops on t
   const feedback = nodes => nodes.find(node => node.type === 'section' && node.props['aria-label'] === '项目执行状态')
   const text = nodes => nodes.flatMap(node => node.props.children.filter(value => typeof value === 'string' || typeof value === 'number')).join(' ')
   const running = { status: 'running', stage: 'brief', article: '', images: [] }
+  assert.ok(render(null, { itemId: undefined, creative: false }).some(node => node.type === 'form'), 'the global assistant can open without an active project or canvas')
   assert.equal(statuses(null, { activity: true }).length, 1, 'active reply shows one running indicator')
   assert.ok(!text(render(null, { activity: true })).includes('正在处理'), 'the waiting mark does not use a vague processing label')
   assert.equal(statuses(running).length, 1, 'background work remains visible after the reply ends')

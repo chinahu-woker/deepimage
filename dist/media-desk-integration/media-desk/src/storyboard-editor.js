@@ -6,7 +6,7 @@ const fieldLimits = { shot: 120, visual: 1200, voice: 1200, prompt: VIDEO_PROMPT
 const editable = shot => Object.fromEntries(Object.keys(fieldLimits).map(key => [key, shot[key] ?? (key === 'seconds' ? null : '')]))
 const conflict = message => Object.assign(new Error(message), { status: 409 })
 
-function shotNumber(token) {
+export function ordinalNumber(token) {
   if (/^\d+$/.test(token)) return Number(token)
   const digits = '零一二三四五六七八九'
   const [tens, ones] = token.replaceAll('两', '二').split('十')
@@ -21,7 +21,7 @@ export function namedShots(text) {
   for (const match of ordinals.matchAll(/第\s*([\d一二两三四五六七八九十]+(?:\s*[至到、和与及～~—–-]\s*(?:第\s*)?[\d一二两三四五六七八九十]+)*)\s*(?:个)?(?:分镜|镜头|镜)/g)) {
     let last
     for (const part of match[1].matchAll(/([至到～~—–-])?\s*(?:第\s*)?([\d一二两三四五六七八九十]+)/g)) {
-      const number = shotNumber(part[2])
+      const number = ordinalNumber(part[2])
       if (part[1] && last && number > last && number - last <= 60) {
         for (let n = last + 1; n < number; n++) numbers.add(n)
       }
@@ -47,7 +47,7 @@ export function storyboardScope(message, selected = [], referenced = []) {
   const aboutShots = /分镜|镜头|第.{1,7}镜|景别|storyboard|\bshots?\b/i.test(message) || selected.length > 0 || referenced.length > 0
   const creates = clauses.some(clause => !/不要|不用|别|建议|如何|怎样|怎么|是否|how to|don't|do not/i.test(clause)
     && /生成|创建|重做|出图|制作|剪出|generate|create|render/i.test(clause))
-  const review = aboutShots && (onlyReview || suggestions.test(message)) && !edits.length && !creates
+  const review = aboutShots && (onlyReview || suggestions.test(message) && !edits.length && !creates)
   const targetText = edits.join(' ') || message
   const explicit = namedShots(targetText)
   const selectedScope = /选中|所选|selected/i.test(targetText)
@@ -61,7 +61,7 @@ export function storyboardScope(message, selected = [], referenced = []) {
   if (explicit.length && edits.length && !/其他|所有|全部|剩下|其余|后续|开始|起始|之前|之后|以[前后]|相邻|其后|其前/.test(targetText)) {
     numbers = [...new Set([...explicit, ...(selectedScope ? selected : []), ...(referencedScope ? referenced : [])])]
   }
-  return { review, numbers }
+  return { review, numbers, editing:edits.length > 0 }
 }
 
 export function checkStoryboardScope(scope, edits) {
@@ -74,7 +74,15 @@ export function checkStoryboardScope(scope, edits) {
 // A revision describes the editable storyboard and source timing. Media polling does not invalidate a read.
 export function storyboardRevision(project) {
   return createHash('sha256').update(JSON.stringify([project?.ratio, project?.seconds, project?.style, project?.characters,
-    (project?.shots || []).map(shot => [editable(shot), shot.referenceRange])])).digest('hex').slice(0, 24)
+    (project?.shots || []).map(shot => [editable(shot), shot.referenceRange, ...(shot.soundEffects?.length ? [shot.soundEffects] : [])]),
+    ...(project?.shots?.some(shot=>shot.storyboardKey) ? [project.shots.map(shot=>shot.storyboardKey)] : []),
+    ...(project?.visualDesign ? [project.visualDesign, (project.shots || []).map(shot => shot.visualRefs)] : []),
+    ...(project?.voiceDirections ? [project.voiceDirections] : []),
+    ...(project?.musicVideo ? [project.musicVideo,project.musicVideoTrack?.src] : []),
+    ...(project?.shots?.some(shot=>shot.continueFromPrevious) ? [project.shots.map(shot=>Boolean(shot.continueFromPrevious))] : []),
+    ...(project?.shots?.some(shot=>shot.sourceClip) ? [project.shots.map(shot=>shot.sourceClip || null)] : []),
+    ...(project?.shots?.some(shot=>Array.isArray(shot.referenceMaterials)) ?
+      [project.shots.map(shot=>shot.referenceMaterials?.map(({kind,src})=>[kind,src]) ?? null)] : [])])).digest('hex').slice(0, 24)
 }
 
 export function projectStoryboard(item) {
@@ -88,32 +96,39 @@ function projectOf(state, itemId) {
   return project
 }
 
+export function checkedStoryboardEdits(shots, edits) {
+  if (!Array.isArray(edits) || !edits.length || edits.length > shots.length) throw new Error('请选择要编辑的镜头。')
+  const seen = new Set()
+  return edits.map(edit => {
+    const { number, fields } = edit || {}
+    const shot = Number.isInteger(number) && number > 0 && shots[number - 1]
+    if (!shot || seen.has(number)) throw new Error('镜号不存在或重复。')
+    seen.add(number)
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length) throw new Error('没有收到可保存的分镜修改。')
+    const changes = []
+    for (const [field, value] of Object.entries(fields)) {
+      if (!Object.hasOwn(fieldLimits, field)) throw new Error('无法修改此分镜字段。')
+      if (field === 'seconds' ? !Number.isInteger(value) || value < 1 || value > 60
+        : typeof value !== 'string' || value.trim().length > fieldLimits[field]) throw new Error('第 ' + number + ' 镜的字段格式或长度无效。')
+      const before = shot[field] ?? (field === 'seconds' ? null : '')
+      const after = typeof value === 'string' ? value.trim() : value
+      if (before !== after) changes.push({ field, before, after })
+    }
+    return { number, changes }
+  })
+}
+
 export async function patchStoryboard(store, itemId, revision, edits) {
   return store.mutate('编辑项目分镜', state => {
     const project = projectOf(state, itemId)
     if (storyboardRevision(project) !== revision) throw conflict('分镜已被修改。本次编辑未保存，请查看最新分镜后再试。')
-    if (!Array.isArray(edits) || !edits.length || edits.length > project.shots.length) throw new Error('请选择要编辑的镜头。')
-    const seen = new Set()
-    const patches = edits.map(edit => {
-      const { number, fields } = edit || {}
-      const shot = Number.isInteger(number) && number > 0 && project.shots[number - 1]
-      if (!shot || seen.has(number)) throw new Error('镜号不存在或重复。')
-      seen.add(number)
+    const patches = checkedStoryboardEdits(project.shots, edits)
+    // Validate the complete batch before changing any of its shots.
+    for (const { number } of patches) {
+      const shot = project.shots[number - 1]
       if (project.source === 'production' && ['pending', 'running'].includes(shot.status)) throw conflict('第 ' + number + ' 镜画稿正在生成，请等任务结束后再编辑。')
       if (['queued', 'submitting', 'processing', 'waiting', 'unknown'].includes(getShotVideoTask(shot)?.status)) throw conflict('第 ' + number + ' 镜正在生成，请等任务结束后再编辑。')
-      if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length) throw new Error('没有收到可保存的分镜修改。')
-      const changes = []
-      for (const [field, value] of Object.entries(fields)) {
-        if (!Object.hasOwn(fieldLimits, field)) throw new Error('无法修改此分镜字段。')
-        if (field === 'seconds' ? !Number.isInteger(value) || value < 1 || value > 60
-          : typeof value !== 'string' || value.trim().length > fieldLimits[field]) throw new Error('第 ' + number + ' 镜的字段格式或长度无效。')
-        const before = shot[field] ?? (field === 'seconds' ? null : '')
-        const after = typeof value === 'string' ? value.trim() : value
-        if (before !== after) changes.push({ field, before, after })
-      }
-      return { number, changes }
-    })
-    // Validate the complete batch before changing any of its shots.
+    }
     for (const { number, changes } of patches) {
       const shot = project.shots[number - 1]
       if (shot.video?.status === 'ready' && !shot.video.visualPrompt && changes.some(row => ['visual', 'prompt'].includes(row.field))) {

@@ -1,5 +1,13 @@
 export const REFERENCE_LIMITS = Object.freeze({ image: 9, video: 3, audio: 3, media: 12, seconds: 15 })
 export const MAX_DOCUMENT_REFERENCES = 8
+const displaySeconds = seconds => String(Number(seconds.toFixed(3)))
+const soundtrackMime = {mp3:'audio/mpeg',wav:'audio/wav',opus:'audio/ogg',aac:'audio/aac',ogg:'audio/ogg',m4a:'audio/mp4'}
+export const soundtrackAudioTypes = new Set(Object.values(soundtrackMime))
+
+export function soundtrackFileType(src) {
+  const ext = /^\/?media-desk\/files\/[\w.-]+\.([a-z0-9]+)$/i.exec(src || '')?.[1]?.toLowerCase()
+  return Object.hasOwn(soundtrackMime,ext) ? soundtrackMime[ext] : undefined
+}
 
 // Documents and ordinary web links use their own quota. Only actual media count here.
 export function referenceLimitError(rows, { requireDuration = true, requireVisual = true } = {}) {
@@ -18,11 +26,11 @@ export function referenceLimitError(rows, { requireDuration = true, requireVisua
         if (requireDuration) return '无法读取参考' + kind + '的时长，请重新选择可播放的素材。'
         continue
       }
-      if (clip.duration > REFERENCE_LIMITS.seconds) return '每段参考' + kind + '最长 15 秒。'
+      if (clip.duration > REFERENCE_LIMITS.seconds) return '每段参考' + kind + '最长 15 秒，当前有一段实测 ' + displaySeconds(clip.duration) + ' 秒。'
       seconds += clip.duration
     }
     // Account only for floating-point addition of up to three measured durations.
-    if (seconds - REFERENCE_LIMITS.seconds > Number.EPSILON * REFERENCE_LIMITS.seconds) return '参考' + kind + '累计时长不能超过 15 秒。'
+    if (seconds - REFERENCE_LIMITS.seconds > Number.EPSILON * REFERENCE_LIMITS.seconds) return '参考' + kind + '累计时长不能超过 15 秒，当前实测 ' + displaySeconds(seconds) + ' 秒。'
   }
   return ''
 }

@@ -80,10 +80,11 @@ final class ToolGroupRow extends ChatRow {
 
 /// Finished background steps between two visible conversation events.
 final class ActivityRunRow extends ChatRow {
-  const ActivityRunRow(this.steps);
+  const ActivityRunRow(this.steps, {this.anchor});
   final List<ChatRow> steps;
+  final String? anchor;
   @override
-  String get key => 'activity-${steps.first.key}';
+  String get key => 'activity-${anchor ?? steps.first.key}';
 }
 
 final class NoticeRowData extends ChatRow {
@@ -222,6 +223,7 @@ List<ChatRow> deriveRows({
   List<TurnArtifacts> artifacts = const [],
   bool compactTools = false,
   bool foldActivity = false,
+  bool collapseActivity = false,
 }) {
   debugDeriveRowsCount++;
   // Her conversation (伙伴小屋): what she used is folded away, one call or many,
@@ -242,11 +244,13 @@ List<ChatRow> deriveRows({
   TurnTrace? turn;
   var turnTools = <ToolChatItem>[];
 
-  bool needsOwnRow(ToolChatItem tool) =>
-      tool.pendingApproval != null ||
-      (foldActivity &&
-          (tool.status != ToolStatus.succeeded ||
-              tool.resultParts.any((part) => part is FilePart || part is ImagePart)));
+  bool needsOwnRow(ToolChatItem tool) {
+    final approval = tool.pendingApproval;
+    return (approval != null && (!collapseActivity || !autoAnswered.contains(approval.eventId))) ||
+        (foldActivity &&
+            ((!collapseActivity && tool.status != ToolStatus.succeeded) ||
+                tool.resultParts.any((part) => part is FilePart || part is ImagePart)));
+  }
 
   void flushTools({bool live = false}) {
     if (tools.isEmpty) return;
@@ -254,7 +258,7 @@ List<ChatRow> deriveRows({
     // 带原生卡片的调用单独成行,把前后切成几段,每段照旧(≥ 3 次成组)。
     var run = <ToolChatItem>[];
     void flushRun({bool live = false}) {
-      if (run.length >= groupAt) {
+      if (!collapseActivity && run.length >= groupAt) {
         rows.add(ToolGroupRow(run, live: live));
       } else {
         for (final tool in run) {
@@ -348,7 +352,7 @@ List<ChatRow> deriveRows({
         case final AssistantRow row when row.item.isFinalAnswer && row.item.text.trim().isNotEmpty:
           var item = row.item;
           if (item.reasoning.trim().isNotEmpty) {
-            final (thinking, reply) = _splitReasoning(item);
+            final (thinking, reply) = splitAssistantReasoning(item);
             process.add(AssistantRow(thinking));
             item = reply;
           }
@@ -365,12 +369,16 @@ List<ChatRow> deriveRows({
     }
     var answerRow = answer == null ? null : rows[answer] as AssistantRow;
     if (answerRow != null && answerRow.item.reasoning.trim().isNotEmpty) {
-      final (thinking, reply) = _splitReasoning(answerRow.item);
+      final (thinking, reply) = splitAssistantReasoning(answerRow.item);
       process.add(AssistantRow(thinking));
       answerRow = AssistantRow(reply);
     }
+    // Ordinary Studio steps keep their existing disclosure across completion.
+    if (collapseActivity && messages == 0) return reply;
     // 只有一段思考(普通问答):思考胶囊本来就是一行,不必再收一层。
-    if (toolCalls == 0 && messages == 0 && process.length <= 1) return reply;
+    if (process.isEmpty || (!collapseActivity && toolCalls == 0 && messages == 0 && process.length == 1)) {
+      return reply;
+    }
     final replacement = [
       TurnProcessRow(trace, List.unmodifiable(process), toolCalls: toolCalls, messages: messages, cut: cut),
       ...kept,
@@ -387,11 +395,14 @@ List<ChatRow> deriveRows({
   // and anything that needs attention interrupt the run.
   void foldQuietActivity() {
     final start = pieceStart;
-    if (!foldActivity || start == null || pieceEnd - start < 2) return;
+    if (!foldActivity || start == null || (!collapseActivity && pieceEnd - start < 2)) return;
     final result = <ChatRow>[];
     final quiet = <ChatRow>[];
+    String? anchor;
     void flush() {
-      if (quiet.length > 1) {
+      if (quiet.isNotEmpty && collapseActivity) {
+        result.add(ActivityRunRow(List.unmodifiable(quiet), anchor: anchor));
+      } else if (quiet.length > 1) {
         final steps = <ChatRow>[
           for (final row in quiet)
             if (row is ToolGroupRow)
@@ -401,19 +412,43 @@ List<ChatRow> deriveRows({
         ];
         if (steps.length >= toolGroupThreshold) {
           result.add(ActivityRunRow(steps));
-          quiet.clear();
-          return;
+        } else {
+          result.addAll(quiet);
         }
+      } else {
+        result.addAll(quiet);
       }
-      result.addAll(quiet);
       quiet.clear();
+      anchor = null;
     }
 
     for (final row in rows.getRange(start, pieceEnd)) {
+      if (collapseActivity) {
+        switch (row) {
+          case final AssistantRow row when row.item.reasoning.trim().isNotEmpty && row.item.text.trim().isNotEmpty:
+            final (thinking, reply) = splitAssistantReasoning(row.item);
+            if (quiet.isEmpty) anchor = row.key;
+            quiet.add(AssistantRow(thinking));
+            flush();
+            result.add(AssistantRow(reply, showActions: row.showActions, footnote: row.footnote));
+            continue;
+          case final ToolCallRow row
+              when row.card == ToolCardPlacement.inline && !needsOwnRow(row.item) && hasToolCard(row.item):
+            quiet.add(ToolCallRow(row.item, card: ToolCardPlacement.rowOnly));
+            flush();
+            result.add(ToolCallRow(row.item, card: ToolCardPlacement.cardOnly));
+            continue;
+          default:
+        }
+      }
       final passive = switch (row) {
         AssistantRow(:final item) =>
-          !item.streaming && !item.interrupted && item.text.trim().isEmpty && item.reasoning.trim().isNotEmpty,
-        ToolCallRow(:final item) => !needsOwnRow(item) && !hasToolCard(item),
+          (collapseActivity || !item.streaming) &&
+              !item.interrupted &&
+              item.text.trim().isEmpty &&
+              item.reasoning.trim().isNotEmpty,
+        ToolCallRow(:final item, :final card) =>
+          card != ToolCardPlacement.cardOnly && !needsOwnRow(item) && !hasToolCard(item),
         ToolGroupRow() => true, // flushTools splits exceptional and active calls.
         _ => false,
       };
@@ -566,7 +601,7 @@ List<ChatRow> deriveRows({
 }
 
 /// 回答自己的思考收进过程行:拆成只有思考的一条和只有正文的一条。
-(AssistantChatItem, AssistantChatItem) _splitReasoning(AssistantChatItem item) => (
+(AssistantChatItem, AssistantChatItem) splitAssistantReasoning(AssistantChatItem item) => (
   AssistantChatItem(
     id: '${item.id}#r',
     rowKey: '${item.key}#r',
@@ -583,6 +618,7 @@ List<ChatRow> deriveRows({
     time: item.time,
     text: item.text,
     reasoning: '',
+    streaming: item.streaming,
     interrupted: item.interrupted,
     usage: item.usage,
     model: item.model,

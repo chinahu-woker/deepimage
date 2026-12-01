@@ -6,6 +6,7 @@ import { ChatDock } from './chat.jsx'
 import { ContentView } from './content.jsx'
 import { captureFiles, captureUrl, dispatchOps, getDesk, loadDesk, setDesk, undo, useDesk, watchProduction } from './desk.js'
 import { InsightsView } from './insights.jsx'
+import { loadPublishingPlanningAccounts, PublishingAccountPlanning } from './planning.jsx'
 import { StyleView } from './style.jsx'
 import { ScheduleView } from './schedule.jsx'
 import { SettingsPanel } from './settings.jsx'
@@ -13,6 +14,9 @@ import { Studio } from './studio.jsx'
 import css from './styles.css'
 import { subscribeLang, t, useLang } from './i18n.js'
 import { Dialog, FormDialog, Icon, IconButton, Toast } from './ui.jsx'
+import { CreativeSkillDraftDialog } from './creativeSkillDraft.jsx'
+import { CreativeBatchCanvas } from './creativeBatchCanvas.jsx'
+import { CreativeTasks, CreativeTasksButton, useCreativeTasks } from './creativeTasks.jsx'
 import { Loading } from './loading.jsx'
 
 export { relayVideoInputs } from '../../src/video-pricing.js'
@@ -146,11 +150,18 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     return production?.status === 'running' || [production?.cover, ...(production?.images || []), ...(production?.shots || [])].some(asset => ['pending', 'running'].includes(asset?.status))
   }).map(item => item.id).join(' '))
   const rootRef = React.useRef(null)
+  const planningTrigger = React.useRef(null)
+  const [publishingPlanning, setPublishingPlanning] = React.useState(null)
   const [width, setWidth] = React.useState(1600)
   const [visitedPanels, setVisitedPanels] = React.useState([])
   const narrow = width < 1020
 
   React.useEffect(() => { loadDesk() }, [])
+  React.useEffect(() => {
+    if (publishingPlanning || !planningTrigger.current) return
+    planningTrigger.current.focus({ preventScroll: true })
+    planningTrigger.current = null
+  }, [publishingPlanning])
   React.useEffect(() => {
     const stop = activeProductions.split(' ').filter(Boolean).map(watchProduction)
     return () => stop.forEach(cancel => cancel())
@@ -193,6 +204,7 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
   // 工作区有自己的对话栏
   const focused = useDesk(s => Boolean(s.focusId))
   const creationHome = view === 'home' && !focused
+  const creativeTasks = useCreativeTasks(ready && creationHome && !isLogin)
   const external = view === 'publish' || view === 'tools'
   const allowDock = view !== 'home' && !focused && !external
   const showDock = dockOpen && allowDock
@@ -206,12 +218,16 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
         <header className="md-topbar" data-window-drag="">
           <nav className="md-nav" aria-label={t('工作台导航')}>
             {NAV.filter(entry => entry.id !== 'publish' || PublishWorkspace).filter(entry => entry.id !== 'tools' || OperationTools).map(entry => (
-              <button type="button" key={entry.id} className={view === entry.id ? 'is-on' : ''} title={t(entry.label)} aria-label={t(entry.label)} aria-current={view === entry.id ? 'page' : undefined} onClick={() => { if (entry.id === 'publish' || entry.id === 'tools') setVisitedPanels(old => old.includes(entry.id) ? old : [...old, entry.id]); setDesk({ view: entry.id, focusId: null }) }}><span>{t(entry.label)}</span></button>
+              <button type="button" key={entry.id} className={view === entry.id ? 'is-on' : ''} title={t(entry.label)} aria-label={t(entry.label)} aria-current={view === entry.id ? 'page' : undefined} onClick={() => {
+                if (entry.id === 'publish' || entry.id === 'tools') setVisitedPanels(old => old.includes(entry.id) ? old : [...old, entry.id])
+                setDesk({ view: entry.id, focusId: null, ...(entry.id === 'insights' ? { insightsSection: 'metrics', planningDestination: null } : {}) })
+              }}><span>{t(entry.label)}</span></button>
             ))}
           </nav>
           <span style={{ flex: 1 }} />
           {ready && !external ? <SampleBadge /> : null}
           {canUndo && !external ? <IconButton icon="undo" label={t('撤销上一步')} onClick={undo} /> : null}
+          {ready && creationHome && !isLogin && <CreativeTasksButton open={creativeTasks.open} onClick={creativeTasks.launch} />}
           <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
           {allowDock && !showDock ? <button type="button" className="md-open-dock" onClick={() => setDesk({ dockOpen: true })}><Icon name="chat" size={15} />{t('助手')}</button> : null}
         </header>
@@ -222,18 +238,27 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
             <div className="md-project-route" hidden={view !== 'home'}><ProjectHome active={creationHome} /></div>
             {Active ? <Active key={view} publishing={publishing} SkillManager={SkillManager} /> : null}
             {(visitedPanels.includes('content') || view === 'content') ? <div className="md-retained-content" hidden={view !== 'content'}><ContentView publishing={publishing} PlatformPost={PlatformPost} /></div> : null}
-            {PublishWorkspace && (visitedPanels.includes('publish') || view === 'publish') ? <div className="md-integrated-panel md-account-page" hidden={view !== 'publish'}><PublishWorkspace mode="accounts" /></div> : null}
+            {PublishWorkspace && (visitedPanels.includes('publish') || view === 'publish') ? <div className="md-integrated-panel md-account-page" hidden={view !== 'publish'}>
+              <PublishWorkspace mode="accounts" active={view === 'publish' && !isLogin} loadAccountArtwork={loadPublishingPlanningAccounts} onAccountPlanning={(target, trigger) => {
+                planningTrigger.current = trigger
+                setPublishingPlanning(target)
+              }} />
+            </div> : null}
             {OperationTools && (visitedPanels.includes('tools') || view === 'tools') ? <div className="md-integrated-panel" hidden={view !== 'tools'}><OperationTools active={!isLogin && view === 'tools'} openSettings={settingsOpen} onSettingsOpened={() => setDesk({ settingsOpen: false })} onLogin={openGateway} WorkbenchSettings={SettingsPanel} defaultModels={DefaultModels} /></div> : null}
           </> : <div className="md-loading"><Loading label={t('正在铺开灵感…')} compact={false} /></div>}
         </main>
         {ready ? <Studio /> : null}
+        {creativeTasks.open && <CreativeTasks onClose={creativeTasks.close} />}
       </div>
       <div className="md-retained-ui" hidden={isLogin}>
         {ready && showDock ? <ChatDock /> : null}
         {ready ? <CaptureDialog /> : null}
+        {publishingPlanning ? <PublishingAccountPlanning target={publishingPlanning} onClose={() => setPublishingPlanning(null)} /> : null}
         <FormDialog />
+        <CreativeSkillDraftDialog />
       </div>
       <Toast />
+      {ready ? <CreativeBatchCanvas /> : null}
     </div>
   )
 }

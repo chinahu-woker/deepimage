@@ -40,7 +40,7 @@ export function ResendMessage({ message, fallbackTurn, onClose }) {
       const source = { ...message.resend }
       if (source.shotMaterialId && !ids.has(source.shotMaterialId)) delete source.shotReference
       const ok = await sendChat(text, { creative: true, delivery: true, projectId: message.itemId, threadId: message.threadId, source,
-        turn: source.turn || fallbackTurn, workflow: source.workflow, references, mentionOffsets: offsets })
+        turn: source.turn || fallbackTurn, workflow: source.workflow, editorial:source.editorial, references, mentionOffsets: offsets })
       if (ok) onClose()
     } finally { lock.current = false; setSending(false) }
   }

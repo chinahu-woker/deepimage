@@ -10,6 +10,14 @@ window.__ModuleLoader__.load({
     const Loading = ({ label }) => DoHandwriting ? h(DoHandwriting, { label, compact: true }) : h('span', { role: 'status' }, label)
     const creatorUrl = 'https://creator.xiaohongshu.com/publish/publish'
     const newId = () => crypto.randomUUID()
+    function safeImage(value, platform = 'xiaohongshu') {
+      if (!value) return ''
+      try {
+        const url = new URL(value)
+        const cdn = platform === 'douyin' ? /(^|\.)(douyinpic\.com|douyincdn\.com|byteimg\.com)$/ : /(^|\.)(xiaohongshu\.com|xhscdn\.com|xhscdn\.net)$/
+        return url.protocol === 'https:' && !url.username && !url.password && cdn.test(url.hostname) ? url.href : ''
+      } catch { return '' }
+    }
     let publisherRemote
     const codec = { mode: 'strict', typeSymbol: 'xiaohongshu#request', create: () => ({ parse: value => value }) }
     const descriptor = { id: 'xiaohongshu/request', service: 'xiaohongshuPublisher', namespace: 'xiaohongshuPublisher', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec }], result: { mode: 'strict', typeSymbol: 'xiaohongshu#response', create: () => ({ parse: value => value }) } }
@@ -264,12 +272,6 @@ window.__ModuleLoader__.load({
         return () => { disposed = true }
       }, [selectedAccount, profileRefresh])
       const accountName = id => accounts.find(account => account.id === id)?.name || '未选择账号'
-      const safeImage = value => {
-        try {
-          const url = new URL(value)
-          return url.protocol === 'https:' && !url.username && !url.password && /(^|\.)(xiaohongshu\.com|xhscdn\.com|xhscdn\.net)$/.test(url.hostname) ? url.href : ''
-        } catch { return '' }
-      }
       const profileData = profile?.accountId === selectedAccount ? profile.data : null
       const basicInfo = profileData?.userBasicInfo || {}
       const profileFeeds = Array.isArray(profileData?.feeds) ? profileData.feeds : []
@@ -363,7 +365,7 @@ window.__ModuleLoader__.load({
             Array.isArray(profileData.interactions) && profileData.interactions.length > 0 && h('div', { className: 'xhs-stats' }, ...profileData.interactions.map((stat, index) => h('div', { key: `${stat.type || stat.name || 'stat'}-${index}` }, h('strong', null, stat.count || '—'), h('span', null, stat.name || ({ follows: '关注', fans: '粉丝', interaction: '获赞与收藏' }[stat.type] || '互动'))))),
             h('div', { className: 'xhs-profile-notes-head' }, h('h3', null, '已发布笔记'), h('p', { className: 'xhs-meta' }, '显示主页当前返回的笔记')),
             profileFeeds.length ? h('div', { className: 'xhs-note-grid' }, ...profileFeeds.map((feed, index) => {
-              const card = feed.noteCard || {}; const cover = card.cover || {}; const image = [cover.urlDefault, cover.urlPre, cover.url, ...(Array.isArray(cover.infoList) ? cover.infoList.map(item => item.url) : [])].map(safeImage).find(Boolean)
+              const card = feed.noteCard || {}; const cover = card.cover || {}; const image = [cover.urlDefault, cover.urlPre, cover.url, ...(Array.isArray(cover.infoList) ? cover.infoList.map(item => item.url) : [])].map(url => safeImage(url)).find(Boolean)
               const interaction = card.interactInfo || {}
               const noteUrl = feed.id && feed.xsecToken ? `https://www.xiaohongshu.com/explore/${encodeURIComponent(feed.id)}?xsec_token=${encodeURIComponent(feed.xsecToken)}&xsec_source=pc_user` : ''
               return h('article', { className: 'xhs-note', key: `${feed.id || 'note'}-${index}` },
@@ -391,7 +393,15 @@ window.__ModuleLoader__.load({
             h('div', { className: 'xhs-hint' }, '保存后可选择立即发布或定时发布。请确认所选账号和内容。', h('div', { className: 'xhs-actions', style: { justifyContent: 'flex-start', marginTop: 12 } }, button('复制标题', () => copy('title', '标题')), button('复制正文', () => copy('body', '正文')), h('a', { className: 'xhs-link', href: creatorUrl, target: '_blank', rel: 'noopener noreferrer' }, '打开创作中心 ↗')))),
           h('div', { className: 'xhs-actions' }, button('取消', () => { setEditor(null); setError(''); setNotice('') }), h('button', { className: 'xhs-button primary', type: 'submit', disabled: busy || !snapshot.writable }, busy ? '保存中…' : '保存'))))
     }
-    function Workspace({ form, onHome, mode }) {
+    function AccountAvatar({ src, platform, title }) {
+      const [failed, setFailed] = React.useState('')
+      const image = safeImage(src, platform)
+      return h('span', { className: 'unified-account-avatar', 'aria-hidden': true }, image && image !== failed
+        ? h('img', { src: image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onError: () => setFailed(image) })
+        : Array.from(title)[0])
+    }
+
+    function Workspace({ form, onHome, mode, active, loadAccountArtwork, onAccountPlanning }) {
       const snapshot = React.useSyncExternalStore(form.subscribe.bind(form), form.getSnapshot.bind(form), form.getSnapshot.bind(form))
       const [tab, setTab] = React.useState(mode === 'accounts' ? 'accounts' : 'posts')
       const [filter, setFilter] = React.useState('all')
@@ -403,6 +413,7 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = React.useState('')
       const [deleting, setDeleting] = React.useState('')
       const [accountStates, setAccountStates] = React.useState({})
+      const [accountAvatars, setAccountAvatars] = React.useState({})
       const [statusRefresh, setStatusRefresh] = React.useState(0)
       const [accountEditor, setAccountEditor] = React.useState(null)
       const accountEditorRef = React.useRef(null)
@@ -421,6 +432,16 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { if (accountEditor && accountEditorRef.current && !accountEditorRef.current.open) accountEditorRef.current.showModal() }, [!!accountEditor])
       const value = snapshot.value || {}
       const accountKey = JSON.stringify([...(value.accounts || []).map(item => ['xiaohongshu', item.id]), ...(value.douyinAccounts || []).map(item => ['douyin', item.id])])
+      React.useEffect(() => {
+        if (!loadAccountArtwork || active === false || tab !== 'accounts' || snapshot.status !== 'ready') return
+        let disposed = false
+        const refresh = () => loadAccountArtwork().then(rows => {
+          if (!disposed) setAccountAvatars(Object.fromEntries(rows.map(row => [`${row.platform}:${row.id}`, row.account.avatar])))
+        }).catch(() => {})
+        refresh()
+        const timer = setInterval(refresh, 30_000)
+        return () => { disposed = true; clearInterval(timer) }
+      }, [loadAccountArtwork, active, tab, snapshot.status, accountKey, statusRefresh])
       const accountDeletion = useAccountDeletion(value, (platform, id, removedPostIds) => {
         const key = `${platform}:${id}`
         updateLogin(key, null)
@@ -589,17 +610,46 @@ window.__ModuleLoader__.load({
                 !['done', 'starting'].includes(session.phase) && h('button', { type: 'button', className: 'unified-button', disabled: busy, onClick: () => runAccount(platform, item.id, 'login') }, session.phase === 'waiting' ? '刷新二维码' : '重试'),
                 h('button', { type: 'button', className: 'unified-button', disabled: busy, onClick: () => runAccount(platform, item.id, 'close') }, '关闭')))))
       }
+      const accountCard = (platform, item) => {
+        const key = `${platform}:${item.id}`
+        const title = item.name || '未命名账号'
+        const state = accountStates[key] || { state: 'unknown' }
+        const status = { online: '在线', offline: '未登录或需验证', checking: '检测中', unknown: '状态未知' }[state.state]
+        const openLabel = { online: '查看主页', checking: '检测中', offline: '重新登录', unknown: '登录' }[state.state]
+        return h('article', { className: `unified-account-card ${platform}`, key },
+          h('button', { type: 'button', className: 'unified-account-open', 'aria-label': `${state.state === 'online' ? '查看' : state.state === 'checking' ? '检测中' : '登录'}${platformName(platform)}账号 ${title}`, onClick: () => openAccount(platform, item.id, state.state) },
+            h('span', { className: 'unified-account-cover' }, platformImages[platform] && h('img', { src: platformImages[platform], alt: '', loading: 'lazy', draggable: false })),
+            h('span', { className: 'unified-account-person' },
+              h(AccountAvatar, { src: accountAvatars[key], platform, title }),
+              h('span', { className: 'unified-account-label' }, h('strong', null, title),
+                h('span', { className: 'unified-account-meta' }, platformName(platform), h('span', { className: `unified-account-status ${state.state}`, title: state.message || status }, status))),
+              h('span', { className: 'unified-account-intent' }, openLabel))),
+          h('div', { className: 'unified-account-card-actions' },
+            onAccountPlanning && h('button', { type: 'button', className: 'unified-button', disabled: !snapshot.writable, 'aria-label': `策划设置 ${title}`,
+              onClick: event => onAccountPlanning({ id: item.id, platform }, event.currentTarget) }, '策划设置'),
+            h('button', { type: 'button', className: 'unified-button', 'aria-label': `管理${platformName(platform)}账号 ${title}`, 'aria-expanded': managedAccount === key,
+              onClick: () => setManagedAccount(old => old === key ? '' : key) }, '管理')),
+          accountDetails(platform, item))
+      }
       return h('div', { className: 'xhs-workspace' },
         accountDeletion.element,
         h('style', null, `
           .xhs-workspace{max-width:760px;padding:24px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/1.6 sans-serif)}.xhs-workspace *{box-sizing:border-box}.xhs-workspace h2,.xhs-workspace h3,.xhs-workspace p{margin:0}.xhs-workspace h2{font-size:24px;line-height:32px}.xhs-sub,.xhs-meta{color:var(--dsw-alias-label-secondary,#6b7280)}.xhs-sub{margin-top:6px!important}.xhs-meta{font-size:12px;margin-top:4px!important}.xhs-tabs{display:flex;gap:6px;margin:22px 0 18px;border-bottom:1px solid var(--dsw-alias-border-l3,#e4e4e7)}.xhs-tab{border:0;border-bottom:2px solid transparent;background:none;color:inherit;padding:9px 14px;cursor:pointer;font:inherit}.xhs-tab.active{border-color:#df3b46;color:#c62d39;font-weight:600}
-          .unified-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;margin:20px 0 16px}.unified-filter{display:grid;gap:5px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-filter select{min-width:150px;padding:8px 30px 8px 12px;border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:14px;cursor:pointer}.unified-button{border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;padding:7px 12px;background:transparent;color:inherit;font:inherit;cursor:pointer}.unified-button.primary{background:#dc3545;border-color:#dc3545;color:white}.unified-button:disabled{opacity:.5;cursor:not-allowed}.unified-button:hover:not(:disabled){filter:brightness(.92)}.unified-list{display:grid;gap:9px}.unified-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e4e4e7);border-radius:12px}.unified-row.is-account{cursor:pointer}.unified-row.is-account:hover{border-color:var(--dsw-alias-label-secondary,#888)}.unified-row.is-account:active{background:var(--dsw-alias-interactive-bg-hover,#8881)}.unified-main{min-width:0}.unified-main strong{overflow-wrap:anywhere}.unified-account-link{border:0;padding:0;background:none;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer;overflow-wrap:anywhere}.unified-account-link:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px;border-radius:2px}.unified-platform{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,#eee);color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-empty{padding:18px;border:1px dashed var(--dsw-alias-border-l3,#ddd);border-radius:12px;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-message{margin:12px 0!important;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-back{margin:0 0 8px;padding:6px 0;border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;cursor:pointer}.unified-detail>.xhs-workspace{padding:0}
+          .unified-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;margin:20px 0 16px}.unified-filter{display:grid;gap:5px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-filter select{min-width:150px;padding:8px 30px 8px 12px;border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:14px;cursor:pointer}.unified-button{border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;padding:7px 12px;background:transparent;color:inherit;font:inherit;cursor:pointer}.unified-button.primary{background:#dc3545;border-color:#dc3545;color:white}.unified-button:disabled{opacity:.5;cursor:not-allowed}.unified-button:hover:not(:disabled){filter:brightness(.92)}.unified-list{display:grid;gap:9px}.unified-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 16px;border:1px solid var(--dsw-alias-settings-card-stroke,#e4e4e7);border-radius:12px}.unified-main{min-width:0}.unified-main strong{overflow-wrap:anywhere}.unified-platform{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,#eee);color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-empty{padding:18px;border:1px dashed var(--dsw-alias-border-l3,#ddd);border-radius:12px;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-message{margin:12px 0!important;color:var(--dsw-alias-label-secondary,#6b7280)}.unified-back{margin:0 0 8px;padding:6px 0;border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;cursor:pointer}.unified-detail>.xhs-workspace{padding:0}
           .unified-account-status{display:inline-flex;align-items:center;gap:6px;margin-left:10px;font-size:12px;color:var(--dsw-alias-label-secondary,#8a8f99)}.unified-account-status:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}.unified-account-status.online{color:#15965c}.unified-account-status.offline{color:#e04452}.unified-toolbar-actions{display:flex;gap:8px;align-items:center}
           .unified-dialog{width:min(480px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;border:1px solid var(--dsw-alias-settings-card-stroke,#d4d4d8);border-radius:18px;padding:24px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#16181d);box-shadow:0 24px 70px #0005;font:var(--dsw-font-s-14,14px/1.6 sans-serif)}.unified-dialog::backdrop{background:#0009}.unified-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.unified-dialog h3{margin:0;font-size:19px;line-height:28px}.unified-dialog p{margin:4px 0 0;color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px}.unified-close{border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font-size:21px;cursor:pointer;padding:0 4px}.unified-platform-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:22px}.unified-platform-card{display:flex;flex-direction:column;min-width:0;padding:0;overflow:hidden;border:1px solid var(--dsw-alias-border-l3,#d4d4d8);border-radius:12px;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer;transition:border-color .18s,transform .18s}.unified-platform-card:hover{border-color:var(--dsw-alias-label-secondary,#888);transform:translateY(-2px)}.unified-platform-card:active{transform:translateY(0)}.unified-platform-card:focus-visible,.unified-close:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:2px}.unified-platform-card strong{display:block;padding:12px 14px;font-size:15px}.unified-platform-image,.unified-platform-mark{display:block;width:100%;aspect-ratio:1.45;object-fit:cover;background:#222}.unified-platform-mark{display:grid;place-items:center;font-size:26px;font-weight:700}.unified-platform-mark.red{color:#d5354a;background:#fce7ea}.unified-platform-mark.dark{color:#fff;background:#262830}@media(prefers-reduced-motion:reduce){.unified-platform-card{transition:none}}
-          .unified-list.accounts{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}.unified-row.is-account{min-width:0;min-height:120px;align-items:flex-start}.unified-row.is-account .unified-main{flex:1}.unified-row.is-account .unified-account-status{display:flex;margin:10px 0 0}.unified-row.is-account .xhs-meta{margin-top:8px!important}.unified-row-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}.unified-button.danger{color:var(--dsw-alias-label-danger,#c33)}
-          .unified-list.accounts{align-items:start}.unified-row.is-account{flex-wrap:wrap}.unified-account-panel{width:100%;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l3,#ddd);cursor:default}.unified-account-panel p{color:var(--dsw-alias-label-secondary,#6b7280)}.unified-account-actions{display:flex;gap:8px;flex-wrap:wrap}.unified-account-login{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}.unified-account-login img{width:160px;max-width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:8px;background:white}.unified-account-login .unified-account-actions{margin-top:10px}.unified-account-login progress{display:block;width:min(100%,240px);height:8px;margin-top:10px;accent-color:#dc3545}.unified-account-editor{margin-top:12px;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:12px}.unified-account-editor h3{font-size:15px}.unified-account-editor .unified-account-actions{margin-top:12px}.unified-account-editor label{display:grid;gap:5px;margin-top:12px}.unified-account-editor input{width:100%;padding:8px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit}.unified-account-error{color:var(--dsw-alias-label-danger,#c33)!important}
+          .unified-list.accounts{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));align-items:start;gap:12px}.unified-row-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}.unified-button.danger{color:var(--dsw-alias-label-danger,#c33)}
+          .unified-account-card{min-width:0;overflow:hidden;border:1px solid var(--dsw-alias-border-l3,#e4e4e7);border-radius:14px;background:var(--dsw-alias-bg-layer-1,#fff);--unified-cover:#8f2b39;--unified-avatar-bg:#fdebee;--unified-avatar-ink:#a4213a}
+          .unified-account-card.douyin{--unified-cover:#1d333f;--unified-avatar-bg:#ddebeb;--unified-avatar-ink:#174951}
+          .unified-account-open{display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:start;cursor:pointer;font:inherit}
+          .unified-account-open:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:-3px}.unified-account-open:hover .unified-account-intent{text-decoration:underline}
+          .unified-account-cover{display:block;aspect-ratio:3.15;min-height:86px;max-height:156px;overflow:hidden;background:var(--unified-cover)}.unified-account-cover img{display:block;width:100%;height:100%;object-fit:cover}
+          .unified-account-person{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 16px 10px;min-width:0}
+          .unified-account-avatar{display:grid;flex:none;place-items:center;width:48px;height:48px;margin-top:-23px;border:2px solid var(--dsw-alias-bg-layer-1,#fff);border-radius:50%;overflow:hidden;background:var(--unified-avatar-bg);color:var(--unified-avatar-ink);font-size:19px;font-weight:650}.unified-account-avatar img{width:100%;height:100%;object-fit:cover}
+          .unified-account-label{display:grid;flex:1;min-width:0;gap:4px}.unified-account-label strong{font-size:15px;line-height:1.4;overflow-wrap:anywhere}.unified-account-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}.unified-account-meta .unified-account-status{margin:0}.unified-account-intent{flex:none;align-self:center;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px;white-space:nowrap}
+          .unified-account-card-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:8px 16px 14px}.unified-account-card .unified-account-panel{margin:0 16px;padding:12px 0 14px;border-top:1px solid var(--dsw-alias-border-l3,#ddd)}.unified-account-panel p{color:var(--dsw-alias-label-secondary,#6b7280)}.unified-account-actions{display:flex;gap:8px;flex-wrap:wrap}.unified-account-login{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}.unified-account-login img{width:160px;max-width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:8px;background:white}.unified-account-login .unified-account-actions{margin-top:10px}.unified-account-login progress{display:block;width:min(100%,240px);height:8px;margin-top:10px;accent-color:#dc3545}.unified-account-editor{margin-top:12px;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:12px}.unified-account-editor h3{font-size:15px}.unified-account-editor .unified-account-actions{margin-top:12px}.unified-account-editor label{display:grid;gap:5px;margin-top:12px}.unified-account-editor input{width:100%;padding:8px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit}.unified-account-error{color:var(--dsw-alias-label-danger,#c33)!important}
           .unified-dialog .unified-account-editor{margin:0;padding:0;border:0}.unified-dialog .unified-account-editor h3{font-size:19px;line-height:28px}.unified-dialog .unified-account-editor label{margin-top:18px}.unified-dialog .unified-account-editor .unified-account-actions{justify-content:flex-end;margin-top:24px}
-          @media(max-width:560px){.xhs-workspace{padding:16px}.unified-row:not(.is-account){align-items:flex-start;flex-direction:column}.unified-detail>.xhs-workspace{padding:0}}
+          @media(max-width:560px){.xhs-workspace{padding:16px}.unified-row{align-items:flex-start;flex-direction:column}.unified-detail>.xhs-workspace{padding:0}}
         `),
         h('div', { hidden: detailOpen },
           onHome && h('button', { type: 'button', className: 'unified-back', onClick: onHome }, '← 返回 deepOperation'),
@@ -621,12 +671,14 @@ window.__ModuleLoader__.load({
           selection && (pending.dirty || pending.busy) && h('div', { className: 'unified-row', role: 'status', style: { marginBottom: 12 } }, h('span', null, pending.busy ? '操作仍在进行中。' : '有未保存的编辑。'), h('button', { type: 'button', className: 'unified-button', onClick: () => setDetailOpen(true) }, '继续编辑')),
           snapshot.status !== 'ready' ? h('p', { className: 'unified-message', role: 'status' }, snapshot.status === 'loading' ? h(Loading, { label: '正在加载…' }) : '配置暂不可用。') : !snapshot.writable ? h('p', { className: 'unified-message' }, '当前配置为只读。') : null,
           snapshot.status === 'ready' && (entries.length ? h('div', { className: `unified-list${tab === 'accounts' ? ' accounts' : ''}` }, ...entries.map(({ platform, item }) => {
-            const title = tab === 'posts' ? item.title || '无标题草稿' : item.name || '未命名账号'
+            if (tab === 'accounts') return accountCard(platform, item)
+            const title = item.title || '无标题草稿'
             const accountList = platform === 'douyin' ? value.douyinAccounts || [] : value.accounts || []
             const account = accountList.find(entry => entry.id === item.accountId)?.name || '未选择账号'
-            const state = accountStates[`${platform}:${item.id}`] || { state: 'unknown' }
-            const stateText = { online: '在线', offline: '未登录或需验证', checking: '检测中', unknown: '状态未知' }[state.state]
-            return h('article', { className: `unified-row${tab === 'accounts' ? ' is-account' : ''}`, key: `${platform}:${item.id}`, onClick: tab === 'accounts' ? () => openAccount(platform, item.id, state.state) : undefined }, h('div', { className: 'unified-main' }, tab === 'accounts' ? h('button', { type: 'button', className: 'unified-account-link', 'aria-label': `${state.state === 'online' ? '查看' : state.state === 'checking' ? '检测中' : '登录'}${platformName(platform)}账号 ${title}`, onClick: event => { event.stopPropagation(); openAccount(platform, item.id, state.state) } }, title) : h('strong', null, title), h('span', { className: 'unified-platform' }, platformName(platform)), tab === 'accounts' && h('span', { className: `unified-account-status ${state.state}`, title: state.message || stateText }, stateText), h('p', { className: 'xhs-meta' }, tab === 'posts' ? `${account} · ${statusName(item.status)}` : state.state === 'online' ? '点击查看主页' : state.state === 'checking' ? '正在检测账号状态' : '点击重新登录')), h('div', { className: 'unified-row-actions' }, h('button', { type: 'button', className: 'unified-button', 'aria-label': `管理${platformName(platform)}${tab === 'posts' ? '草稿' : '账号'} ${title}`, 'aria-expanded': tab === 'accounts' ? managedAccount === `${platform}:${item.id}` : undefined, onClick: event => { event.stopPropagation(); if (tab === 'posts') open(platform, item.id); else setManagedAccount(old => old === `${platform}:${item.id}` ? '' : `${platform}:${item.id}`) } }, '管理'), tab === 'posts' && ['draft', 'failed'].includes(item.status || 'draft') && h('button', { type: 'button', className: 'unified-button danger', disabled: !snapshot.writable || !!deleting, 'aria-label': `删除${platformName(platform)}草稿 ${title}`, onClick: () => removeDraft(platform, item) }, deleting === `${platform}:${item.id}` ? '删除中…' : '删除')), tab === 'accounts' && accountDetails(platform, item))
+            return h('article', { className: 'unified-row', key: `${platform}:${item.id}` },
+              h('div', { className: 'unified-main' }, h('strong', null, title), h('span', { className: 'unified-platform' }, platformName(platform)), h('p', { className: 'xhs-meta' }, `${account} · ${statusName(item.status)}`)),
+              h('div', { className: 'unified-row-actions' }, h('button', { type: 'button', className: 'unified-button', 'aria-label': `管理${platformName(platform)}草稿 ${title}`, onClick: () => open(platform, item.id) }, '管理'),
+                ['draft', 'failed'].includes(item.status || 'draft') && h('button', { type: 'button', className: 'unified-button danger', disabled: !snapshot.writable || !!deleting, 'aria-label': `删除${platformName(platform)}草稿 ${title}`, onClick: () => removeDraft(platform, item) }, deleting === `${platform}:${item.id}` ? '删除中…' : '删除')))
           })) : h('div', { className: 'unified-empty' }, filter === 'all' ? tab === 'posts' ? '还没有草稿。' : '还没有账号。' : `当前平台没有${tab === 'posts' ? '草稿' : '账号'}。`))),
         selection && h('div', { className: 'unified-detail', hidden: !detailOpen }, h('button', { type: 'button', className: 'unified-back', disabled: pending.busy, onClick: () => setDetailOpen(false) }, selection.tab === 'accounts' ? '← 返回账号管理' : '← 返回草稿管理'), h(PlatformWorkspace, { key: selection.key, form, initialPlatform: selection.platform, initialTab: selection.tab, initialCreate: selection.create, initialProfile: selection.profile, targetId: selection.id, managed: true, onPendingChange: setPending })))
     }

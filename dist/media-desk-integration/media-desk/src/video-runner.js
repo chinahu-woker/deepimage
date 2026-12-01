@@ -1,5 +1,6 @@
 import { referenceLimitError } from '../../src/reference-limits.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
+import { matchesVideoQuote } from '../../src/video-pricing.js'
 import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -7,12 +8,28 @@ import lockfile from 'proper-lockfile'
 import { creativeMaterialContext, creativeVideoMedia } from './creative-materials.js'
 import { assertPublicUrl } from './harvest.js'
 import { MAX_STORYBOARD_SHOTS } from './settings.js'
-import { getActiveVideoVersionId, getShotVideoTask, getShotVideoVersions, playableVideo, videoVersion } from './video-versions.js'
+import { getActiveVideoVersionId, getShotVideoTask, getShotVideoVersions, playableVideo, rememberShotVideoFailure, videoVersion } from './video-versions.js'
+import { creativeVideoReserved } from './creativeRuns.js'
 
 export { getShotVideoTask } from './video-versions.js'
 
 const MAX_VIDEO = 200 * 1024 * 1024
 const RESTARTABLE = new Set(['failed', 'ready'])
+
+export function formatVideoFailureReason(message) {
+  if (typeof message !== 'string' || !message.trim()) return '供应商未返回具体失败原因。'
+  const prefix = ' Provider error: '
+  const index = message.indexOf(prefix)
+  const reason = index < 0 ? message : message.slice(index + prefix.length).trim() || message
+  if (/likeness of a public figure|may be related to copyright restrictions/i.test(reason)) {
+    const summary = /likeness of a public figure/i.test(reason)
+      ? '供应商拒绝生成：参考素材疑似包含公众人物形象。'
+      : '供应商拒绝生成：参考视频疑似涉及版权限制。'
+    const input = reason.match(/\b(?:media|content)\[\d+\](?:\s*\(reference_(?:video|image|audio)\))?/i)?.[0]
+    return input ? `${summary}供应商标记的输入为 ${input}。` : summary
+  }
+  return reason
+}
 
 function legacyCredentialRejection(task) {
   if (task?.status !== 'unknown' || task.taskId || !task.provider) return false
@@ -63,6 +80,7 @@ export class VideoRunner {
       if (owner && task?.owner !== owner) throw new Error('视频任务已由另一进程接管。')
       const updated = { ...task, ...change, updatedAt: new Date().toISOString() }
       if (change.status !== 'ready') {
+        rememberShotVideoFailure(shot,updated)
         if (shot.videoTask) shot.videoTask = updated
         else shot.video = updated
         return
@@ -104,11 +122,12 @@ export class VideoRunner {
       const versions = getShotVideoVersions(shot)
       const version = versions.find(row => row.id === versionId)
       if (!version) throw Object.assign(new Error('找不到这个分镜的视频版本。'), { status: 404 })
-      if (shot.videoTask && getActiveVideoVersionId(shot) !== versionId) shot.videoTask.keepActiveVersion = true
+      if (shot.videoTask) shot.videoTask.keepActiveVersion = true
       shot.videoVersions = versions
       shot.activeVideoVersionId = version.id
+      shot.videoSelectionRevision = (shot.videoSelectionRevision ?? 0) + 1
       shot.video = playableVideo(version)
-      return draft
+      return shot.videoSelectionRevision
     }, { undoable: false })
   }
 
@@ -118,7 +137,7 @@ export class VideoRunner {
     return this.start(id, index, randomUUID(), undefined, expected, provider, { instruction: instruction.trim(), referenceVersionId })
   }
 
-  async start(id, index, requestId = randomUUID(), prompt = undefined, expected = undefined, selectedProvider = undefined, revision = undefined) {
+  async start(id, index, requestId = randomUUID(), prompt = undefined, expected = undefined, selectedProvider = undefined, revision = undefined, beforeSubmit) {
     if (!this.adapter) throw new Error('视频模型服务不可用。')
     if (!Number.isInteger(index) || index < 0 || index >= MAX_STORYBOARD_SHOTS) throw new Error('分镜编号无效。')
     if (prompt?.length > VIDEO_PROMPT_LIMIT || revision?.prompt?.length > VIDEO_PROMPT_LIMIT) throw Object.assign(new Error('视频提示词超过长度上限。'), { status: 400 })
@@ -140,10 +159,17 @@ export class VideoRunner {
       }
       const owner = randomUUID()
       const { referenceItem, ...args } = await this.store.mutate('冻结视频任务', draft => {
+        beforeSubmit?.(draft)
         const item = draft.items.find(row => row.id === id)
         const project = item?.videoProject
         const shot = project?.shots?.[index]
         if (!shot || !(shot.prompt || shot.visual)) throw new Error('请先填写这一镜的画面或视频提示词。')
+        if (expected?.canvasShotKey && shot.storyboardKey !== expected.canvasShotKey.key) {
+          throw Object.assign(new Error('分镜顺序已变化，请重新同步画布后再生成。'),{status:409,code:'STALE_CANVAS_BINDING'})
+        }
+        if (creativeVideoReserved(item,{index,requestId})) {
+          throw Object.assign(new Error('创作助手已占用这一镜，请先查看原任务。'),{status:409})
+        }
         const previousTask = getShotVideoTask(shot)
         const replacing = shot.video?.status === 'ready' && Boolean(shot.video.src)
         if (previousTask && (!RESTARTABLE.has(previousTask.status) || (!revision && previousTask.status === 'ready'))) {
@@ -170,15 +196,19 @@ export class VideoRunner {
         const duration = expected?.outputDuration ?? shot.seconds
         const task = { duration, status: 'submitting', provider, taskId: null, requestId, owner, visualPrompt, message: '正在提交视频任务', updatedAt: new Date().toISOString(),
           ...(instruction ? { instruction } : {}), ...(revision && reference ? { referenceVersionId: reference.id } : {}) }
-        if (replacing) {
+        rememberShotVideoFailure(shot,previousTask)
+        if (replacing || expected?.keepActiveVersion) {
           shot.videoVersions = versions
           shot.activeVideoVersionId = activeVersionId
-          shot.videoTask = { ...task, baseActiveVersionId: activeVersionId }
+          const selectionChanged = expected?.selectionRevision !== undefined && expected.selectionRevision !== (shot.videoSelectionRevision ?? 0)
+          shot.videoTask = { ...task, baseActiveVersionId: activeVersionId,
+            ...(expected?.keepActiveVersion && {comparisonOnly:true}),
+            ...(expected?.keepActiveVersion || selectionChanged || expected?.activeVersionId && expected.activeVersionId !== activeVersionId ? { keepActiveVersion:true } : {}) }
         } else shot.video = task
         const materials = creativeMaterialContext(referenceItem, { limit: 3000 })
-        return { provider, ...(selectedProvider ? { allowFallback: false } : {}),
+        return { provider, ...(selectedProvider ? { allowFallback: false } : {}),...(expected?.frozenPrompt && {frozenPrompt:true}),
           shotContext: { prompt: revision?.referenceVersionId && !revision.prompt ? reference?.submittedPrompt || basePrompt : basePrompt, revision: instruction, visual: shot.visual, voice: shot.voice, brief: source, style: project.style, materials },
-          prompt: [visualPrompt, source && `Inspiration: ${source}`, project.style && `Visual style: ${project.style}`, shot.voice && `Voiceover: ${shot.voice}`,
+          prompt: expected?.frozenPrompt ? visualPrompt : [visualPrompt, source && `Inspiration: ${source}`, project.style && `Visual style: ${project.style}`, shot.voice && `Voiceover: ${shot.voice}`,
             materials.length && `Creative references (source material): ${JSON.stringify(materials)}`].filter(Boolean).join('\n'),
           duration, ratio: expected?.outputRatio ?? project.ratio, resolution: expected?.resolution, generateAudio: expected?.generateAudio,
           referenceItem }
@@ -191,7 +221,21 @@ export class VideoRunner {
           (actual, taskId) => this.submitted(id, index, actual, taskId, owner, requestId),
           result => this.progress(id, index, result, owner),
           async (actual, submittedPrompt) => { lock.ensure(); await this.patch(id, index, { status: 'submitting', provider: actual, taskId: null, submittedPrompt, message: '正在提交视频任务' }, owner); lock.ensure() },
-          async () => { lock.ensure(); await this.assertOwner(id, index, owner); lock.ensure() },
+          async () => {
+            lock.ensure()
+            if (expected?.expectedQuote) {
+              const {duration,ratio,resolution,generateAudio} = args
+              const referenceMedia = media.referenceMedia || []
+              const referenceVideoSeconds = referenceMedia.filter(row=>row.kind === 'video').reduce((sum,row)=>sum+(row.duration || 0),0)
+              const price = await this.adapter.estimate?.(args.provider,{duration,ratio,resolution,generateAudio,
+                hasReferences:referenceMedia.length > 0,...(referenceMedia.length && {referenceMedia}),...(referenceVideoSeconds > 0 && {referenceVideoSeconds})}).catch(()=>null)
+              if (!matchesVideoQuote(price,expected.expectedQuote)) throw Object.assign(
+                new Error('模型费用已更新，视频任务未提交。请重新核对生成预览。'),{definiteRejection:true})
+            }
+            const latest = await this.assertOwner(id,index,owner)
+            lock.ensure()
+            beforeSubmit?.(latest)
+          },
         )
       }).finally(async () => { await lock.release(); this.jobs.delete(key) })
     } catch (err) { if (lock) await lock.release(); this.jobs.delete(key); throw err }
@@ -261,8 +305,10 @@ export class VideoRunner {
   }
 
   async assertOwner(id, index, owner) {
-    const video = getShotVideoTask((await this.store.read()).items.find(row => row.id === id)?.videoProject?.shots?.[index])
+    const state = await this.store.read()
+    const video = getShotVideoTask(state.items.find(row => row.id === id)?.videoProject?.shots?.[index])
     if (video?.owner !== owner) throw new Error('视频任务已由另一进程接管。')
+    return state
   }
 
   progress(id, index, result, owner) {
@@ -290,10 +336,11 @@ export class VideoRunner {
     } catch (error) {
       const state = await this.store.read().catch(() => null)
       const video = getShotVideoTask(state?.items.find(row => row.id === id)?.videoProject?.shots?.[index])
-      const rejected = error.definiteRejection || (error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 408)
+      const rejected = error.paused || error.definiteRejection || (error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 408)
       const status = video?.taskId ? 'waiting' : rejected ? 'failed' : 'unknown'
       const suffix = status === 'unknown' || status === 'waiting' ? '。请先核对原任务状态，勿重复提交。' : ''
-      await this.patch(id, index, { status, ...(status === 'failed' && error.code === 'MISSING_PROVIDER_CREDENTIAL' && {credentialRejected:true}), message: `${error.message}${suffix}` }, owner).catch(() => {})
+      await this.patch(id, index, { status, ...(status === 'failed' && error.paused && {dispatchStopped:true}),
+        ...(status === 'failed' && error.code === 'MISSING_PROVIDER_CREDENTIAL' && {credentialRejected:true}), message: `${error.message}${suffix}` }, owner).catch(() => {})
     }
   }
 

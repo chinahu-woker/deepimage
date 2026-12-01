@@ -15,15 +15,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../knowledge/knowledge_page.dart';
 import '../../knowledge/knowledge_state.dart';
-import '../../knowledge/sag2.dart';
 import '../../l10n/l10n.dart';
 import '../../notify/chat_alerts.dart' show approvalText, questionText;
 import '../../runtime/local_footprint.dart' show RuntimeMissing;
 import '../../runtime/runtime_bridge.dart' show RuntimePhase;
 import '../../runtime/runtime_state.dart' show localRuntimeProvider;
 import '../remote/deepoperation_login_sheet.dart' show showDeepOperationLogin;
+import '../studio/studio_newapi.dart' show studioDirectAccountEnabled;
 import '../studio/studio_relay_config.dart'
-    show StudioModelCopy, studioModelServerFaultProvider, studioRelayReadyProvider;
+    show
+        StudioModelCopy,
+        studioEngineModelSetupProvider,
+        studioLoginModelProvider,
+        studioModelServerFaultProvider,
+        studioRelayReadyProvider;
 import '../../speech/read_aloud.dart';
 import '../../speech/voice_cloud.dart';
 import '../../state/android_features.dart';
@@ -53,6 +58,8 @@ import '../../remote/link_status.dart';
 import '../../state/draft_store.dart';
 import '../../state/drawer_view_state.dart';
 import '../../state/engine_control.dart';
+import '../../state/studio_account_state.dart' show StudioModelSyncPhase, studioModelSyncProvider;
+import '../../state/studio_chat_preview.dart';
 import '../../state/studio_engine_startup.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
 import '../../state/features_state.dart' show agentPresetsProvider, permissionStateProvider;
@@ -73,7 +80,6 @@ import '../../state/voice_settings.dart';
 import '../../state/workspaces_state.dart' show selectedWorkspaceProvider, workspaceTitle;
 import '../../usage/usage_stats.dart';
 import '../common/app_sheet.dart';
-import '../common/do_page_loading.dart';
 import '../common/brief_notice.dart';
 import '../common/fluid_bits.dart';
 import '../common/ui_trace.dart';
@@ -156,6 +162,7 @@ class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({
     super.key,
     this.onOpenDrawer,
+    this.onBrowseTrends,
     this.backdrop = true,
     this.headerAction,
     this.drawerOwnsMark = false,
@@ -166,6 +173,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 
   /// Opens the sessions drawer (the shell owns the drawer).
   final VoidCallback? onOpenDrawer;
+  final VoidCallback? onBrowseTrends;
 
   /// False when the shell already paints the page backdrop.
   final bool backdrop;
@@ -175,7 +183,6 @@ class ChatScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObserver {
-  bool _phoneOpened = false;
   final _toTop = defaultTargetPlatform == TargetPlatform.iOS ? StatusBarTop() : null;
 
   void Function()? _endInteraction;
@@ -230,7 +237,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   }
 
   final _input = MentionTextController();
-  KnowledgeSelection? _knowledge;
+  KnowledgeSources? _knowledge;
   Completer<void>? _knowledgeWait;
 
   void _clearKnowledge() => setState(() {
@@ -240,17 +247,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     _syncWait = null;
   });
 
-  Future<void> _pickKnowledge(String scope) async {
+  Future<void> _pickKnowledge(String scope, bool Function() ownsDraft) async {
     try {
-      final value = await pickKnowledgeCategory(context, scope);
-      if (value != null &&
-          mounted &&
-          ref.read(knowledgeScopeProvider) == scope &&
-          ref.read(activeHostProvider).isLocal) {
-        setState(() => _knowledge = value);
+      final value = await pickKnowledgeSources(context, scope, _knowledge);
+      if (value != null && ownsDraft() && _syncWait == null && ref.read(knowledgeScopeProvider) == scope) {
+        setState(() => _knowledge = value.local == null && value.wechat == null ? null : value);
       }
     } catch (_) {
-      if (mounted) _toast(knowledgeLabel(context, '无法读取知识库分类。', 'Could not load knowledge categories.'));
+      if (mounted && ownsDraft()) _toast(context.l10n.studioKnowledgeReadFailed);
     }
   }
 
@@ -331,6 +335,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 
   void _cancelStartupSend() {
     final pending = _startupSend;
+    _startupSend = null;
     if (pending != null && !pending.isCompleted) pending.complete(false);
   }
 
@@ -340,6 +345,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final key = _draftKey;
     final owner = ref.read(studioAccountScopeProvider);
     final host = ref.read(activeHostProvider);
+    final sessionId = ref.read(currentSessionProvider);
+    final sessionReadiness = sessionId == null
+        ? null
+        : chatProvider(sessionId).select((chat) => (ready: chat.controlReady, failed: chat.streamLost));
     final text = _input.text;
     final drafts = _drafts;
     final quote = ref.read(composerQuoteProvider)[key];
@@ -369,12 +378,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       final connection = ref.read(activeConnectionProvider);
       final boot = ref.read(studioEngineStartupProvider);
       final ready = ref.read(_phoneChatReadyProvider);
+      final history = sessionReadiness == null ? null : ref.read(sessionReadiness);
       // Reading a derived provider may synchronously notify another listener.
       if (pending.isCompleted) return;
-      if (connection.value != null && ready == true) {
+      if (connection.value != null && ready == true && (history?.ready ?? true)) {
         finish(true);
-      } else if (boot == StudioEngineStartup.failed ||
-          boot == StudioEngineStartup.stopped ||
+      } else if (history?.failed == true ||
+          connection.value == null && (boot == StudioEngineStartup.failed || boot == StudioEngineStartup.stopped) ||
           connection.hasError && !connection.isLoading ||
           connection.value != null && !boot.preparing && ready == false) {
         finish(false);
@@ -390,12 +400,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       ref.listenManual(activeHostProvider, (_, _) => check()),
       ref.listenManual(currentSessionProvider, (_, _) => _cancelStartupSend()),
       ref.listenManual(generateModeProvider, (_, _) => check()),
+      if (sessionReadiness != null) ref.listenManual(sessionReadiness, (_, _) => check()),
     ];
     _input.addListener(check);
     try {
       check();
-      final ready = await pending.future.timeout(const Duration(seconds: 45), onTimeout: () => false);
-      if (!ready && current()) _composerToast(appL10n.studioStartupDraftKept);
+      var timedOut = false;
+      final ready = await pending.future.timeout(
+        const Duration(seconds: 45),
+        onTimeout: () {
+          timedOut = true;
+          return false;
+        },
+      );
+      if (!ready && current()) {
+        _composerToast(appL10n.studioStartupDraftKept);
+        if (timedOut &&
+            sessionId != null &&
+            sessionReadiness != null &&
+            !ref.read(sessionReadiness).ready &&
+            ref.read(activeConnectionProvider).value != null) {
+          unawaited(ref.read(chatProvider(sessionId).notifier).resync());
+        }
+      }
       return ready && current();
     } finally {
       _input.removeListener(check);
@@ -414,6 +441,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
+  bool get _awaitingSendSnapshot => _syncWait != null && !identical(_syncWait, _knowledgeWait);
 
   /// How the last turn ended, for the header's live region.
   String? _spoken;
@@ -629,6 +657,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   void _takeComposerInsert() {
     final insert = ref.read(composerInsertProvider.notifier).take();
     if (insert == null || !mounted) return;
+    if (insert.initialPromptDraftKey case final expectedKey?) {
+      final sessionId = insert.sessionId;
+      if (sessionId == null || expectedKey != _draftKeyFor(sessionId)) return;
+      ref.read(currentSessionProvider.notifier).select(sessionId);
+      _switchDraft(sessionId);
+      if (_input.text.isNotEmpty || _drafts.isNotEmpty) return;
+      _compose(insert.token, quoteChip: false, focus: false);
+      unawaited(_send(initialPromptDraftKey: expectedKey));
+      return;
+    }
     if (insert.sourceIdentity != null && insert.sourceIdentity != ref.read(readListIdentityProvider)?.digest) {
       _composerToast(context.l10n.mediaLibrarySourceChanged);
       return;
@@ -860,14 +898,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     }
   }
 
-  Future<void> _send({SendMode mode = SendMode.now}) async {
+  Future<void> _send({SendMode mode = SendMode.now, String? initialPromptDraftKey}) async {
     if (_startupSend != null) return;
-    if (AppInfo.studioLocalRuntime &&
+    final openSession = ref.read(currentSessionProvider);
+    final deferred =
+        AppInfo.studioLocalRuntime &&
         ref.read(activeHostProvider).isLocal &&
-        (ref.read(activeConnectionProvider).value == null || ref.read(_phoneChatReadyProvider) != true)) {
+        (ref.read(activeConnectionProvider).value == null ||
+            ref.read(_phoneChatReadyProvider) != true ||
+            mode != SendMode.interrupt && openSession != null && !ref.read(chatProvider(openSession)).controlReady);
+    String? deferredAnswer;
+    if (deferred) {
       if (_input.text.trim().isEmpty && _drafts.isEmpty) return;
+      if (mode == SendMode.now &&
+          openSession != null &&
+          _drafts.isEmpty &&
+          ref.read(composerQuoteProvider)[_draftKey] == null &&
+          ref.read(generateModeProvider).byKey[_draftKey] == null) {
+        final chat = ref.read(chatProvider(openSession));
+        if (chat.openApproval == null) deferredAnswer = chat.singleQuestion?.eventId;
+      }
       if (!await _waitForPhoneStartup() || !mounted) return;
     }
+    if (initialPromptDraftKey != null && _draftKey != initialPromptDraftKey) return;
     // The `@` picker is open on a typed name: sending picks its marked row.
     if (_mentions.pickHighlighted()) return;
     final typed = _input.text.trim();
@@ -881,7 +934,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     if (client == null) return;
     final generation = client.mux.generation;
     final scope = _draftScope;
-    bool ownsDraft() => identical(_draftScope, scope) && _sameConnection(client, generation);
+    final selected = _knowledge;
+    bool ownsDraft() => identical(_draftScope, scope) && _sameConnection(client, generation) && _knowledge == selected;
     // 引用追问: the passage above the composer goes in front, as a quote.
     final quote = ref.read(composerQuoteProvider)[_draftKey];
     final asked = quote == null ? typed : withQuote(quote, typed);
@@ -948,7 +1002,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       return;
     }
     var deliveredText = text;
-    final selected = _knowledge;
     final searchKnowledge =
         selected != null &&
         typed.isNotEmpty &&
@@ -961,6 +1014,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       if (!mounted) return;
       final container = ProviderScope.containerOf(context, listen: false);
       final searchFailed = context.l10n.studioKnowledgeReadFailed;
+      final partialFailure = context.l10n.knowledgeSourcePartial;
       final wait = Completer<void>();
       bool current() =>
           identical(_syncWait, wait) &&
@@ -976,9 +1030,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         _syncWait = wait;
       });
       try {
-        final evidence = await retrieveKnowledge(container, selected, typed, current, cancelled: wait.future);
+        final evidence = await retrieveKnowledgeSources(container, selected, typed, current, cancelled: wait.future);
         if (!current()) return;
-        deliveredText = knowledgeContext(text, evidence);
+        if (evidence.failed) _toast(partialFailure);
+        deliveredText = evidence.context(text);
       } catch (_) {
         if (current()) _toast(searchFailed);
         return;
@@ -991,6 +1046,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         }
       }
     }
+    final current = ref.read(chatProvider(sessionId));
+    if (deferredAnswer != null && (current.singleQuestion?.eventId != deferredAnswer || current.openApproval != null)) {
+      _composerToast(appL10n.studioStartupDraftKept);
+      return;
+    }
     setState(() => _drafts = const []);
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
@@ -1001,28 +1061,50 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 
     // One open question and nothing else waiting: the text is its answer
     // (a steer would wait behind the question).
-    final current = ref.read(chatProvider(sessionId));
+    final effectiveMode =
+        deferred &&
+            deferredAnswer == null &&
+            mode == SendMode.now &&
+            (current.running || current.singleQuestion != null)
+        ? SendMode.queue
+        : mode;
     final bool ok;
     if (current.singleQuestion case final request?
         when drafts.isEmpty &&
             quote == null &&
             generate == null &&
-            mode == SendMode.now &&
+            effectiveMode == SendMode.now &&
             current.openApproval == null) {
       ok = await chat.answer(request, [QuestionAnswer(request.questions.single.id, custom: text)]);
     } else {
       // On the phone, a new send takes over promptly instead of waiting for
       // a slow model/tool step. Explicit steer/queue choices keep their meaning.
       final sendMode =
-          mode == SendMode.now && AppInfo.studioLocalRuntime && ref.read(activeHostProvider).isLocal && current.running
+          effectiveMode == SendMode.now &&
+              AppInfo.studioLocalRuntime &&
+              ref.read(activeHostProvider).isLocal &&
+              current.running
           ? SendMode.interrupt
-          : mode;
-      ok = await chat.send(deliveredText, attachments: drafts, mode: sendMode);
-      if (ok && searchKnowledge && mounted && _knowledge == selected) setState(() => _knowledge = null);
+          : effectiveMode;
+      ok = await chat.send(
+        deliveredText,
+        attachments: drafts,
+        mode: sendMode,
+        deliveryAllowed: initialPromptDraftKey == null
+            ? null
+            : () => _sameConnection(client, generation) && _draftKeyFor(sessionId) == initialPromptDraftKey,
+      );
+      if (ok && searchKnowledge && mounted && ownsDraft()) setState(() => _knowledge = null);
       // A generation request, counted on top of its turn.
       if (ok && generate != null && mounted) ref.read(usageStatsProvider.notifier).count(UsageCount.gen);
     }
-    if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote);
+    if (!ok) {
+      if (_sameHost(client) && (initialPromptDraftKey == null || _draftKeyFor(sessionId) == initialPromptDraftKey)) {
+        _giveBack(sessionId, typed, drafts, quote: quote);
+      } else if (initialPromptDraftKey != null) {
+        _draftStore.restoreIfEmpty(initialPromptDraftKey, typed, drafts);
+      }
+    }
   }
 
   // A failed send belongs to the Host that accepted it. The controller may
@@ -1274,10 +1356,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   // ---------------------------------------------------------------------------
   // 附件
 
-  Future<void> _attach() async {
+  Future<void> _attach({required bool chatActions}) async {
     final room = maxAttachments - _drafts.length;
     final client = ref.read(activeConnectionProvider).value?.client;
-    final preparingLocal = client == null && AppInfo.studioLocalRuntime && ref.read(activeHostProvider).isLocal;
+    final localStudio = AppInfo.studioLocalRuntime && ref.read(activeHostProvider).isLocal;
+    final preparingLocal = client == null && localStudio;
+    final knowledgeScope = localStudio ? ref.read(knowledgeScopeProvider) : null;
     final key = _draftKey;
     final owner = ref.read(studioAccountScopeProvider);
     // A draft or connection that changes away and back still retires this pick.
@@ -1312,7 +1396,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         sessionId: ref.read(currentSessionProvider),
         generate: ref.read(mediaPluginProvider) != MediaPluginState.absent,
         call: true,
+        chatActions: chatActions,
+        knowledge: knowledgeScope != null && _syncWait == null,
+        mediaLibrary: localStudio && client != null,
       );
+      if (choice is KnowledgeChoice) {
+        if (ownsDraft() && knowledgeScope != null && ref.read(knowledgeScopeProvider) == knowledgeScope) {
+          await _pickKnowledge(knowledgeScope, ownsDraft);
+        }
+        return;
+      }
+      if (choice is MediaLibraryChoice) {
+        if (mounted && ownsDraft()) await openGeneratedMediaLibrary(context, ref, selecting: true);
+        return;
+      }
       if (choice is CallChoice) {
         if (ownsDraft() && mounted) await _startCall(ownsDraft);
         return;
@@ -1924,20 +2021,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final connected = conn != null && (pluginLink?.isConnected ?? true);
     final local = ref.watch(activeHostProvider.select((h) => h.kind == HostKind.local));
     final localStudio = local && AppInfo.studioLocalRuntime;
+    final knowledgeScope = localStudio ? ref.watch(knowledgeScopeProvider) : null;
+    final selectedKnowledge = knowledgeScope != null && _knowledge?.scope == knowledgeScope ? _knowledge : null;
     final boot = localStudio ? ref.watch(studioEngineStartupProvider) : StudioEngineStartup.stopped;
-    final compactComposeTools = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 300;
     final installing =
         localStudio && ref.watch(localRuntimeProvider.select((s) => s.status.phase == RuntimePhase.installing));
     final relayModelReady = localStudio && connected ? ref.watch(_phoneChatReadyProvider) : true;
     final serverFault = localStudio && relayModelReady != true && ref.watch(studioModelServerFaultProvider);
     final needsRelayModel = relayModelReady == false && !serverFault;
-    final modelSyncMessage = serverFault
-        ? l10n.studioModelServerRetrying
-        : relayModelReady == null
-        ? l10n.studioModelSyncingHint
-        : null;
+    final modelGrantReady =
+        needsRelayModel &&
+        studioDirectAccountEnabled &&
+        ref.watch(studioModelSyncProvider.select((sync) => sync.phase)) == StudioModelSyncPhase.ready &&
+        ref.watch(studioLoginModelProvider).value != null;
+    final modelSyncMessage = serverFault ? l10n.studioModelServerRetrying : null;
     final canUsePhoneModels = connected && relayModelReady == true;
-    if (canUsePhoneModels) _phoneOpened = true;
     final starting =
         local &&
         (boot.preparing || ref.watch(localRuntimeProvider.select((s) => s.status.phase == RuntimePhase.starting)));
@@ -1954,16 +2052,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     // The engine stopped on its own: the failure card above the empty state
     // carries the recovery, so the empty state offers no second one.
     final failureCard = local && ref.watch(localRuntimeProvider.select((s) => EngineFailureCard.visibleFor(s.status)));
+    final connectionFailed = connAsync.hasError && !connAsync.isLoading && !failureCard;
     // 本机 down for good: no runtime (notInstalled), or stopped with auto
     // start off (installed). Null otherwise.
     final localIdle = local && !failureCard && !preparingPhone
         ? ref.watch(
             localRuntimeProvider.select(
-              (s) => s.status.runtimeMissing
-                  ? RuntimePhase.notInstalled
-                  : s.status.phase == RuntimePhase.installed
-                  ? RuntimePhase.installed
-                  : null,
+              (s) => switch (s.status.phase) {
+                RuntimePhase.notInstalled when s.status.runtimeMissing => RuntimePhase.notInstalled,
+                RuntimePhase.installed => RuntimePhase.installed,
+                RuntimePhase.error when localStudio =>
+                  s.status.bundledVersion != null && s.status.installedVersion != s.status.bundledVersion
+                      ? RuntimePhase.notInstalled
+                      : RuntimePhase.error,
+                _ => null,
+              },
             ),
           )
         : null;
@@ -1983,22 +2086,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         label: l10n.shellStartEngine,
         onTap: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context, listen: false))),
       ),
+      RuntimePhase.error => ChatIdleAction(
+        message: l10n.webEngineStartFailed,
+        label: l10n.commonRetry,
+        onTap: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context, listen: false))),
+      ),
       _ when needsRelayModel => ChatIdleAction(
-        message: l10n.studioModelRecoveryHint,
+        message: modelGrantReady ? l10n.studioModelApplyFailed : l10n.studioModelRecoveryHint,
         label: l10n.studioModelRecoveryLabel,
-        onTap: () => unawaited(showDeepOperationLogin(context, cloudAuthorization: true)),
+        onTap: () {
+          if (modelGrantReady) {
+            ref.invalidate(studioEngineModelSetupProvider);
+          } else {
+            unawaited(showDeepOperationLogin(context, cloudAuthorization: true));
+          }
+        },
       ),
       _ => null,
     };
-    // A conversation open with nothing loaded while 本机 is down (a cold
-    // start back into the last one, auto start off): the empty page with its
-    // one fix rather than a blank list.
     final studio = DshThemeStyle.of(context).isStudio;
-    final emptySessionNeedsHelp =
-        sessionId != null &&
-        (idle != null || failureCard || modelSyncMessage != null && !canUsePhoneModels) &&
-        ref.watch(chatProvider(sessionId).select((s) => s.items.isEmpty));
-    final idleBlank = !studio && emptySessionNeedsHelp && (idle != null || modelSyncMessage != null);
 
     // 只盯顶栏 / 输入条需要的几个字段:流式增量不重建整页。
     final chat = sessionId == null
@@ -2028,6 +2134,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
               ),
             ),
           );
+    final account = localStudio && chat?.empty == true && chat?.controlReady == false
+        ? ref.watch(studioAccountScopeProvider)
+        : null;
+    final preview = account == null || sessionId == null
+        ? null
+        : ref.watch(studioChatPreviewProvider((account: account, session: sessionId))).value;
+    final restoringHistory =
+        localStudio &&
+        chat?.empty == true &&
+        (chat?.loading == true || preparingPhone) &&
+        chat?.streamLost != true &&
+        !connAsync.hasError &&
+        !failureCard &&
+        boot != StudioEngineStartup.failed &&
+        boot != StudioEngineStartup.stopped;
+    final canQueuePhoneSend =
+        localStudio &&
+        !connectionFailed &&
+        !failureCard &&
+        !serverFault &&
+        !needsRelayModel &&
+        chat?.streamLost != true &&
+        (preparingPhone || connected && chat?.controlReady == false);
+    final emptySessionNeedsHelp =
+        chat?.empty == true && (idle != null || failureCard || modelSyncMessage != null && !canUsePhoneModels);
+    final idleBlank =
+        !studio &&
+        emptySessionNeedsHelp &&
+        (preview?.items.isEmpty ?? true) &&
+        (idle != null || modelSyncMessage != null);
     final listedTitle = sessionId == null
         ? null
         : ref.watch(
@@ -2072,8 +2208,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       });
     }
 
-    final title = switch (chat?.title ?? listedTitle) {
+    final title = switch (chat?.title ?? preview?.title ?? listedTitle) {
       final t? when t.trim().isNotEmpty => chatTitleShown(t.trim()),
+      _ when restoringHistory => l10n.studioChat,
       _ => l10n.commonNewChat,
     };
     final approval = chat?.approval;
@@ -2190,6 +2327,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
             child: PetStage(
               sessionId: sessionId,
               aside: typing,
+              replyCompanion: localStudio && studio,
               child: CustomMultiChildLayout(
                 delegate: _ChatLayout(_veilHeight),
                 children: [
@@ -2223,9 +2361,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                         ChatEmptyState(
                                           connected:
+                                              canQueuePhoneSend ||
                                               connected &&
-                                              !needsRelayModel &&
-                                              (modelSyncMessage == null || canUsePhoneModels),
+                                                  !needsRelayModel &&
+                                                  (modelSyncMessage == null || canUsePhoneModels),
                                           suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                               ? defaultSuggestions
                                               : const [],
@@ -2240,9 +2379,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           starting: starting,
                                           tidying: tidying,
                                           idle: idle,
-                                          onReconnect: connAsync.hasError && !connAsync.isLoading && !failureCard
-                                              ? _reconnect
-                                              : null,
+                                          onReconnect: connectionFailed ? _reconnect : null,
                                           onSuggestion: _onSuggestion,
                                           options: NewChatOptions(
                                             folderLabel: !hasFolders
@@ -2286,6 +2423,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                 child: ChatList(
                                   key: ValueKey(sessionId),
                                   sessionId: sessionId,
+                                  preview: preview?.items,
+                                  restoring: restoringHistory,
                                   toTop: _toTop,
                                   topInset: headerHeight,
                                   bottomInset: _ChatLayout.overlap,
@@ -2347,6 +2486,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                         onOpenDrawer: widget.onOpenDrawer,
                         drawerOwnsMark: widget.drawerOwnsMark,
                         headerAction: widget.headerAction,
+                        onBrowseTrends: widget.onBrowseTrends,
                         onNewChat: sessionId == null || isChild
                             ? null
                             : () {
@@ -2452,7 +2592,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                     duration: AppMotion.of(context, AppMotion.standard),
                                     curve: AppMotion.std,
                                     alignment: Alignment.bottomCenter,
-                                    child: connected && sessionId != null && !(chat?.controlReady ?? true)
+                                    child: localStudio && sessionId != null && connectionFailed
+                                        ? Padding(
+                                            padding: const EdgeInsets.only(bottom: 8),
+                                            child: ErrorBanner(
+                                              message: l10n.chatDisconnected,
+                                              action: (label: l10n.commonRetry, onPressed: _reconnect),
+                                            ),
+                                          )
+                                        : connected &&
+                                              sessionId != null &&
+                                              !(chat?.controlReady ?? true) &&
+                                              (!localStudio || chat?.streamLost == true)
                                         ? Padding(
                                             padding: const EdgeInsets.only(bottom: 8),
                                             child: ErrorBanner(
@@ -2560,6 +2711,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           ActivityStripSlot(
                                             sessionId: sessionId,
                                             onTap: () => _openRunningTrajectory(sessionId),
+                                            replyCompanion: localStudio && studio,
                                             // The todo bar shows it, unless it is folded behind the strip.
                                             todoProgress: ref.watch(dockFoldedProvider),
                                           ),
@@ -2618,6 +2770,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                   ),
                                 if (studio && emptySessionNeedsHelp && failureCard)
                                   const EngineFailureCard()
+                                else if (!idleBlank &&
+                                    sessionId != null &&
+                                    localIdle == RuntimePhase.error &&
+                                    idle != null)
+                                  ErrorBanner(message: idle.message, action: (label: idle.label, onPressed: idle.onTap))
                                 else if (studio && emptySessionNeedsHelp && idle != null && !needsRelayModel)
                                   TextButton(onPressed: idle.onTap, child: Text(idle.label)),
                                 if (needsRelayModel && sessionId != null && !idleBlank)
@@ -2626,21 +2783,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                         unawaited(showDeepOperationLogin(context, cloudAuthorization: true)),
                                     child: Text(l10n.studioModelRecoveryLabel),
                                   ),
-                                if (modelSyncMessage != null && (canUsePhoneModels || sessionId != null && !idleBlank))
+                                if (serverFault && sessionId != null && !idleBlank)
                                   Semantics(
                                     liveRegion: true,
-                                    child: Text(modelSyncMessage, textAlign: TextAlign.center),
-                                  ),
-                                if (preparingPhone && _startupSend != null)
-                                  SizedBox(
-                                    height: 88,
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Flexible(child: Text(l10n.studioStartupSendWaiting)),
-                                        TextButton(onPressed: _cancelStartupSend, child: Text(l10n.commonCancel)),
-                                      ],
-                                    ),
+                                    child: Text(l10n.studioModelServerRetrying, textAlign: TextAlign.center),
                                   ),
                                 if (readOnly)
                                   const ReadOnlyBar()
@@ -2653,10 +2799,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                     maxLines: Composer.linesFor(context),
                                     focusNode: _focus,
                                     connected: connected && relayModelReady == true,
-                                    waitForConnection: preparingPhone,
+                                    queueUntilReady: canQueuePhoneSend,
                                     running: chat?.running ?? false,
                                     stopping: chat?.stopping ?? false,
-                                    sessionReady: preparingPhone || (chat?.controlReady ?? true),
+                                    sessionReady: chat?.controlReady ?? true,
                                     busy:
                                         _creating != null ||
                                         _startupSend != null ||
@@ -2679,125 +2825,49 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                         ? l10n.commonWaitingAnswer
                                         : null,
                                     placeholder: generate == null
-                                        ? preparingPhone
-                                              ? l10n.studioStartupComposeHint
-                                              : null
+                                        ? null
                                         : _editing && !generate.isVideo
                                         ? l10n.mediaHintEdit
                                         : generate.isVideo
                                         ? l10n.mediaHintVideo
                                         : l10n.mediaHintImage,
                                     onSend: _send,
+                                    onCancelPendingSend: _startupSend != null || localStudio && _awaitingSendSnapshot
+                                        ? () => setState(() {
+                                            _cancelStartupSend();
+                                            if (_awaitingSendSnapshot) _syncWait = null;
+                                          })
+                                        : null,
                                     onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
                                     voice: _voice,
                                     onKeyEvent: _composerKey,
                                     onContentInserted: canCompose ? _pasteContent : null,
                                     onStop: _stop,
                                     hasAttachments: _drafts.isNotEmpty,
-                                    tools: localStudio && !compactComposeTools
-                                        ? Wrap(
-                                            spacing: 4,
-                                            crossAxisAlignment: WrapCrossAlignment.center,
-                                            children: [
-                                              if (ref.watch(knowledgeScopeProvider) case final String scope) ...[
-                                                TextButton.icon(
-                                                  key: const ValueKey('composer-knowledge'),
-                                                  onPressed: _syncWait == null
-                                                      ? () => unawaited(_pickKnowledge(scope))
-                                                      : null,
-                                                  icon: const Icon(Icons.library_books_outlined, size: 18),
-                                                  label: ConstrainedBox(
-                                                    constraints: const BoxConstraints(maxWidth: 160),
-                                                    child: Text(
-                                                      _knowledge?.scope == scope
-                                                          ? (_knowledgeWait == null
-                                                                ? _knowledge!.name
-                                                                : l10n.chatMentionSearching)
-                                                          : l10n.mediaKnowledgeButton,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                    ),
-                                                  ),
-                                                ),
-                                                if (_knowledge?.scope == scope)
-                                                  IconButton(
-                                                    tooltip: l10n.commonClear,
-                                                    visualDensity: VisualDensity.compact,
-                                                    icon: const Icon(Icons.close, size: 16),
-                                                    onPressed: _syncWait == null || identical(_knowledgeWait, _syncWait)
-                                                        ? _clearKnowledge
-                                                        : null,
-                                                  ),
-                                              ],
-                                              TextButton.icon(
-                                                key: const ValueKey('composer-media-library'),
-                                                onPressed: connected
-                                                    ? () => unawaited(
-                                                        openGeneratedMediaLibrary(context, ref, selecting: true),
-                                                      )
-                                                    : null,
-                                                icon: const Icon(Icons.photo_library_outlined, size: 18),
-                                                label: Text(l10n.mediaLibraryTitle),
+                                    tools: selectedKnowledge == null
+                                        ? null
+                                        : Align(
+                                            alignment: AlignmentDirectional.centerStart,
+                                            child: InputChip(
+                                              avatar: const Icon(Icons.library_books_outlined, size: 16),
+                                              label: Text(
+                                                _knowledgeWait == null
+                                                    ? knowledgeSourcesName(selectedKnowledge)
+                                                    : l10n.chatMentionSearching,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                               ),
-                                            ],
-                                          )
-                                        : null,
-                                    leading: localStudio && compactComposeTools
-                                        ? Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              AttachButton(onPressed: canCompose ? _attach : null),
-                                              if (ref.watch(knowledgeScopeProvider) case final String scope) ...[
-                                                IconButton(
-                                                  tooltip: _knowledge?.scope == scope
-                                                      ? (_knowledgeWait == null
-                                                            ? _knowledge!.name
-                                                            : '${l10n.chatMentionSearching} · ${_knowledge!.name}')
-                                                      : l10n.mediaKnowledgeReference,
-                                                  constraints: const BoxConstraints.tightFor(width: 36, height: 40),
-                                                  padding: EdgeInsets.zero,
-                                                  style: _knowledge?.scope == scope
-                                                      ? IconButton.styleFrom(
-                                                          backgroundColor: Theme.of(context)
-                                                              .colorScheme
-                                                              .primaryContainer,
-                                                        )
-                                                      : null,
-                                                  icon: Icon(
-                                                    _knowledge?.scope == scope
-                                                        ? Icons.library_books
-                                                        : Icons.library_books_outlined,
-                                                    size: 19,
-                                                  ),
-                                                  onPressed: _syncWait == null
-                                                      ? () => unawaited(_pickKnowledge(scope))
-                                                      : null,
-                                                ),
-                                                if (_knowledge?.scope == scope)
-                                                  IconButton(
-                                                    tooltip: l10n.commonClear,
-                                                    constraints: const BoxConstraints.tightFor(width: 28, height: 40),
-                                                    padding: EdgeInsets.zero,
-                                                    icon: const Icon(Icons.close, size: 16),
-                                                    onPressed: _syncWait == null || identical(_knowledgeWait, _syncWait)
-                                                        ? _clearKnowledge
-                                                        : null,
-                                                  ),
-                                              ],
-                                              IconButton(
-                                                tooltip: l10n.mediaLibraryTitle,
-                                                constraints: const BoxConstraints.tightFor(width: 36, height: 40),
-                                                padding: EdgeInsets.zero,
-                                                icon: const Icon(Icons.photo_library_outlined, size: 19),
-                                                onPressed: connected
-                                                    ? () => unawaited(
-                                                        openGeneratedMediaLibrary(context, ref, selecting: true),
-                                                      )
-                                                    : null,
-                                              ),
-                                            ],
-                                          )
-                                        : AttachButton(onPressed: canCompose ? _attach : null),
+                                              deleteButtonTooltipMessage: l10n.commonClear,
+                                              onDeleted: _syncWait == null || identical(_knowledgeWait, _syncWait)
+                                                  ? _clearKnowledge
+                                                  : null,
+                                            ),
+                                          ),
+                                    leading: AttachButton(
+                                      onPressed: canCompose || (knowledgeScope != null && _syncWait == null)
+                                          ? () => unawaited(_attach(chatActions: canCompose))
+                                          : null,
+                                    ),
                                     keyboardInset: MediaQuery.viewInsetsOf(context).bottom,
                                     footer: _composerOpens(context) && !isChild
                                         ? ComposerModelPill(
@@ -2842,43 +2912,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         ),
       ),
     );
-    final initialTranscript =
-        connected &&
-        sessionId != null &&
-        chat?.empty == true &&
-        chat!.loading &&
-        chat.connection != DshConnectionState.closed &&
-        chat.connection != DshConnectionState.unauthorized;
-    final loading =
-        localStudio &&
-        !readOnly &&
-        !serverFault &&
-        !failureCard &&
-        !connAsync.hasError &&
-        boot != StudioEngineStartup.failed &&
-        boot != StudioEngineStartup.stopped &&
-        chat?.streamLost != true &&
-        error == null &&
-        (chat?.empty ?? true) &&
-        (initialTranscript || preparingPhone && !_phoneOpened);
-    return UiTrace(
-      scope: 'chat',
-      child: ListenableBuilder(
-        listenable: Listenable.merge([_input, _focus]),
-        child: screen,
-        builder: (_, child) => DoLoadingGate(
-          loading:
-              loading &&
-              _startupSend == null &&
-              _input.text.isEmpty &&
-              _drafts.isEmpty &&
-              quote == null &&
-              !_focus.hasFocus,
-          label: preparingPhone ? l10n.studioPreparingPhone : null,
-          child: child!,
-        ),
-      ),
-    );
+    return UiTrace(scope: 'chat', child: screen);
   }
 
   /// What sits on the composer's top-left edge: 「自动允许中 ×」 while this

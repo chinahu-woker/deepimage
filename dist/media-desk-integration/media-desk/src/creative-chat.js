@@ -1,7 +1,8 @@
 import { prepareProjectAssets } from './project-assets.js'
-import { projectAssetRequest } from './project-asset-intent.js'
+import { projectAssetRequest, visualDraftTerm, visualReferenceInquiry, visualReferenceTerm } from './project-asset-intent.js'
 import { imageReady } from './settings.js'
 import { generateAgentAsset } from './agent-media.js'
+import { audioProductionIntent } from './audio-production-intent.js'
 import { trimConversation, inConversation } from './project-chat.js'
 import { turnSignal } from './project-turn-queue.js'
 import { materialTag } from './material-mention.js'
@@ -13,8 +14,9 @@ import { requestsVideoScript, requestsProjectVideo, resolveProjectInput, videoSc
 import { douyinVideoUrl } from './douyin-video-material.js'
 import { readModelAction, modelInfo } from './ai.js'
 import { creativeMaterialContext, loadCreativeReferenceImage, turnMaterials } from './creative-materials.js'
+import { creativeShotRevisionIntent } from './creativeRuns.js'
 import { CREATIVE_SKILL_GUIDANCE } from './creative-skills.js'
-import { checkCanvasIntent, failedVideoRequest, numberedVideoTask, resumableVideoError, requestedImageModel } from './canvas-agent.js'
+import { checkCanvasIntent, failedVideoRequest, numberedVideoTask, resumableVideoError, requestedImageModel, selectedNodeRun } from './canvas-agent.js'
 import { applyOps, newId } from './ops.js'
 import { activeStyle, activeWritingRules, styleToVoice } from './style.js'
 import { getShotVideoTask, getShotVideoVersions } from './video-versions.js'
@@ -75,7 +77,7 @@ async function readCreativeLinks(store, item, message, readVideo, readPage, sign
   }
 }
 
-async function chooseImageProvider(desk, message, selected) {
+export async function chooseImageProvider(desk, message, selected) {
   const name = requestedImageModel(message)
   if (!name) return selected
   const catalog = await desk.imageAdapter?.list?.() || []
@@ -97,7 +99,7 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
   let state = await store.read()
   let storedItem = state.items.find(row => row.id === focusId)
   if (!storedItem) throw requestError('找不到当前项目。', 404)
-  if (!workflow && !resumeFrom && !explicitHarness(message) && !storedItem.videoProject?.shots?.length && requestsProjectVideo(message) &&
+  if (!workflow && !resumeFrom && !explicitHarness(message) && !selectedNodeRun(message) && !storedItem.videoProject?.shots?.length && requestsProjectVideo(message) &&
       (storedItem.production?.shots?.length || storedItem.production?.article?.trim() || storedItem.drafts?.script?.text?.trim())) {
     checkCanvasIntent(message, 'nodeTools', { name: 'node:generateVideo' })
     if (storedItem.production?.status === 'running') throw requestError('稿件仍在生成，请等稿件和画稿完成后继续生成视频。', 409)
@@ -123,17 +125,18 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
   const shots = project?.shots || []
   const revisionAtSend = shots.length ? storyboardRevision(project) : undefined
   const projectChat = state.chat.filter(row => inConversation(row, focusId, threadId))
+  const visibleChat = projectChat.filter(row=>!row.taskRecord)
   const mainCanvas = project?.toonflow?.canvasId
   const sourceCanvas = canvasId || mainCanvas
-  const pendingTask = canvasAgent && failedVideoRequest(projectChat, item, sourceCanvas, '继续', true)
+  const pendingTask = canvasAgent && failedVideoRequest(visibleChat, item, sourceCanvas, '继续', true)
   const retryVideo = canvasAgent && !guidance && !workflow
-    ? failedVideoRequest(projectChat, item, sourceCanvas, message, Boolean(resumeFrom)) : undefined
+    ? failedVideoRequest(visibleChat, item, sourceCanvas, message, Boolean(resumeFrom)) : undefined
   const sentTurn = inputTurn && { models: turn?.models || {}, skill: turn?.styleId ? { kind: 'style', id: turn.styleId }
     : turn?.creativeSkill ? { kind: 'skill', id: turn.creativeSkill.name } : null }
   const userId = newId('c')
   const originalTask = canvasAgent && !workflow && !guidance && numberedVideoTask(item, sourceCanvas, message)
-  let pendingVideo, staleResume = false
-  const history = projectChat.slice(-8).map(row => ({ role: row.role, text: row.text.slice(0, 1800), ...(row.errors?.length && { errors: row.errors.map(error => error.slice(0, 800)) }), ...(row.receipts?.length && { receipts: row.receipts.map(({ target, text, nodeId }) => ({ target, text, nodeId })) }) }))
+  let pendingVideo, generation, staleResume = false
+  const history = visibleChat.slice(-8).map(row => ({ role: row.role, text: row.text?.slice(0, 1800) || '', ...(row.errors?.length && { errors: row.errors.map(error => error.slice(0, 800)) }), ...(row.receipts?.length && { receipts: row.receipts.map(({ target, text, nodeId }) => ({ target, text, nodeId })) }) }))
   const intent = guidance ? [...guidance.instructions, message].join('。\n') : message
   let interrupted = false
   const selectedStyle = activeStyle(state, turn?.styleId ? { ...item, styleId: turn.styleId } : item)
@@ -186,12 +189,14 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
       if (tag.offset !== undefined) tag.offset += savedText.length - message.length
       return tag
     })]
-    const resend = { ...(canvasId && { canvasId }), ...(sentTurn && { turn: sentTurn }),
+    const sourceCanvasId = generation?.canvasId || canvasId
+    const resend = { ...(sourceCanvasId && { canvasId:sourceCanvasId }), ...(sentTurn && { turn: sentTurn }),
+      ...(generation?.nodeId && { selectedNodeIds:[generation.nodeId] }),
       ...(workflow && { workflow }), ...(reference && { shotReference, prefixLength: savedText.length - message.length,
         shotMaterialId: item.creativeReferences?.find(row => row.itemId === focusId && row.shotIndex === reference.index &&
           (reference.versionId ? row.versionId === reference.versionId : row.kind === 'text'))?.id }) }
     draft.chat.push({ id: userId, at, role: 'user', itemId: focusId, threadId, resend, ...(turnId && { turnId }), text: savedText, ...(tags.length ? { turnTags: tags } : {}) })
-    const answer = { id: newId('c'), at, role: 'assistant', itemId: focusId, threadId, text: reply, engine, errors, receipts, ...(canvasId && { canvasId }), ...(videoTargets?.length && { videoTargets }), ...(pendingVideo && { pendingVideo }), ...(staleResume && { staleResume }), ...(interrupted && { interrupted }), notice, ...(harnessSessionId && { harnessSessionId }), ...(turnId ? { turnId } : {}) }
+    const answer = { id: newId('c'), at, role: 'assistant', itemId: focusId, threadId, text: reply, engine, errors, receipts, ...(canvasId && { canvasId }), ...(videoTargets?.length && { videoTargets }), ...(pendingVideo && { pendingVideo }), ...(generation && { generation }), ...(staleResume && { staleResume }), ...(interrupted && { interrupted }), notice, ...(harnessSessionId && { harnessSessionId }), ...(turnId ? { turnId } : {}) }
     draft.chat.push(answer)
     draft.chat = trimConversation(draft.chat, answer)
     return { answer, state: draft }
@@ -221,6 +226,13 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
       return saveTurn()
     }
     if (explicitHarness(message) || guidance && explicitHarness(guidance.instructions[0])) return await useHarness()
+    if (!workflow && !resumeFrom && visualReferenceInquiry(message)) {
+      reply = '在分镜草案的参考图设定中，选择已有图片，或指定人物和场景来预览生成任务。预览会列出模型、尺寸和可用的费用信息，确认后才会提交。'
+      return saveTurn()
+    }
+    if (!workflow && !resumeFrom && visualReferenceTerm.test(message) && visualDraftTerm.test(message)) {
+      throw requestError('请回到分镜草案所在的对话和画布，再指定要处理的人物、场景或镜号。')
+    }
     const assets = !workflow && !resumeFrom && projectAssetRequest(message)
     if (assets) {
       const planned = await prepareProjectAssets(ctx,store,desk,{
@@ -294,9 +306,9 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
     let auxiliary = false
     let grouping = canvasAgent ? 'per-shot' : undefined
     if (canvasAgent) {
-      const decision = await canvasAgent({ signal, guidance, retryVideo, pendingTask, intent, item, message, history, reference, turn, workflow, canvasId, receipts, stageStoryboard, storyboard: storyboardEditor(store, focusId) })
+      const priorGenerations = projectChat.flatMap(row=>row.generation ? [row.generation] : [])
+      const decision = await canvasAgent({ signal, guidance, retryVideo, pendingTask, intent, item, message, history, priorGenerations, reference, turn, workflow, canvasId, receipts, stageStoryboard, storyboard: storyboardEditor(store, focusId) })
       if (decision.mode !== 'done' || workflow) signal?.throwIfAborted()
-      if (decision.mode === 'harness') return await useHarness()
       scope = decision.scope || scope
       auxiliary = decision.auxiliary === true
       engine = decision.engine
@@ -306,6 +318,7 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
         reply = decision.reply
         errors.push(...(decision.errors || []))
         pendingVideo = decision.pendingVideo
+        generation = decision.generation
         return saveTurn()
       }
       if (!workflow && decision.mode === 'storyboard') {
@@ -444,6 +457,7 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
           break
         }
         case 'audio': {
+          if (audioProductionIntent(intent)) throw requestError('请在创作对话中单独发送音频制作要求，确认台词和模型后再生成。',409)
           if (!AUDIO_INTENT.test(intent)) { reply = '你可以告诉我要朗读的文字和需要的配音。'; break }
           if (typeof action.speech !== 'string' || !action.speech.trim()) { reply = '请告诉我要朗读哪段文字。'; break }
           if (!desk.audioAdapter) throw requestError('当前环境没有可用的音频模型。')
@@ -473,6 +487,7 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
           break
         }
         case 'render_shot': {
+          if (!retryVideo && creativeShotRevisionIntent(message,Boolean(reference))) { reply = '请从原视频创作任务卡打开重做预览，核对镜头和费用后提交。'; break }
           if (VIDEO_NODE.test(message)) { reply = '可以在画布的视频生成节点中填写提示词、选择模型，再点击生成。'; break }
           if (!VIDEO_INTENT.test(intent)) { reply = '可以从现有分镜生成视频。请明确要生成或重做哪一镜。'; break }
           if (!shots[index]) { reply = shots.length ? '请在画布引用一个镜头，或告诉我要生成第几镜。' : '先生成分镜，再选择要生成视频的镜头。'; break }

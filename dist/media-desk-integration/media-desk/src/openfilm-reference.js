@@ -179,6 +179,31 @@ export async function inspectVideo(path, signal) {
   return { args, duration, hasAudio: info.streams.some(row => row.codec_type === 'audio') }
 }
 
+export async function sampleStoryboardVideo(store, row, parentSignal) {
+  const local = projectVideoMaterials({ materials:[row] }, store.filesDir)[0]
+  const scratch = local ? null : await mkdtemp(join(store.root, '.reference-preview-'))
+  const path = local?.path || join(scratch, 'download')
+  const signal = turnSignal(parentSignal, 120_000)
+  try {
+    if (!local) await download(row.src, path, signal)
+    else if ((await stat(path)).size > MAX_VIDEO_BYTES) throw invalid('本地参考视频超过 1 GB，请上传较小的文件。', 413)
+    const media = await inspectVideo(path, signal)
+    const duration = Number(media.duration.toFixed(3))
+    const times = duration < 0.4 ? [0] : [0.1, 0.5, 0.85].map(fraction => Number((duration * fraction).toFixed(3)))
+    const frames = []
+    for (const at of times) {
+      const { stdout } = await exec(ffmpegPath, ['-nostdin', '-v', 'error', '-threads', '1', '-filter_threads', '1', ...media.args,
+        '-ss', String(at), '-i', path, '-map', '0:V:0', '-an', '-frames:v', '1',
+        '-vf', 'scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2', '-c:v', 'mjpeg', '-threads:v', '1', '-q:v', '4', '-f', 'image2pipe', 'pipe:1'],
+      { signal, timeout:20_000, maxBuffer:1_000_000, windowsHide:true, encoding:'buffer' })
+      if (stdout.length) frames.push({ at, data:stdout, mediaType:'image/jpeg' })
+    }
+    return { duration, frames }
+  } finally {
+    if (scratch) await rm(scratch,{ recursive:true, force:true })
+  }
+}
+
 // Cover ordinary references in full. For long recordings keep the beginning, middle and ending.
 export function referenceWindows(duration) {
   const count = Math.min(MAX_WINDOWS, Math.ceil(duration / WINDOW_SECONDS))

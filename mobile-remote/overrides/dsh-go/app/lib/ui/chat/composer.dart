@@ -48,12 +48,13 @@ class Composer extends StatefulWidget {
     required this.running,
     required this.onSend,
     required this.onStop,
+    this.onCancelPendingSend,
     this.focusNode,
     this.groupId = EditableText,
     this.busy = false,
     this.stopping = false,
     this.sessionReady = true,
-    this.waitForConnection = false,
+    this.queueUntilReady = false,
     this.accessory,
     this.leading,
     this.tray,
@@ -81,8 +82,8 @@ class Composer extends StatefulWidget {
   /// 已连上 DSH。没连上时可以先打字,但发不出去。
   final bool connected;
 
-  /// The page can retain a send intent until its local engine is ready.
-  final bool waitForConnection;
+  /// The page can retain a send intent until the connection and history are ready.
+  final bool queueUntilReady;
 
   /// 本轮正在生成:输入为空时发送键变成停止键。
   final bool running;
@@ -93,10 +94,11 @@ class Composer extends StatefulWidget {
   /// Stop was asked for: the stop key turns busy until the turn ends.
   final bool stopping;
 
-  /// Ordinary send/stop controls require an applied session snapshot.
+  /// Controls that act on the current turn require an applied session snapshot.
   final bool sessionReady;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final VoidCallback? onCancelPendingSend;
 
   /// 发送键左边的小件(上下文环),40dp 高,底对齐。
   final Widget? accessory;
@@ -244,8 +246,10 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncOpen());
   }
 
+  bool get _canSend => !widget.busy && (widget.queueUntilReady || widget.connected && widget.sessionReady);
+
   void _send() {
-    if ((!widget.connected && !widget.waitForConnection) || !widget.sessionReady || widget.busy) return;
+    if (!_canSend) return;
     HapticFeedback.lightImpact();
     widget.onSend();
   }
@@ -278,7 +282,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
       if (event is KeyRepeatEvent) return KeyEventResult.handled;
       final draft = widget.controller.text.trim().isNotEmpty || widget.hasAttachments || widget.sendWhenEmpty;
       final dictating = widget.voice?.active ?? false;
-      if (draft && (widget.connected || widget.waitForConnection) && !widget.busy && !dictating) _send();
+      if (draft && !dictating) _send();
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) return KeyEventResult.ignored;
@@ -413,20 +417,17 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
             final empty = _draftEmpty.value && !widget.hasAttachments;
             final showStop = widget.running && empty && !dictating;
             final showMic = !dictating && !showStop && empty && !widget.busy && (voice?.available ?? false);
-            final enabled =
-                !widget.busy &&
-                (widget.connected || widget.waitForConnection) &&
-                widget.sessionReady &&
-                (showStop || !empty || widget.sendWhenEmpty);
+            final enabled = _canSend && (!empty || widget.sendWhenEmpty);
             final emptySend = empty && widget.sendWhenEmpty && !showStop && !showMic && !dictating;
             final waiting = widget.waiting || widget.waitHint != null;
+            final cancelPendingSend = widget.onCancelPendingSend;
             final hint = switch (phase) {
               VoicePhase.listening => l10n.chatListeningEllipsis,
               VoicePhase.transcribing => l10n.chatTranscribingEllipsis,
               _ =>
-                !widget.connected && !widget.waitForConnection
+                !widget.connected && !widget.queueUntilReady
                     ? l10n.chatConnectToSend
-                    : !widget.sessionReady
+                    : !widget.sessionReady && !widget.queueUntilReady
                     ? l10n.stateChatSynchronizing
                     : widget.waitHint ??
                           (widget.running && !waiting
@@ -441,7 +442,9 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                 : widget.accessory;
 
             final _KeyMode mode;
-            if (dictating) {
+            if (cancelPendingSend != null) {
+              mode = _KeyMode.cancelPendingSend;
+            } else if (dictating) {
               mode = _KeyMode.stopVoice;
             } else if (showStop) {
               mode = _KeyMode.stopRun;
@@ -451,10 +454,11 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
               mode = _KeyMode.send;
             }
             final keyBusy =
-                widget.busy ||
-                (showStop && widget.stopping) ||
-                phase == VoicePhase.transcribing ||
-                phase == VoicePhase.starting;
+                cancelPendingSend == null &&
+                (widget.busy ||
+                    (showStop && widget.stopping) ||
+                    phase == VoicePhase.transcribing ||
+                    phase == VoicePhase.starting);
 
             final leadingKey = leading == null
                 ? null
@@ -522,13 +526,16 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
               quiet: (showStop && waiting && !widget.stopping) || emptySend,
               sendLabel: emptySend ? widget.emptySendLabel : null,
               enabled: switch (mode) {
-                _KeyMode.mic => true,
+                _KeyMode.mic || _KeyMode.cancelPendingSend => true,
+                _KeyMode.stopRun => widget.connected && widget.sessionReady && !widget.busy,
                 _KeyMode.stopVoice => phase == VoicePhase.listening,
-                _ => enabled,
+                _KeyMode.send => enabled,
               },
               onLongPress: mode != _KeyMode.send || !enabled ? null : widget.onSendOptions,
               onTap: () {
                 switch (mode) {
+                  case _KeyMode.cancelPendingSend:
+                    cancelPendingSend?.call();
                   case _KeyMode.stopRun:
                     _stop();
                   case _KeyMode.send:
@@ -868,6 +875,9 @@ enum _KeyMode {
   /// ↑ send.
   send,
 
+  /// ■ cancel a message waiting for the local engine or conversation.
+  cancelPendingSend,
+
   /// ■ stop the running turn.
   stopRun,
 
@@ -955,6 +965,7 @@ class _SendButtonState extends State<_SendButton> {
     final keyShape = themeStyle.keyShape;
     final (icon, size, label) = switch (mode) {
       _KeyMode.send => (AppIcons.send, 20.0, widget.sendLabel ?? l10n.commonSend),
+      _KeyMode.cancelPendingSend => (AppIcons.stopGenerating, 18.0, l10n.commonCancel),
       _KeyMode.stopRun => (AppIcons.stopGenerating, 18.0, l10n.chatStopGenerating),
       _KeyMode.mic => (AppIcons.voice, 20.0, l10n.chatVoiceInput),
       _KeyMode.stopVoice => (AppIcons.stopGenerating, 18.0, l10n.chatStopVoiceInput),
@@ -963,6 +974,7 @@ class _SendButtonState extends State<_SendButton> {
       button: true,
       enabled: enabled,
       label: widget.busy && mode == _KeyMode.stopRun ? l10n.commonStopping : label,
+      hint: mode == _KeyMode.cancelPendingSend ? l10n.studioStartupSendWaiting : null,
       child: GestureDetector(
         onTap: enabled ? widget.onTap : null,
         onLongPress: widget.onLongPress == null

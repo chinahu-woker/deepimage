@@ -1,12 +1,15 @@
+import { RELAY_ORIGIN } from './endpoints.js'
+
 // The market is public. Only the relay receives a user's credential.
 const market = 'https://www.autodl.art/api/v1/comfyui'
 export const workflowModel = 'autodl-comfyui'
-export const relay = 'https://token.aikna.cn'
+export const relay = RELAY_ORIGIN
 const identifier = /^[a-zA-Z0-9][\w.-]{0,127}$/
 const priceTypes = new Set(['minimax_h3', 'audio_sec_cost', 'video_sec_cost'])
 
-async function marketData(path, body) {
-  const res = await fetch(market + path, { redirect: 'error', signal: AbortSignal.timeout(20000),
+async function marketData(path, body, signal) {
+  const timeout = AbortSignal.timeout(20000)
+  const res = await fetch(market + path, { redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) })
   if (!res.ok) throw new Error('工作流目录暂不可用（' + res.status + '）。')
   const json = await res.json()
@@ -28,9 +31,9 @@ export async function fetchWorkflowCatalog() {
   }
   throw new Error('工作流目录未完整返回，请重新同步。')
 }
-export async function fetchWorkflowDetail(id) {
+export async function fetchWorkflowDetail(id, signal) {
   if (!identifier.test(id)) throw new Error('工作流编号无效。')
-  const row = await marketData('/workflows/' + id)
+  const row = await marketData('/workflows/' + id, undefined, signal)
   if (row.uuid !== id || !row.input_rules || !priceTypes.has(row.price_type)) throw new Error('当前渠道尚不支持此工作流。')
   const fields = {}
   for (const [key, raw] of Object.entries(row.input_rules)) {
@@ -41,7 +44,15 @@ export async function fetchWorkflowDetail(id) {
     if (raw.default != null && !['image','audio','video'].includes(raw.type)) rule.default = raw.default
     fields[key] = rule
   }
-  return { id, name: row.name, fields, kind: row.price_type, rates: row.billing_config[row.price_type] }
+  let example = row.output_example
+  if (typeof example === 'string') {
+    try { example = JSON.parse(example) } catch { example = undefined }
+  }
+  const results = example?.data?.results
+  const outputKinds = Array.isArray(results) ? [...new Set(results.flatMap(result=>
+    ['image','video','audio'].includes(result?.type) ? [result.type] : []))] : []
+  return { id, name: row.name, fields, kind: row.price_type, rates: row.billing_config[row.price_type],
+    ...(outputKinds.length && {outputKinds}) }
 }
 export function validateInputs(fields, raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('请填写工作流参数。')
@@ -49,7 +60,7 @@ export function validateInputs(fields, raw) {
   const inputs = {}
   for (const [key, rule] of Object.entries(fields)) {
     const v = raw[key]
-    if (v === undefined || v === '') {
+    if (v === undefined || v === '' && !rule.allow_empty) {
       if (rule.required && rule.default === undefined) throw new Error('请填写 ' + key)
       continue
     }
@@ -107,6 +118,7 @@ export async function syncWorkflowAccount(service, token, userId, currentKey) {
 }
 
 export function workflowQuote(spec, inputs) {
+  if (spec.kind === 'local_comfyui') return {kind:spec.kind,peak:0,offPeak:0,minimum:0,seconds:null}
   let rates = spec.rates, seconds = null
   if (spec.kind === 'minimax_h3') {
     const resolution = /^(\d+p)/i.exec(inputs.resolution || spec.fields.resolution?.default)

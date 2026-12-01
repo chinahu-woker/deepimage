@@ -1,5 +1,13 @@
 # 测试部署、备份与回滚
 
+2026-11-29 上线镜像 `deepoperation-remote:social-trends-20261129.1`，将微博热搜、抖音热点和小红书热门话题加入配置修订号 8。三个来源紧跟今日头条，取自 60s API 的公开榜单，最多可配置 12 个来源。部署前备份位于 `/opt/deepoperation-remote/backups/social-trends-20261129.1/`。回滚到上一个镜像前，先从管理台移除这三种新来源并将来源总数减至 8。此次升级无需数据库迁移。
+
+2026-11-29 上线镜像 `deepoperation-remote:domestic-trends-20261129.2`，在配置修订号 7 中将今日头条热榜、B站热门排行榜、知乎热榜置于来源列表前面。单个来源的采集等待上限为 6 秒。部署前备份位于 `/opt/deepoperation-remote/backups/domestic-trends-20261129.1/`。回滚到 11 月 28 日的镜像前，先在新版管理台移除新增的三种来源，使旧镜像能读取热点配置。本次升级无需数据库迁移。
+
+2026-11-28 上线镜像 `deepoperation-remote:managed-trends-20261128.3`，新增 Google 搜索、Apple Music 热歌、App Store 免费游戏和 Apple Podcasts 节目四个预设。后台配置修订号为 6，插件选题策划实测加载 5 个来源，并可逐个选择新增来源的热点。部署前镜像、加密配置及数据库备份保存在 `/opt/deepoperation-remote/backups/trends-categories-20261128.1/`。本次部署无需数据库迁移。回滚到 `.2` 前先恢复部署前的加密配置记录，使旧镜像可以读取热点源配置。
+
+2026-11-28：创作工作台热点源管理已上线。镜像为 `deepoperation-remote:managed-trends-20261128.2`，默认启用 Hacker News 热榜，由 Algolia 提供首页索引。部署前的镜像信息、加密配置及数据库备份保存在 `/opt/deepoperation-remote/backups/trends-20261128.1/`。此次未更改数据库结构。若需回滚到尚不支持热点源的镜像，应还原升级前的后台配置记录，因为旧版无法读取新增的热点源字段。设备和配对表保留当前数据。
+
 2026-11-26：服务概览的在线设备、双向转发流量和心跳 RTT 图表已部署至 `https://distance.aikna.cn/admin/`。镜像为 `deepoperation-remote:admin-monitoring-20261126T053704Z`，升级前镜像、环境配置和数据库备份保存在服务器 `/opt/deepoperation-remote/backups/admin-monitoring-20261126T053704Z/`。正式域名健康检查、静态文件校验与管理员接口鉴权检查通过，设备与配对数量保持一致。此版本不更改数据库结构；累计流量和最近一小时趋势从本次进程启动开始计算。
 
 2026-11-26 已加入同域 `/admin/` 管理台。部署必须保留私有 `.env` 中的 `ADMIN_CONFIG_ENCRYPTION_KEY`；线上备份脚本会将该环境文件以权限 600 同时保存为 `<dump>.env`。管理台及推送配置见 [中文说明](ADMIN-CONSOLE.md) / [English guide](ADMIN-CONSOLE.en.md)。此次升级的数据库和配置备份在服务器 `/opt/deepoperation-remote/backups/admin-20261126T034332Z/`，当前加密主密钥另存于其中的 `active.env`。此次仅增加表并保留原配对状态，未恢复或清空数据库。

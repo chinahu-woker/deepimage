@@ -17,9 +17,15 @@ import '../../pets/pet_overlay_bridge.dart';
 import '../../state/adaptive_layout_state.dart';
 import '../../state/android_features.dart';
 import '../../state/app_info.dart';
+import '../../state/composer_insert.dart';
+import '../../state/connection_state.dart' show activeConnectionProvider;
+import '../../state/draft_store.dart' show currentChatDraftKeyProvider;
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
+import '../../state/hosts_state.dart' show activeHostProvider;
 import '../../state/quick_panel_state.dart';
-import '../../state/sessions_state.dart' show currentSessionProvider;
+import '../../state/read_list_identity.dart' show readListConnection;
+import '../../state/sessions_state.dart' show currentSessionProvider, sessionsProvider;
+import '../../state/studio_account_state.dart' show studioAccountProvider;
 import '../bots/bot_alerts.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
@@ -44,7 +50,9 @@ import '../settings/settings_screen.dart';
 import '../share_code/share_code_host.dart';
 import '../tavern/tavern_intake.dart';
 import '../star/star_prompt_host.dart';
+import '../studio/studio_newapi.dart' show studioDirectAccountEnabled;
 import '../theme/theme.dart';
+import '../trends/trend_boards_page.dart';
 import '../update/update_launch_check.dart';
 import '../wallpaper/wallpaper_backdrop.dart';
 import '../web/dsh_web_launcher.dart';
@@ -105,6 +113,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
 
   /// The same for [_quickPanel].
   bool _quickPanelOpen = false;
+  bool _trendsOpen = false;
 
   /// The pulled-over drawer's identity bar height: its notices stand above it.
   final _identityBar = ValueNotifier<double>(0);
@@ -269,6 +278,52 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     });
   }
 
+  Future<void> _browseTrends() async {
+    if (_trendsOpen) return;
+    final host = ref.read(activeHostProvider);
+    final navigator = Navigator.of(context);
+    final chatRoute = ModalRoute.of(context);
+
+    Future<bool> generate(String owner, String prompt, bool Function() detailIsCurrent) async {
+      if (!mounted || !detailIsCurrent()) return false;
+      final connection = readListConnection(ref.read(activeConnectionProvider), host);
+      if (connection == null) return false;
+      final account = ref.read(studioAccountProvider.notifier);
+      final revision = account.sessionRevision;
+      bool current() =>
+          mounted &&
+          detailIsCurrent() &&
+          ref.read(activeHostProvider) == host &&
+          ref.read(studioAccountProvider).value?.identity == owner &&
+          account.sessionRevision == revision &&
+          identical(readListConnection(ref.read(activeConnectionProvider), host)?.client, connection.client);
+      final String id;
+      try {
+        id = await ref.read(sessionsProvider.notifier).createForConnection(connection, isCurrent: current);
+      } catch (_) {
+        return false;
+      }
+      if (!current()) return false;
+      final draftKey = ref.read(currentChatDraftKeyProvider)(id);
+      navigator.popUntil((route) => route == chatRoute || route.isFirst);
+      ref
+          .read(composerInsertProvider.notifier)
+          .request(ComposerInsert.initialPrompt(prompt, sessionId: id, draftKey: draftKey));
+      return true;
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    HapticFeedback.selectionClick();
+    _trendsOpen = true;
+    try {
+      final route = navigator.push<void>(MaterialPageRoute(builder: (_) => TrendBoardsPage(onGenerate: generate)));
+      _revealChat(false);
+      await route;
+    } finally {
+      _trendsOpen = false;
+    }
+  }
+
   /// The drawer's swipe (right to open, left to push back).
   Map<Type, GestureRecognizerFactory> get _drawerGestures => {
     DrawerDragRecognizer: GestureRecognizerFactoryWithHandlers<DrawerDragRecognizer>(
@@ -327,10 +382,12 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
       });
     }
     final brandAnchor = DshThemeStyle.of(context).isStudio && !layout.isExpanded ? _brandAnchor : null;
+    final VoidCallback? browseTrends = studioDirectAccountEnabled ? () => unawaited(_browseTrends()) : null;
     final chat =
         widget.chatBuilder?.call(_onMenu) ??
         ChatScreen(
           onOpenDrawer: _onMenu,
+          onBrowseTrends: browseTrends,
           backdrop: false,
           headerAction: widget.headerAction,
           drawerOwnsMark: brandAnchor != null && _open,
@@ -426,6 +483,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                               // It stays: picking a conversation just shows it.
                               onClose: () {},
                               onOpen: _openDestination,
+                              onBrowseTrends: browseTrends,
                             ),
                             rail: AdaptiveRail(
                               onMenu: _onMenu,
@@ -456,6 +514,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                               brandAnchor: brandAnchor,
                               onClose: _closeDrawer,
                               onOpen: _openDestination,
+                              onBrowseTrends: browseTrends,
                               identityBarHeight: _identityBar,
                               drawerMotion: _drawer,
                             ),

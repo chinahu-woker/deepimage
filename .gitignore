@@ -3,6 +3,7 @@ dist/
 !/dist/
 /dist/*
 !/dist/media-desk-integration/
+/output/
 *.tgz
 .DS_Store
 .env

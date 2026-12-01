@@ -13,7 +13,7 @@
     "note": "0.6.3 source; includes upstream 0.2.1-rc.5 compatibility fixes. Runtime validation is recorded separately."
   },
   "release": {
-    "app": "0.1.5",
+    "app": "0.1.8",
     "desktopConnector": "integrated in dsh-media-generation; not a separate plugin",
     "relay": "0.1.0",
     "pcPlugin": "0.2.5 local mobile development",

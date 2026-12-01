@@ -52,8 +52,9 @@ export function QueuedMessages({ itemId, threadId, activity }) {
           <Icon name="clock" size={14} />
           <span className="md-queued-text" title={row.text}>{row.text}</span>
           {row.mode === 'steer' ? <small>{t('正在引导')}</small> : <>
-            <button type="button" className="md-queued-steer" disabled={!activity.active || busy || activity.steering || !!edit}
-              onClick={() => change(row, 'steer')}><Icon name="steer" size={15} />{t('引导')}</button>
+            {!row.briefReplyTo && !activity.active?.briefReplyTo && <button type="button" className="md-queued-steer"
+              disabled={!activity.active || busy || activity.steering || !!edit}
+              onClick={() => change(row, 'steer')}><Icon name="steer" size={15} />{t('引导')}</button>}
             <IconButton icon="pen" size={14} label={t('编辑待处理消息')} disabled={busy || !!edit}
               onClick={() => { setError(''); setEdit({ id: row.id, original: row.text, text: row.text }) }} />
             <IconButton icon="trash" size={14} label={t('删除待处理消息')} disabled={busy || !!edit}

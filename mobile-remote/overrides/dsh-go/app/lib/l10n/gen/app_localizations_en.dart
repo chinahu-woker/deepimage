@@ -8082,6 +8082,127 @@ class L10nEn extends L10n {
   String get studioFindTopic => 'Find a topic';
 
   @override
+  String get studioTrendsBrowse => 'Browse trends';
+
+  @override
+  String get studioTrendsBackToChat => 'Back to chat';
+
+  @override
+  String get studioTrendsRefresh => 'Refresh trends';
+
+  @override
+  String get studioSearchRunning => 'Searching the web';
+
+  @override
+  String get studioSearchComplete => 'Searched the web';
+
+  @override
+  String studioSearchSources(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count sources', one: '1 source');
+    return '$_temp0';
+  }
+
+  @override
+  String get studioSearchNoSources => 'No sources returned';
+
+  @override
+  String get studioSearchLinkFailed => 'Couldn’t open the link';
+
+  @override
+  String get studioTrendsLoading => 'Loading trends';
+
+  @override
+  String get studioTrendsSignIn => 'Sign in to browse trends';
+
+  @override
+  String get studioTrendsUnavailable => 'Trends are temporarily unavailable';
+
+  @override
+  String get studioTrendsNotConfigured => 'Trend boards aren\'t available yet';
+
+  @override
+  String get studioTrendsRefreshFailed => 'Couldn\'t refresh. Showing previous results.';
+
+  @override
+  String get studioTrendsStale => 'This board hasn\'t been updated';
+
+  @override
+  String get studioTrendsEmpty => 'No topics on this board yet';
+
+  @override
+  String studioTrendsUpdated(String time) {
+    return 'Collected $time';
+  }
+
+  @override
+  String studioTrendsPublished(String time) {
+    return 'Published $time';
+  }
+
+  @override
+  String get studioTrendsDetail => 'Trend details';
+
+  @override
+  String get studioTrendsOpenSource => 'View original source';
+
+  @override
+  String get studioTrendsLinkFailed => 'Couldn\'t open the original source';
+
+  @override
+  String get studioTrendsSummary => 'Trend summary';
+
+  @override
+  String get studioTrendsEvidenceLoading => 'Finding related coverage…';
+
+  @override
+  String get studioTrendsEvidenceFailed => 'The summary is temporarily unavailable.';
+
+  @override
+  String get studioTrendsEvidenceEmpty => 'No source provided a summary. Check the original post if available.';
+
+  @override
+  String get studioTrendsRelated => 'Related coverage';
+
+  @override
+  String get studioTrendsRelatedEmpty => 'No related coverage to show.';
+
+  @override
+  String get studioTrendsDraft => 'Platform ideas and copy';
+
+  @override
+  String get studioTrendsXiaohongshu => 'Xiaohongshu';
+
+  @override
+  String get studioTrendsDouyin => 'Douyin';
+
+  @override
+  String get studioTrendsGenerate => 'Generate ideas and copy';
+
+  @override
+  String get studioTrendsGenerating => 'Generating…';
+
+  @override
+  String get studioTrendsRegenerate => 'Generate again';
+
+  @override
+  String get studioTrendsDraftTruncated => 'The draft reached the output limit. Please generate it again.';
+
+  @override
+  String get studioTrendsDraftFailed => 'Could not generate a draft. Try again shortly.';
+
+  @override
+  String get studioTrendsModelUnavailable => 'The model service is temporarily unavailable.';
+
+  @override
+  String get studioTrendsCopy => 'Copy draft';
+
+  @override
+  String get studioTrendsCopied => 'Draft copied';
+
+  @override
+  String get studioTrendsCopyFailed => 'Could not copy the draft. Please try again.';
+
+  @override
   String get studioWritePrompt => 'Help me write a post about my store.';
 
   @override
@@ -8267,6 +8388,9 @@ class L10nEn extends L10n {
   String get studioModelServerRetrying => 'Server unavailable. Retrying automatically…';
 
   @override
+  String get studioModelApplyFailed => 'Models synced. The phone engine couldn’t apply them.';
+
+  @override
   String get studioSyncModelsFailed => 'Couldn\'t sync models. Please try again.';
 
   @override
@@ -8293,8 +8417,7 @@ class L10nEn extends L10n {
       'Use an authorized Laya model for the language of the content. The index stays on your phone. Search sends the question and candidate excerpts.';
 
   @override
-  String get studioKnowledgeReadFailed =>
-      'Could not read the selected knowledge base. Select the category again and retry.';
+  String get studioKnowledgeReadFailed => 'Could not read the knowledge sources. Try again.';
 
   @override
   String get studioApiKeyNeeded => 'Open Model API and enter an API key from your model relay to chat.';
@@ -8419,6 +8542,9 @@ class L10nEn extends L10n {
 
   @override
   String get studioGroupEmpty => 'No groups are available to this account.';
+
+  @override
+  String get studioWorkspaceLoadFailed => 'Could not open this phone’s workspace.';
 
   @override
   String get studioWorkspaceRestartRequired =>
@@ -12608,6 +12734,76 @@ class L10nEn extends L10n {
 
   @override
   String get knowledgeImportSaved => 'Saved in the selected folder. You can now browse and search these sources.';
+
+  @override
+  String get knowledgeSelectSources => 'Choose sources for this message';
+
+  @override
+  String get knowledgeSelectionApply => 'Use selected sources';
+
+  @override
+  String get knowledgeLocalScope => 'Local knowledge base';
+
+  @override
+  String get knowledgeSelectRoot => 'Root folder (all local sources)';
+
+  @override
+  String get knowledgeSelectFolder => 'Select this folder and its subfolders';
+
+  @override
+  String get knowledgeNoSearchableText => 'This file has no searchable text';
+
+  @override
+  String get knowledgeCloudTitle => 'WeChat knowledge bases';
+
+  @override
+  String get knowledgeCloudKey => 'WeChat Knowledge Assistant API key';
+
+  @override
+  String get knowledgeCloudManage => 'Connect WeChat knowledge bases';
+
+  @override
+  String get knowledgeCloudKeyHelp =>
+      'Get an API key from Open Capabilities in WeChat Knowledge Assistant. When a WeChat library is selected, the current question is sent to WeChat Knowledge Assistant for retrieval.';
+
+  @override
+  String get knowledgeCloudQueryHelp =>
+      'Selecting a WeChat library sends this message’s question to WeChat Knowledge Assistant for retrieval.';
+
+  @override
+  String get knowledgeCloudOpenKeys => 'Open credential settings';
+
+  @override
+  String get knowledgeCloudClawBot => 'Manage ClawBot connection';
+
+  @override
+  String get knowledgeCloudClawBotHelp =>
+      'Scan the QR code under WeChat Connection in WeChat Knowledge Assistant to link ClawBot. Items you forward to it appear in WeChat Forwards.';
+
+  @override
+  String get knowledgeCloudConnected => 'Connected to WeChat Knowledge Assistant';
+
+  @override
+  String get knowledgeCloudChangeKey => 'Replace API key';
+
+  @override
+  String get knowledgeCloudNoLibraries => 'This account has no available WeChat knowledge bases.';
+
+  @override
+  String get knowledgeCloudUnauthorized => 'The API key is invalid or lacks access. Check it and try again.';
+
+  @override
+  String get knowledgeCloudRateLimited => 'WeChat Knowledge Assistant is rate-limiting requests. Try again later.';
+
+  @override
+  String get knowledgeCloudUnavailable => 'Could not read WeChat knowledge bases. Try again.';
+
+  @override
+  String get knowledgeSourcePartial =>
+      'Some sources could not be searched. This message will use the results that are available.';
+
+  @override
+  String get knowledgeCloudOpenOriginal => 'Open original web page';
 
   @override
   String get launchScreenTitle => 'Launch screen';

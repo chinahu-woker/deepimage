@@ -17,6 +17,12 @@ struct TranscribeVideo {
             } else if args.count == 4 && args[1] == "--audio" {
                 let segments = try await transcribe(URL(fileURLWithPath: args[2]), language: args[3], markUncertainty: true)
                 FileHandle.standardOutput.write(try JSONEncoder().encode(segments))
+            } else if args.count == 4 && args[1] == "--captions" {
+                let segments = try await transcribe(URL(fileURLWithPath: args[2]), language: args[3])
+                FileHandle.standardOutput.write(try JSONEncoder().encode(segments))
+            } else if args.count == 4 && args[1] == "--timed-audio" {
+                let segments = try await transcribe(URL(fileURLWithPath: args[2]), language: args[3], markUncertainty: true, includeTiming: true)
+                FileHandle.standardOutput.write(try JSONEncoder().encode(segments.flatMap { $0.timing ?? [] }))
             } else if args.count == 2 {
                 let segments = try await transcribe(URL(fileURLWithPath: args[1]), language: "zh-CN")
                 FileHandle.standardOutput.write(try JSONEncoder().encode(segments))
@@ -128,7 +134,7 @@ struct TranscribeVideo {
         } catch { return ([], "failed") }
     }
 
-    private static func transcribe(_ url: URL, language: String, markUncertainty: Bool = false) async throws -> [Segment] {
+    private static func transcribe(_ url: URL, language: String, markUncertainty: Bool = false, includeTiming: Bool = false) async throws -> [Segment] {
         guard #available(macOS 26, *), SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) else {
             throw CocoaError(.featureUnsupported)
@@ -143,7 +149,7 @@ struct TranscribeVideo {
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let file = try AVAudioFile(forReading: url)
-        async let segments = collect(transcriber, markUncertainty: markUncertainty)
+        async let segments = collect(transcriber, markUncertainty: markUncertainty, includeTiming: includeTiming)
         try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
         return try await segments
     }
@@ -153,6 +159,13 @@ struct TranscribeVideo {
         let endMs: Int
         let text: String
         let uncertain: [UncertainWord]
+        let timing: [TimedText]?
+    }
+
+    private struct TimedText: Encodable {
+        let startMs: Int?
+        let endMs: Int?
+        let text: String?
     }
 
     private struct UncertainWord: Encodable {
@@ -162,15 +175,25 @@ struct TranscribeVideo {
     }
 
     @available(macOS 26, *)
-    private static func collect(_ transcriber: SpeechTranscriber, markUncertainty: Bool) async throws -> [Segment] {
+    private static func collect(_ transcriber: SpeechTranscriber, markUncertainty: Bool, includeTiming: Bool) async throws -> [Segment] {
         var segments: [Segment] = []
         for try await result in transcriber.results where result.isFinal {
             let start = result.range.start.seconds
             let end = result.range.end.seconds
             var text = ""
             var uncertain: [UncertainWord] = []
+            var timing: [TimedText] = []
             for run in result.text.runs {
                 let value = String(result.text[run.range].characters)
+                if includeTiming, value.contains(where: { $0.isLetter || $0.isNumber }) {
+                    if let range = run.audioTimeRange, range.start.seconds.isFinite, range.end.seconds.isFinite {
+                        let reliable = (run.transcriptionConfidence ?? 0) >= 0.75
+                        timing.append(TimedText(startMs: Int(range.start.seconds * 1000),
+                                                endMs: Int(range.end.seconds * 1000), text: reliable ? value : nil))
+                    } else {
+                        timing.append(TimedText(startMs: nil, endMs: nil, text: nil))
+                    }
+                }
                 if markUncertainty, let confidence = run.transcriptionConfidence, confidence < 0.75,
                    let range = run.audioTimeRange, range.start.seconds.isFinite, range.end.seconds.isFinite,
                    value.contains(where: { $0.isLetter || $0.isNumber }) {
@@ -183,7 +206,8 @@ struct TranscribeVideo {
             }
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if start.isFinite, end.isFinite, !text.isEmpty {
-                segments.append(Segment(startMs: Int(start * 1000), endMs: Int(end * 1000), text: text, uncertain: uncertain))
+                segments.append(Segment(startMs: Int(start * 1000), endMs: Int(end * 1000), text: text,
+                                        uncertain: uncertain, timing: includeTiming ? timing : nil))
             }
         }
         return segments

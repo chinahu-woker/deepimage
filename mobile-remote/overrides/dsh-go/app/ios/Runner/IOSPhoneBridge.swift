@@ -23,6 +23,7 @@ final class IOSPhoneBridge: NSObject, URLSessionTaskDelegate {
   private var endpoint: URL?
   private var active: IOSPhoneRequest?
   private var poller: Task<Void, Never>?
+  private var pollingAllowed = false
   private var operation: Task<Void, Never>?
   private var session: URLSession?
   private var finishingPhoneTask = false
@@ -79,11 +80,22 @@ final class IOSPhoneBridge: NSObject, URLSessionTaskDelegate {
   }
   // Start once the host has accepted startup. runtimeCurrent must additionally
   // bind the EngineChannel generation and running token captured for this launch.
-  func startPolling() {
+  func setPollingAllowed(_ allowed: Bool) {
+    pollingAllowed = allowed
+    if allowed { startPolling() }
+  }
+
+  private func startPolling() {
     guard poller == nil, let generation = runId else { return }
     poller = Task { [weak self] in
       while !Task.isCancelled {
         guard let self, self.runId == generation else { return }
+        // Finish the status/claim already in flight before parking this loop.
+        // An active request still needs its normal completion and timeout.
+        if !self.pollingAllowed, self.active == nil {
+          self.poller = nil
+          return
+        }
         await self.poll(generation)
         try? await Task.sleep(nanoseconds: 500_000_000)
       }

@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../../state/artifacts.dart';
 import '../../state/chat_state.dart';
 import 'chat_rows.dart';
-import 'tool_view.dart' show ToolCardPlacement;
+import 'tool_view.dart' show ToolCardPlacement, hasToolCard;
 
 /// Keeps historical row objects and their key index while a draft streams
 /// (reply text, thinking, a tool call's arguments). Structural changes still
@@ -16,6 +16,7 @@ class ChatRowsCache {
   ChatState? _state;
   bool _foldTurns = false;
   bool _compactTools = false;
+  bool _collapseActivity = false;
   List<TurnArtifacts> _artifacts = const [];
   List<ChatRow> _rows = const [];
   Map<String, int> _index = const {};
@@ -32,6 +33,7 @@ class ChatRowsCache {
     required bool foldTurns,
     List<TurnArtifacts> artifacts = const [],
     bool compactTools = false,
+    bool collapseActivity = false,
   }) {
     final previous = _state;
     _onlyDraftChanged = false;
@@ -39,6 +41,7 @@ class ChatRowsCache {
     if (previous != null &&
         foldTurns == _foldTurns &&
         compactTools == _compactTools &&
+        collapseActivity == _collapseActivity &&
         listEquals(artifacts, _artifacts) &&
         state.running == previous.running &&
         listEquals(state.approvals, previous.approvals) &&
@@ -52,6 +55,7 @@ class ChatRowsCache {
     _state = state;
     _foldTurns = foldTurns;
     _compactTools = compactTools;
+    _collapseActivity = collapseActivity;
     _artifacts = artifacts;
     if (reused != null) {
       _rows = reused;
@@ -69,6 +73,7 @@ class ChatRowsCache {
         artifacts: artifacts,
         compactTools: compactTools,
         foldActivity: foldActivity && !compactTools,
+        collapseActivity: collapseActivity,
       );
       _index = {for (var i = 0; i < _rows.length; i++) _rows[i].key: i};
     }
@@ -133,6 +138,17 @@ class ChatRowsCache {
   /// folded, given a copy action or a card (a draft call has no result yet),
   /// and the number of calls in a run is unchanged: nothing else moves.
   List<ChatRow>? _replaceDraft(List<ChatRow> rows, ChatItem before, ChatItem after) {
+    if (_collapseActivity && after is ToolChatItem && hasToolCard(after)) return null;
+    if (_collapseActivity && before is AssistantChatItem && after is AssistantChatItem) {
+      final splitBefore = before.reasoning.trim().isNotEmpty && before.text.trim().isNotEmpty;
+      final splitAfter = after.reasoning.trim().isNotEmpty && after.text.trim().isNotEmpty;
+      if (splitBefore != splitAfter) return null;
+      if (splitBefore) {
+        if (before.reasoning != after.reasoning) return null;
+        before = splitAssistantReasoning(before).$2;
+        after = splitAssistantReasoning(after).$2;
+      }
+    }
     final at = _index[before.key];
     if (at != null) {
       switch ((rows[at], after)) {
@@ -146,10 +162,30 @@ class ChatRowsCache {
           return null;
       }
     }
-    // A call in a run of three or more: its group (live, at the end).
-    if (after is! ToolChatItem) return null;
+    // Streaming reasoning or a tool call inside a disclosure at the tail.
     for (var i = rows.length - 1; i >= 0; i--) {
-      if (rows[i] case final ToolGroupRow group) {
+      if (rows[i] case final ActivityRunRow run when _collapseActivity) {
+        final j = run.steps.indexWhere((step) => step.key == before.key);
+        if (j < 0) continue;
+        final step = run.steps[j];
+        final replacement = switch ((step, after)) {
+          (final AssistantRow row, final AssistantChatItem item)
+              when !row.showActions &&
+                  row.footnote == null &&
+                  item.text.trim().isEmpty &&
+                  item.reasoning.trim().isNotEmpty &&
+                  _sameDraft(row.item, before) =>
+            AssistantRow(item),
+          (final ToolCallRow row, final ToolChatItem item)
+              when row.card == ToolCardPlacement.inline && _sameDraft(row.item, before) =>
+            ToolCallRow(item),
+          _ => null,
+        };
+        if (replacement == null) return null;
+        final steps = [...run.steps]..[j] = replacement;
+        return [...rows]..[i] = ActivityRunRow(List.unmodifiable(steps), anchor: run.anchor);
+      }
+      if (rows[i] case final ToolGroupRow group when after is ToolChatItem) {
         final j = group.tools.indexWhere((tool) => tool.key == before.key);
         // Another group (an earlier run of calls) may hold the draft.
         if (j < 0) continue;

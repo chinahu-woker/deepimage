@@ -243,6 +243,7 @@ export const PAGES = {
   '粘贴参考视频链接，写下新主题和创作要求…': 'Paste a reference video link and describe what to create…',
   '请补充新视频的主题或创作要求。': 'Describe the subject or requirements for the new video.',
   '写下一个视频灵感，可加上目标时长和风格…': 'Enter a video idea, with an optional duration and style…',
+  '可直接发送附件生成分镜草案，或输入具体创作要求…': 'Send the attached brief to draft a storyboard, or enter creative directions…',
   '请粘贴完整的视频链接，或上传本地视频。': 'Paste a full video link or upload a local video.',
   '输入创作简报…': 'Enter a creative brief…',
   开始创作: 'Start project',

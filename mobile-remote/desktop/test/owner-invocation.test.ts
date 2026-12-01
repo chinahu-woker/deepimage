@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { TypertGatewayService } from '@deepseek-ai/dsh-api-gateway'
@@ -10,17 +10,16 @@ test('rc.5 Gateway preserves the local owner when exchanging the New API session
   const config = JSON.parse(await readFile(new URL('../../pc-source.json', import.meta.url), 'utf8'))
   const root = process.env.DEEP_OPERATION_PLUGIN_ROOT || resolve(fileURLToPath(new URL('../../', import.meta.url)), config.root)
   const { SessionSecrets, LocalSecretBox } = await import(pathToFileURL(join(root, 'src/secret-box.js')).href)
-  const source = await readFile(join(root, 'src/index.js'), 'utf8')
-  const start = source.indexOf('class NewApiService extends Service'), end = source.indexOf('\nfunction commonProviderFields()', start)
-  assert.ok(start > 0 && end > start)
-  const NewApiService = new Function('Service', 'credentialRef', 'LOCAL_HOSTS', 'SessionSecrets', source.slice(start, end) + '\nreturn NewApiService;')(Service, (name: string) => name, new Set(['localhost', '127.0.0.1', '[::1]']), SessionSecrets)
+  const { NewApiService } = await import(pathToFileURL(join(root, 'src/newapi-service.js')).href)
   const ctx: any = new Context()
   ctx.accessor('invocation', { get: () => undefined })
   let current = 42
   const stored = new Map([['DEEPIMAGE_NEWAPI_SESSION_42', 'local-test-cookie']])
   ctx.provide('credentials', { async resolve(key: string) { return stored.has(key) ? { value: stored.get(key) } : null }, async set(key: string, value: string) { stored.set(key, value) } })
-  const service = new NewApiService(ctx, { readAccount: () => ({ id: current }) })
-  service.sessionSecrets = new SessionSecrets(ctx.credentials, new LocalSecretBox({ keyProvider: async () => Buffer.alloc(32, 9) }))
+  const service = new NewApiService(ctx, {
+    readAccount: () => ({ id: current }),
+    sessionSecrets: new SessionSecrets(ctx.credentials, new LocalSecretBox({ keyProvider: async () => Buffer.alloc(32, 9) })),
+  })
   class Caller extends Service {
     typertRemote: unknown
     constructor(ctx: any) { super(ctx, 'caller'); this.typertRemote = Object.freeze({ service: this, serviceKey: this.name, namespace: this.name }) }

@@ -3,7 +3,6 @@
 // the reply's same-path image left out, geometry, the metadata line, save /
 // share from the original bytes, the viewer, and goldens.
 
-import 'package:dsh_app/ui/fx/image_gen/image_generation.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/features_state.dart' show jobsProvider;
 import 'package:dsh_app/ui/chat/chat_rows.dart';
@@ -11,6 +10,7 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/media/generate_mode.dart' show GenerateCapsule;
 import 'package:dsh_app/ui/chat/media/media_card.dart';
 import 'package:dsh_app/ui/chat/media/media_format.dart' show chatTitleShown;
+import 'package:dsh_app/ui/chat/media/media_generation_grid.dart';
 import 'package:dsh_app/ui/chat/media/media_grid.dart';
 import 'package:dsh_app/ui/chat/media/media_viewer.dart';
 import 'package:dsh_app/ui/chat/render/markdown_image.dart';
@@ -98,10 +98,56 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.byType(ImageGeneration), findsOneWidget);
+      expect(find.byType(MediaGenerationGrid), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a live image and video poster reveal only once their frame has decoded', (tester) async {
+    for (final video in [false, true]) {
+      final result = mediaMeta(video: video);
+      final running = MediaMeta(
+        rid: result.rid,
+        kind: result.kind,
+        status: MediaStatus.running,
+        request: result.request,
+      );
+      final state = ValueNotifier(running);
+      final pictures = (await tester.runAsync(() => picturesFor([result])))!;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 240,
+                child: ValueListenableBuilder(
+                  valueListenable: state,
+                  builder: (_, meta, _) => MediaCard(meta: meta, sessionId: 'image-reveal'),
+                ),
+              ),
+            ),
+          ),
+          overrides: [workspaceImageReaderProvider.overrideWithValue(CachedImageReader(FakeMediaReader(pictures)))],
+        ),
+      );
+      expect(find.byType(MediaGenerationGrid), findsOneWidget);
+      expect(find.byType(MediaGenerationReveal), findsNothing);
+      state.value = result;
+      await tester.pump();
+      await tester.pump();
+      final frame = tester.element(find.byType(Image).first);
+      await tester.runAsync(() => precacheImage((frame.widget as Image).image, frame));
+      await tester.pump();
+      final reveal = find.byType(MediaGenerationReveal);
+      expect(reveal, findsOneWidget);
+      expect(find.descendant(of: reveal, matching: find.byType(ClipPath)), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(find.descendant(of: reveal, matching: find.byType(ClipPath)), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      state.dispose();
+    }
   });
 
   group('the v1 meta', () {
@@ -281,7 +327,9 @@ void main() {
       expect(find.descendant(of: find.byType(MediaMetaLine), matching: find.textContaining('5 秒')), findsOneWidget);
       expect(find.byType(MediaActionRow), findsNothing);
       // 16:9 at the column's width.
-      final box = tester.getRect(find.descendant(of: find.byType(MediaCard), matching: find.byType(ImageGeneration)));
+      final box = tester.getRect(
+        find.descendant(of: find.byType(MediaCard), matching: find.byType(MediaGenerationGrid)),
+      );
       expect(box.width / box.height, moreOrLessEquals(16 / 9, epsilon: 0.01));
     });
 

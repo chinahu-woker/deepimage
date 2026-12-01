@@ -1,25 +1,35 @@
 // 内容管理：看板和表格是同一份数据的两种看法。
 import React from 'react'
 import { dispatchOps, openItem, setDesk, toast, useDesk } from './desk.js'
-import { Dialog, Empty, Icon, IconButton, Segmented } from './ui.jsx'
+import { CoverMedia, Dialog, Empty, Icon, IconButton, Segmented } from './ui.jsx'
 import { plural, t, useLang } from './i18n.js'
 import { KIND_LABEL, STATUSES, STATUS_LABEL, displayItem, fmtWhen, posterOf, relativeDay } from './util.js'
 import { usePublicationTasks } from './publish.jsx'
 import { mergeContent, publicationLabel } from './content-data.js'
 
-function useContentItems(items) {
+function itemMediaKind(item) {
+  if (item.videoProject?.shots?.length || item.kind === 'video' || item.materials?.some(m => m?.kind === 'video') || item.creativeRuns?.some(r => r?.exports?.length || r?.steps?.some(s => s?.src))) return 'video'
+  if (item.creativeAudioProductions?.length || item.materials?.some(m => m?.kind === 'audio')) return 'audio'
+  return 'image'
+}
+
+function useContentItems(items, mediaFilter = 'all') {
   const query = useDesk(s => s.query).trim().toLowerCase()
   return React.useMemo(() => items.filter((item) => {
+    if (mediaFilter !== 'all' && itemMediaKind(item) !== mediaFilter) return false
     if (!query) return true
     return [item.title, item.body, item.source, item.platform, item.platform && t(item.platform), ...(item.tags ?? []), ...(item.publications || []).map(publicationLabel)].some(v => String(v ?? '').toLowerCase().includes(query))
-  }), [items, query])
+  }), [items, query, mediaFilter])
 }
 
 function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable }) {
   // 有成稿时显示成稿的标题和封面
   const item = displayItem(raw)
-  const poster = posterOf(item)
   const removeLabel = t('删除《{title}》', { title: item.title })
+  const readyVideos = raw.videoProject?.shots?.filter(shot => shot.video?.status === 'ready').length || 0
+  const shotCount = raw.videoProject?.shots?.length || 0
+  const audioCount = (raw.materials?.filter(m => m?.kind === 'audio').length || 0) + (raw.creativeAudioProductions?.length || 0)
+  const imageCount = (raw.materials?.filter(m => m?.kind === 'image').length || 0) + (raw.creativeImageSets?.reduce((sum, s) => sum + (s?.images?.length || 0), 0) || 0)
   return (
     <div className="md-board-entry">
       <div className="md-board-card-shell">
@@ -37,7 +47,7 @@ function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable })
             openItem(item.id, { x: rect.left, y: rect.top, w: rect.width, h: rect.height })
           }}
         >
-          {poster ? <img src={poster} alt="" loading="lazy" draggable={false} /> : null}
+          <CoverMedia item={item} />
           <strong>{item.title}</strong>
           <span className="md-board-meta">
             {raw.sample ? <span>{t('示例数据')}</span> : null}
@@ -45,7 +55,9 @@ function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable })
             {item.scheduledAt && item.status !== 'published' ? <span className="is-time">{relativeDay(item.scheduledAt)}</span> : null}
             {raw.production?.status === 'done' || item.drafts?.article ? <Icon name="pen" size={12} /> : null}
             {item.drafts?.script ? <Icon name="film" size={12} /> : null}
-            {raw.videoProject?.shots?.some(shot => shot.video?.status === 'ready') ? <span>视频片段 · {raw.videoProject.shots.filter(shot => shot.video?.status === 'ready').length}</span> : null}
+            {readyVideos > 0 ? <span>视频片段 · {readyVideos}</span> : shotCount > 0 ? <span>分镜 · {shotCount}</span> : null}
+            {audioCount > 0 ? <span>音频 · {audioCount}</span> : null}
+            {!readyVideos && !shotCount && imageCount > 0 ? <span>图片 · {imageCount}</span> : null}
           </span>
         </button>
         <IconButton icon="trash" size={14} label={removeLabel} title={removeUnavailable || removeLabel}
@@ -60,22 +72,14 @@ function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable })
 function Board({ items, onPost, publishing, publicationWritable }) {
   const [over, setOver] = React.useState(null)
   const [removing, setRemoving] = React.useState(false)
+  const [confirmTarget, setConfirmTarget] = React.useState(null)
   const removeUnavailable = item => {
     if (!item.platformPost) return ''
     if (!publicationWritable) return t('发布记录暂不可编辑。')
     return publishing?.isRemovablePlatformPost(item.platformPost) ? '' : t('请先处理发布任务。')
   }
-  const removeCard = async (item, title) => {
-    if (removing || removeUnavailable(item)) return
+  const executeRemove = async (item, title) => {
     const post = item.platformPost
-    if (post) {
-      const message = post.status === 'published' ? t('删除本地发布记录「{title}」？此操作无法撤销。', { title }) : t('删除平台草稿「{title}」？此操作无法撤销。', { title })
-      if (!window.confirm(message)) return
-    } else if (item.publications?.length) {
-      const message = t('删除工作台内容「{title}」？关联的发布记录将显示为独立卡片。', { title })
-      const active = item.publications.some(post => ['scheduled', 'preparing', 'publishing', 'unknown'].includes(post.status))
-      if (!window.confirm(active ? `${message}\n${t('关联的发布任务将继续处理。')}` : message)) return
-    }
     setRemoving(true)
     try {
       if (post) {
@@ -90,7 +94,24 @@ function Board({ items, onPost, publishing, publicationWritable }) {
       setRemoving(false)
     }
   }
+  const removeCard = (item, title) => {
+    if (removing || removeUnavailable(item)) return
+    const post = item.platformPost
+    if (post) {
+      const message = post.status === 'published' ? t('删除本地发布记录「{title}」？此操作无法撤销。', { title }) : t('删除平台草稿「{title}」？此操作无法撤销。', { title })
+      setConfirmTarget({ item, title, message })
+      return
+    }
+    if (item.publications?.length) {
+      const base = t('删除工作台内容「{title}」？关联的发布记录将显示为独立卡片。', { title })
+      const active = item.publications.some(p => ['scheduled', 'preparing', 'publishing', 'unknown'].includes(p.status))
+      setConfirmTarget({ item, title, message: active ? `${base}\n${t('关联的发布任务将继续处理。')}` : base })
+      return
+    }
+    void executeRemove(item, title)
+  }
   return (
+    <>
     <div className="md-board">
       {STATUSES.map((status) => {
         // 还停留在灵感状态的分支只是发散草图，不占看板的位置
@@ -127,6 +148,20 @@ function Board({ items, onPost, publishing, publicationWritable }) {
         )
       })}
     </div>
+    {confirmTarget ? <Dialog title={t('确认删除')} onClose={() => setConfirmTarget(null)} width={420}>
+      <div className="md-form">
+        <p style={{ whiteSpace: 'pre-line' }}>{confirmTarget.message}</p>
+        <div className="md-form-foot">
+          <button type="button" className="md-btn" onClick={() => setConfirmTarget(null)}>{t('取消')}</button>
+          <button type="button" className="md-btn is-danger" disabled={removing} onClick={() => {
+            const target = confirmTarget
+            setConfirmTarget(null)
+            void executeRemove(target.item, target.title)
+          }}>{t('确认删除')}</button>
+        </div>
+      </div>
+    </Dialog> : null}
+    </>
   )
 }
 
@@ -188,11 +223,12 @@ function Table({ items, onPost }) {
 
 function ContentBody({ records, PlatformPost, publishing, publicationWritable = false }) {
   const [mode, setMode] = React.useState('board')
+  const [mediaFilter, setMediaFilter] = React.useState('all')
   const [selection, setSelection] = React.useState(null)
   const [pending, setPending] = React.useState({ dirty: false, busy: false })
   const [creating, setCreating] = React.useState(false)
   const requestedPost = useDesk(s => s.contentPost)
-  const items = useContentItems(records)
+  const items = useContentItems(records, mediaFilter)
   const query = useDesk(s => s.query)
   const counts = STATUSES.map(s => items.filter(i => i.status === s && !(i.parentId && s === 'idea')).length)
   const drafts = items.filter(i => i.platformPost || i.production?.status === 'done' || i.drafts?.article || i.drafts?.script).length
@@ -222,6 +258,7 @@ function ContentBody({ records, PlatformPost, publishing, publicationWritable = 
         ].join(' · ')}</p></div>
         <span style={{ flex: 1 }} />
         <label className="md-search"><Icon name="search" size={15} /><input value={query} onChange={e => setDesk({ query: e.target.value })} placeholder={t('搜索标题、标签、平台')} aria-label={t('搜索内容')} /></label>
+        <Segmented label={t('内容形态')} value={mediaFilter} onChange={setMediaFilter} options={[{ value: 'all', label: t('全部') }, { value: 'video', label: t('视频') }, { value: 'image', label: t('图文') }, { value: 'audio', label: t('音频') }]} />
         <Segmented label={t('显示方式')} value={mode} onChange={setMode} options={[{ value: 'board', label: t('看板') }, { value: 'table', label: t('表格') }]} />
         {PlatformPost ? <button type="button" className="md-btn is-primary" onClick={() => setCreating(true)}>{t('新建发布草稿')}</button> : null}
       </header>

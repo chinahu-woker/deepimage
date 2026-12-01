@@ -4,7 +4,11 @@
   "type": "module",
   "scripts": {
     "build:client": "npm --prefix dist/media-desk-integration run build:client",
-    "pack:plugin": "npm --prefix dist/media-desk-integration run pack:plugin"
+    "pack:plugin": "npm --prefix dist/media-desk-integration run pack:plugin",
+    "test:integrations": "node --test tests/*.test.*",
+    "check:mobile": "npm --prefix mobile-remote run check && npm --prefix mobile-remote run test:owner",
+    "check:website": "pnpm --dir website exec tsc --noEmit",
+    "check": "npm run test:integrations && npm --prefix dist/media-desk-integration run test:core && npm run check:mobile && npm run check:website"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
