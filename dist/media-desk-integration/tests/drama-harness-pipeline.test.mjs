@@ -9,6 +9,7 @@ import { buildDramaStagePrompt } from '../media-desk/src/creative-drama-prompts.
 import { diagnoseShotRouteFailure, groupStoryboardShots, planSplitWindows, VIDEO_REFERENCE_MAX_BYTES } from '../media-desk/src/creative-video-splitter.js'
 import { createCreativeVideoTools } from '../media-desk/src/creativeVideoTools.js'
 import { Store } from '../media-desk/src/store.js'
+import { shouldDelegateDramaToHarness } from '../media-desk/src/harness-delegate.js'
 import { registerWorkbenchTools } from '../media-desk/src/workbench-tools.js'
 
 test('groupStoryboardShots groups 60 drama shots by scene and caps each group size', () => {
@@ -232,4 +233,17 @@ test('Harness native workbench_drama_pipeline and agentTools expose 4-stage pipe
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('shouldDelegateDramaToHarness routes short-drama and video-remake requests to Harness without /harness prefix', () => {
+  assert.equal(shouldDelegateDramaToHarness({
+    message: '分析原片的画面、口播和剪辑节奏，围绕原片主题设计一条原创视频的可编辑仿拍分镜。',
+    item: { materials: [{ kind: 'video', title: '300秒原片.mp4', bytes: 35_822_067 }] },
+  }), true)
+  assert.equal(shouldDelegateDramaToHarness({
+    message: '帮我做一个末日短剧，先生成剧本再设计人物环境最后分镜',
+  }), true)
+  assert.equal(shouldDelegateDramaToHarness({
+    message: '接下来有什么排期？',
+  }), false)
 })

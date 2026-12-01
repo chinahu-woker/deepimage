@@ -2246,8 +2246,8 @@ window.__ModuleLoader__.load({
         }, [props.gatewayRequest])
         return h('div', { className: screen === 'gateway' ? 'operation-shell is-model-config' : 'operation-shell' },
           h('style', null, `
-            .operation-shell{max-width:760px;color:var(--dsw-alias-label-primary,inherit);font:var(--dsw-font-s-14,14px/22px sans-serif)}
-            .operation-shell.is-model-config{height:100%;max-height:100dvh;display:flex;flex-direction:column}
+            .operation-shell{max-width:960px;color:var(--dsw-alias-label-primary,#1b2230);font:var(--dsw-font-s-14,14px/22px sans-serif)}
+            .operation-shell.is-model-config{max-width:760px;height:100%;max-height:100dvh;display:flex;flex-direction:column}
             .is-model-config > .operation-backbar{flex:none}
             .operation-model-config:not([hidden]),.operation-model-config > .media-settings,.operation-model-config [role=tabpanel]:not([hidden]),.operation-model-config .media-section{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
             .operation-model-config > .media-settings{overflow-y:auto}
@@ -2265,25 +2265,95 @@ window.__ModuleLoader__.load({
               .operation-model-config .media-heading{margin-bottom:6px}
               .operation-model-config .model-catalog-filters{margin-block:6px}
             }
-            .operation-landing{padding:24px}.operation-landing h2,.operation-landing p{margin:0}.operation-landing h2{font-size:24px;line-height:32px;letter-spacing:-.02em}
-            .operation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:28px}.operation-card{display:flex;flex-direction:column;min-width:0;padding:0;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:16px;overflow:hidden;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;text-align:left;font:inherit;cursor:pointer;transition:border-color .18s,transform .18s,box-shadow .18s}.operation-card:hover{border-color:var(--dsw-alias-label-secondary,#888);transform:translateY(-2px);box-shadow:0 10px 24px #00000016}.operation-card:active{transform:translateY(0)}.operation-card:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px}
-            .operation-poster{display:block;width:100%;aspect-ratio:1.35;object-fit:cover;background:#171c2f}.operation-copy{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px}.operation-copy strong{display:block;font-size:16px;line-height:24px}.operation-copy span{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px;line-height:19px}.operation-arrow{flex:none;font-size:18px;color:var(--dsw-alias-label-secondary,#6b7280)}
-            .operation-manage{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:18px 20px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:14px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;text-align:left;font:inherit;cursor:pointer}.operation-manage:hover{border-color:var(--dsw-alias-label-secondary,#888)}.operation-manage:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px}.operation-manage strong,.operation-manage small{display:block}.operation-manage strong{font-size:16px}.operation-manage small{margin-top:3px;color:var(--dsw-alias-label-secondary,#6b7280);font-size:12px}
+            .operation-landing{padding:28px 28px 40px}.operation-landing h2,.operation-landing p{margin:0}.operation-landing-head{margin-bottom:24px}.operation-landing h2{font-size:26px;font-weight:500;line-height:34px;letter-spacing:-.03em;color:var(--dsw-alias-label-primary,#1b2230)}.operation-landing-sub{margin-top:6px!important;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#5f6776)}
+            .operation-bento{display:grid;grid-template-columns:1.06fr 1fr 1fr;grid-template-rows:224px 212px;gap:16px}
+            .operation-bento:not(.has-workbench) .operation-card-mgmt{grid-column:2 / 4}
+            .operation-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;min-width:0;padding:24px 26px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-primary,#1b2230) 6%,transparent);border-radius:22px;overflow:hidden;background:var(--dsw-alias-bg-layer-1,#ffffff);color:var(--dsw-alias-label-primary,#1b2230);text-align:left;font:inherit;cursor:pointer;box-shadow:0 2px 10px -4px rgba(15,23,42,.05);transition:transform .28s cubic-bezier(.22,1,.36,1),box-shadow .28s cubic-bezier(.22,1,.36,1),border-color .28s cubic-bezier(.22,1,.36,1)}
+            .operation-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--dsw-alias-label-primary,#1b2230) 12%,transparent);box-shadow:0 20px 44px -26px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.04)}
+            .operation-card:active{transform:translateY(0)}.operation-card:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px}
+            .operation-card-tall{grid-column:1 / 2;grid-row:1 / 3;background:var(--dsw-alias-bg-layer-1,#eef0f4);color:var(--dsw-alias-label-primary,#1b2230)}
+            .operation-card-wide{grid-column:2 / 4;grid-row:1 / 2;background:var(--dsw-alias-bg-layer-1,#f1f3f6);color:var(--dsw-alias-label-primary,#1b2230)}
+            .operation-art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;transition:transform .7s cubic-bezier(.22,1,.36,1)}
+            body[data-ds-dark-theme] .operation-art{filter:invert(.91) hue-rotate(180deg) brightness(.88) contrast(1.06);opacity:.78}
+            .operation-card:hover .operation-art{transform:scale(1.035)}
+            .operation-art-tall{object-position:center 44%}.operation-art-wide{object-position:right center}
+            .operation-veil{position:absolute;inset:0;z-index:1;pointer-events:none;--op-surface:var(--dsw-alias-bg-layer-1,#ffffff)}
+            .operation-veil-tall{background:linear-gradient(180deg,color-mix(in srgb,var(--op-surface) 64%,transparent) 0%,transparent 24%,transparent 54%,color-mix(in srgb,var(--op-surface) 86%,transparent) 76%,color-mix(in srgb,var(--op-surface) 97%,transparent) 100%)}
+            .operation-veil-wide{background:linear-gradient(90deg,color-mix(in srgb,var(--op-surface) 95%,transparent) 0%,color-mix(in srgb,var(--op-surface) 82%,transparent) 40%,color-mix(in srgb,var(--op-surface) 22%,transparent) 64%,transparent 82%)}
+            .operation-z{position:relative;z-index:2}
+            .operation-micro-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%}
+            .operation-micro{font-size:10.5px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#8f97a6);opacity:.82;font-variant-numeric:tabular-nums}
+            .operation-card-tall strong,.operation-card-wide strong{display:block;font-size:21px;font-weight:500;line-height:1.28;letter-spacing:-.025em;color:var(--dsw-alias-label-primary,#1b2230)}
+            .operation-card-sq strong{display:block;font-size:16px;font-weight:500;line-height:1.35;letter-spacing:-.02em;color:var(--dsw-alias-label-primary,#1b2230)}
+            .operation-desc{display:block;margin-top:7px;font-size:13px;line-height:1.58;color:var(--dsw-alias-label-secondary,#5f6776)}
+            .operation-tall-bottom{margin-top:auto;width:100%}
+            .operation-wide-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;width:100%}
+            .operation-wide-copy{max-width:265px}
+            .operation-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin-top:16px}
+            .operation-foot-label{font-size:12px;color:var(--dsw-alias-label-secondary,#5f6776)}
+            .operation-foot-link{font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary,#1b2230)}
+            .operation-orb{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:color-mix(in srgb,var(--dsw-alias-label-primary,#1b2230) 7%,transparent);color:var(--dsw-alias-label-primary,#1b2230);font-size:14px;line-height:1;flex:none;transition:background .2s cubic-bezier(.22,1,.36,1),transform .24s cubic-bezier(.22,1,.36,1)}
+            .operation-orb.is-lg{width:38px;height:38px;font-size:15px}
+            .operation-orb-glass{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent);color:var(--dsw-alias-label-primary,#1b2230);border:1px solid color-mix(in srgb,var(--dsw-alias-label-primary,#1b2230) 8%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 2px 8px rgba(15,23,42,.08)}
+            .operation-card:hover .operation-orb{background:color-mix(in srgb,var(--dsw-alias-label-primary,#1b2230) 13%,transparent);transform:translate(1px,-1px)}
+            .operation-card:hover .operation-orb-glass{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 95%,transparent)}
+            .operation-center-orb{display:flex;align-items:center;justify-content:center;flex:1;padding:6px 0}
+            .operation-card-center .operation-center-copy{text-align:center;width:100%}.operation-card-center .operation-desc{margin-top:4px;font-size:12px}
+            .operation-arrow{flex:none;font-size:14px;color:#8f97a6;transition:transform .22s cubic-bezier(.22,1,.36,1),color .22s}
+            .operation-card:hover .operation-arrow{color:var(--dsw-alias-label-primary,#1b2230);transform:translate(1.5px,-1.5px)}
             .operation-backbar{padding:24px 24px 0}.operation-back{padding:6px 0;border:0;background:none;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;cursor:pointer}.operation-back:hover{color:var(--dsw-alias-label-primary,inherit)}.operation-back:focus-visible{outline:2px solid var(--dsw-alias-brand-text,#4263d9);outline-offset:3px;border-radius:2px}
             .operation-management{padding:24px}.operation-management h2{margin:0;font-size:24px;line-height:32px}.operation-management .media-update{margin-top:20px;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,#ddd);border-radius:12px}.operation-management .media-update-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.operation-management .media-update p{margin:6px 0 0;color:var(--dsw-alias-label-secondary,#6b7280);font-size:13px;line-height:20px}.operation-management .media-form-button{flex-shrink:0;white-space:nowrap;padding:8px 14px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit}.operation-management .media-form-button:disabled{opacity:.5;cursor:not-allowed}.operation-management .media-form-primary{background:var(--dsw-alias-brand-primary,#4d6bfe);border-color:transparent;color:white}.operation-management .media-release-notes{margin-top:16px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l3,#ddd)}.operation-management .media-release-notes pre{font:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.operation-management .media-release-notes a{font-size:13px;color:var(--dsw-alias-brand-text,#4263d9)}.operation-management .media-update-message{overflow-wrap:anywhere;white-space:pre-wrap}
-            @media(max-width:520px){.operation-landing{padding:16px}.operation-backbar{padding:16px 16px 0}.operation-grid{grid-template-columns:1fr;gap:12px;margin-top:20px}.operation-poster{aspect-ratio:1.8}}
+            @media(max-width:740px){.operation-landing{padding:20px}.operation-backbar{padding:16px 16px 0}.operation-bento{grid-template-columns:1fr;grid-template-rows:auto;gap:14px}.operation-card-tall,.operation-card-wide,.operation-bento:not(.has-workbench) .operation-card-mgmt{grid-column:auto;grid-row:auto}.operation-card-tall{min-height:320px}.operation-card-wide{min-height:200px}.operation-card-sq{min-height:176px}}
             @media(max-width:360px){.operation-management{padding:16px}.operation-management .media-update-head{align-items:flex-start;flex-direction:column}}
-            @media(prefers-reduced-motion:reduce){.operation-card{transition:none}}
+            @media(prefers-reduced-motion:reduce){.operation-card,.operation-art,.operation-orb,.operation-arrow{transition:none}}
           `),
           h('section', { className: 'operation-landing', hidden: screen !== 'home' },
-            h('h2', null, '工具'),
-            h('div', { className: 'operation-grid' },
-              ...[['gateway', '模型配置', posters.gateway], ['mobile', '手机绑定', posters.mobile]].map(([key, title, image]) =>
-                h('button', { key, type: 'button', className: 'operation-card', onClick: () => open(key) },
-                  h('img', { className: 'operation-poster', src: image, alt: '', draggable: false }),
-                  h('div', { className: 'operation-copy' }, h('div', null, h('strong', null, title)), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗'))))),
-            props.WorkbenchSettings && h('button', { type: 'button', className: 'operation-manage', onClick: () => open('workbench') }, h('div', null, h('strong', null, '工作台设置')), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗')),
-            h('button', { type: 'button', className: 'operation-manage', onClick: () => open('management') }, h('div', null, h('strong', null, '插件管理')), h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗'))),
+            h('div', { className: 'operation-landing-head' },
+              h('h2', null, '工具'),
+              h('p', { className: 'operation-landing-sub' }, '模型、移动端协同与工作台核心配置')),
+            h('div', { className: props.WorkbenchSettings ? 'operation-bento has-workbench' : 'operation-bento' },
+              h('button', { type: 'button', className: 'operation-card operation-card-tall', onClick: () => open('gateway') },
+                h('img', { className: 'operation-art operation-art-tall', src: posters.toolGateway || posters.gateway, alt: '', draggable: false }),
+                h('span', { className: 'operation-veil operation-veil-tall', 'aria-hidden': true }),
+                h('div', { className: 'operation-micro-row operation-z' },
+                  h('span', { className: 'operation-micro' }, '01 /'),
+                  h('span', { className: 'operation-micro' }, 'Model Engine')),
+                h('div', { className: 'operation-tall-bottom operation-z' },
+                  h('strong', null, '模型配置'),
+                  h('span', { className: 'operation-desc' }, '统一管理对话、图像、视频与语音生成模型，切换渠道与状态。'),
+                  h('div', { className: 'operation-foot' },
+                    h('span', { className: 'operation-foot-label' }, '模型与渠道'),
+                    h('span', { className: 'operation-orb operation-orb-glass', 'aria-hidden': true }, '↗')))),
+              h('button', { type: 'button', className: 'operation-card operation-card-wide', onClick: () => open('mobile') },
+                h('img', { className: 'operation-art operation-art-wide', src: posters.toolMobile || posters.mobile, alt: '', draggable: false }),
+                h('span', { className: 'operation-veil operation-veil-wide', 'aria-hidden': true }),
+                h('div', { className: 'operation-wide-top operation-z' },
+                  h('div', { className: 'operation-wide-copy' },
+                    h('strong', null, '手机绑定'),
+                    h('span', { className: 'operation-desc' }, '扫码配对移动端，随时远程查看任务并下发创作指令。')),
+                  h('span', { className: 'operation-micro' }, '02 /')),
+                h('div', { className: 'operation-foot operation-z' },
+                  h('span', { className: 'operation-foot-label' }, '移动端协同'),
+                  h('span', { className: 'operation-orb operation-orb-glass', 'aria-hidden': true }, '↗'))),
+              props.WorkbenchSettings && h('button', { type: 'button', className: 'operation-card operation-card-sq', onClick: () => open('workbench') },
+                h('div', { className: 'operation-micro-row' },
+                  h('span', { className: 'operation-micro' }, 'Workspace'),
+                  h('span', { className: 'operation-micro' }, '03 /')),
+                h('div', { style: { marginTop: 18 } },
+                  h('strong', null, '工作台设置'),
+                  h('span', { className: 'operation-desc' }, '输出目录、画幅与默认偏好。')),
+                h('div', { className: 'operation-foot' },
+                  h('span', { className: 'operation-foot-link' }, '进入设置'),
+                  h('span', { className: 'operation-arrow', 'aria-hidden': true }, '↗'))),
+              h('button', { type: 'button', className: 'operation-card operation-card-sq operation-card-center operation-card-mgmt', onClick: () => open('management') },
+                h('div', { className: 'operation-micro-row' },
+                  h('span', { className: 'operation-micro' }, 'Plugins'),
+                  h('span', { className: 'operation-micro' }, props.WorkbenchSettings ? '04 /' : '03 /')),
+                h('div', { className: 'operation-center-orb' },
+                  h('span', { className: 'operation-orb is-lg', 'aria-hidden': true }, '↗')),
+                h('div', { className: 'operation-center-copy' },
+                  h('strong', null, '插件管理'),
+                  h('span', { className: 'operation-desc' }, '版本与扩展状态管理'))))),
           screen !== 'home' && h('div', { className: 'operation-backbar' }, h('button', { type: 'button', className: 'operation-back', onClick: () => setScreen(screen === 'gateway' && returnToMobile ? 'mobile' : 'home') }, screen === 'gateway' && returnToMobile ? '← 返回手机绑定' : '← 返回 deepOperation')),
           screen === 'mobile' && h(MobileBinding, { mediaForm: props.form, onLogin: () => open('gateway', true) }),
           visited.includes('gateway') && h('div', { className: 'operation-model-config', hidden: screen !== 'gateway' }, h(MediaSettings, { ...props, title: '模型配置', showManagement: false, loginRequest })),

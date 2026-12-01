@@ -1814,7 +1814,21 @@ export class CreativeRuns {
             }
             const previous = draft.references || []
             const changed = await generationMaterials(this.store,state,itemId,ids,previous.filter(isGenerationMaterial))
+            const keptIds = new Set(changed.map(row => row.id))
+            const removedIds = new Set(previous.filter(isGenerationMaterial).map(row => row.id).filter(id => !keptIds.has(id)))
             draft.references = [...previous.filter(row=>!isGenerationMaterial(row)),...changed]
+            if (removedIds.size && draft.shotReferences) {
+              for (const [number, rows] of Object.entries(draft.shotReferences)) {
+                const shotStep = draft.steps.find(row => String(row.number) === number)
+                if (!shotStep || !editableSteps.has(shotStep.status)) continue
+                const filtered = (rows || []).filter(row => !removedIds.has(row.id))
+                if (filtered.length === draft.references.length && filtered.every((row, idx) => row.id === draft.references[idx]?.id)) {
+                  delete draft.shotReferences[number]
+                } else {
+                  draft.shotReferences[number] = filtered
+                }
+              }
+            }
             continue
           }
           const step = draft.steps.find(row => String(row.number) === target)

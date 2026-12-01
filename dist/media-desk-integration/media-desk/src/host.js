@@ -116,7 +116,7 @@ import { localizeSamples, samplesNeedLocale } from './seed.js'
 import { chatKey, conversationCursor, trimConversation, inConversation, findTurnAnswer, linkProjectTurn, matchesTaskDestination, projectTaskRecord } from './project-chat.js'
 
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
-const OPERATION_ART = new Set(['mobile-binding-cover.webp', 'gateway.jpg', 'workspace.jpg', 'platform-xiaohongshu.jpg', 'platform-douyin.jpg', 'login-glass-ribbon.webp', 'login-glass-ribbon.mp4'])
+const OPERATION_ART = new Set(['mobile-binding-cover.webp', 'gateway.jpg', 'workspace.jpg', 'tool-model-engine.jpg', 'tool-mobile-sync.jpg', 'platform-xiaohongshu.jpg', 'platform-douyin.jpg', 'login-glass-ribbon.webp', 'login-glass-ribbon.mp4'])
 const MAX_JSON = 4_000_000
 const MIME = { ...DOCUMENT_TYPES, '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aac': 'audio/aac', '.flac': 'audio/flac', '.pcm': 'application/octet-stream' }
 const UPLOAD_EXT = { ...Object.fromEntries(Object.entries(MIME).filter(([ext]) => !['.jpeg', '.opus', '.pcm', '.markdown', '.lrc', '.json'].includes(ext)).map(([ext, type]) => [type, ext])), 'audio/x-wav': '.wav', 'audio/x-m4a': '.m4a' }

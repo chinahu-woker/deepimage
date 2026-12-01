@@ -32,7 +32,7 @@ import { prepareProjectHandoff } from './freecut-handoff.js'
 import { prepareRoughCut } from './freecut-rough-cut.js'
 import { captureFreeCutAudio } from './freecut-soundtrack.js'
 import { prepareFreeCutVideoEdit } from './freecut-video-edit.js'
-import { explicitHarness } from './harness-delegate.js'
+import { explicitHarness, shouldDelegateDramaToHarness } from './harness-delegate.js'
 import { bindHarnessTurn } from './harness-sessions.js'
 import { tr } from './i18n.js'
 import { saveConversationIdea, videoScriptTarget } from './idea-create.js'
@@ -368,6 +368,44 @@ export function createChatTurnRouter({
     const toolRequest = workflowRunner && !directNode && !failedTarget && !body.timeline && !body.resumeFrom && !guidance && !explicitHarness(message)
       ? await readShotRouteInstructions(desk, withoutSourceSearch(maskMentions(message, requestMentions), sourceRequest)) : undefined
 
+    if (harness && !nativeCaller && !body.timeline && !body.resumeFrom && !guidance && !explicitHarness(message) &&
+        shouldDelegateDramaToHarness({ message, materials: body.materials || requestMentions.map(m => m.material).filter(Boolean), item: planItem, body })) {
+      const state = await store.read()
+      const prior = findTurnAnswer(state.chat, focusId, body.turnId, body.threadId)
+      if (prior) return { state, answer: prior }
+      const item = state.items.find(row => row.id === focusId)
+      const turn = await resolveTurn(ctx, store, desk, body.turn, loadCreativeSkill)
+      const history = state.chat.filter(row => !row.taskRecord && inConversation(row, focusId, body.threadId))
+      const mats = turnMaterials(store, state, focusId, body.materialIds)
+      const result = await harness({
+        projectId: focusId,
+        threadId: body.threadId,
+        message,
+        selection: turn?.models?.text || modelInfo(ctx),
+        canvasId: body.canvasId || selection?.canvasId || item?.videoProject?.toonflow?.canvasId,
+        references: creativeMaterialContext({ creativeReferences: mats }),
+        materials: mats,
+        history,
+        turnId: body.turnId,
+        signal,
+      })
+      const at = new Date().toISOString()
+      const answer = {
+        id: newId('c'), role: 'assistant', at, itemId: focusId, threadId: body.threadId, turnId: body.turnId,
+        text: result.reply, engine: result.engine, receipts: result.receipts || [],
+        ...(result.errors?.length && { errors: result.errors }),
+        ...(result.sessionId && { harnessSessionId: result.sessionId }),
+        ...(result.interrupted && { interrupted: true }),
+      }
+      const saved = await store.mutate('Harness 创作对话', draft => {
+        if (findTurnAnswer(draft.chat, focusId, body.turnId, body.threadId)) return draft
+        draft.chat.push({ id: newId('c'), role: 'user', at, itemId: focusId, threadId: body.threadId, turnId: body.turnId, text: stateObj.rawMessage || message }, answer)
+        draft.chat = trimConversation(draft.chat, answer)
+        return draft
+      }, { undoable: false })
+      return { state: saved, answer }
+    }
+
     let intent = toolRequest && !toolRequest.inspectOnly &&
       (sourceIntent || videoCreationIntent(toolRequest.remainder) || (['inspiration', 'reference'].includes(body.workflow) && 'draft'))
     const planContext = {
@@ -593,7 +631,8 @@ export function createChatTurnRouter({
     const previousProject = !focusId && turnId && state.items.find(row => row.creationRequestId === 'creative-home:' + turnId)
     const previous = previousProject && findTurnAnswer(state.chat, previousProject.id, turnId)
     if (previous) return { state, answer: previous, openProjectId: previousProject.id }
-    const toolRequest = !focusId && workflowRunner && !explicitHarness(message)
+    const delegateDramaHome = !focusId && harness && !explicitHarness(message) && shouldDelegateDramaToHarness({ message, materials })
+    const toolRequest = !focusId && workflowRunner && !explicitHarness(message) && !delegateDramaHome
       ? await readShotRouteInstructions(desk, withoutSourceSearch(musicVideoIntent(message) ? musicVideoRequestText(message) : message, sourceRequest)) : undefined
     const batch = toolRequest && !toolRequest.inspectOnly && !imageVideoIntent(toolRequest.remainder) && creativeBatchIntent(toolRequest.remainder)
     const creativeIntent = toolRequest && !toolRequest.inspectOnly && (sourceIntent || videoCreationIntent(toolRequest.remainder) ||
@@ -657,7 +696,7 @@ export function createChatTurnRouter({
     }
     const wasDown = modelStatus.ok === false
     if (!plan) try {
-      if (explicitHarness(message)) {
+      if (explicitHarness(message) || delegateDramaHome) {
         plan = await delegate()
       } else if (createFromContext || scriptUrl) {
         const context = history.slice(-8).map(row => ({ role: row.role, text: row.text }))

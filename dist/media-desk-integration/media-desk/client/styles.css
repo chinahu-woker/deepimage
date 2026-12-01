@@ -422,13 +422,16 @@ button.md-receipt:hover { transform: translateX(2px); }
 .md-platform-links { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px 0; }
 .md-platform-links button { color: var(--ink2); font-size: 11px; line-height: 18px; }
 .md-platform-links button:hover { color: var(--ink); text-decoration: underline; }
-.md-account-page > .xhs-workspace { max-width: none; padding: 16px 28px 40px; font-family: var(--dsw-font-family); }
-.md-account-page .unified-toolbar { margin: 24px 0 16px; }
+.md-account-page { background: color-mix(in srgb, var(--ink) 3.5%, var(--bg)); }
+.md-account-page > .xhs-workspace { max-width: 960px; padding: 20px 28px 44px; font-family: var(--dsw-font-family); }
+.md-account-page .unified-toolbar { margin: 22px 0 18px; }
 .md-account-page .unified-button.primary { background: var(--primary); border-color: transparent; color: var(--on-primary); }
-.md-account-page .unified-button, .md-account-page .unified-filter select { border-radius: var(--r-md); }
-.md-account-page .unified-list.accounts { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-.md-account-page .unified-account-card { background: var(--card); border-color: var(--line); border-radius: var(--r-lg); }
-.md-account-page .unified-empty { background: var(--card); border-color: var(--line); border-radius: var(--r-lg); }
+.md-account-page .unified-button { border-radius: 999px; padding: 7px 16px; }
+.md-account-page .unified-filter select { border-radius: var(--r-md); }
+.md-account-page .unified-list.accounts { grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.md-account-page .unified-account-card { background: var(--card); border-color: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 22px; }
+.md-account-page .unified-empty { background: var(--card); border-color: var(--line); border-radius: 22px; }
+.md-integrated-panel:has(.operation-landing:not([hidden])) { background: color-mix(in srgb, var(--ink) 3.5%, var(--bg)); }
 .md-page-head, .md-section-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-bottom: 22px; }
 .md-section-head { margin-top: 36px; margin-bottom: 14px; }
 .md-root .md-page-head h1 { font-size: 34px; line-height: 44px; font-weight: 300; letter-spacing: -.015em; }
