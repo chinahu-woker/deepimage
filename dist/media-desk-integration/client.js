@@ -135,8 +135,8 @@ window.__ModuleLoader__.load({
       }
       return true
     }
-    function managedChatRoute(profile) {
-      return profile && (profile.baseURL === `${newApiBase}/v1` || (profile.api === 'anthropic-messages' && profile.baseURL === newApiBase) || (profile.api === 'google-generative-ai' && profile.baseURL === newApiBase + '/v1beta')) && /^DEEPIMAGE_NEWAPI_[1-9]\d*$/.test(profile.apiKeyEnv || '')
+    function managedChatRoute(profile, userId) {
+      return profile && (profile.baseURL === `${newApiBase}/v1` || (profile.api === 'anthropic-messages' && profile.baseURL === newApiBase) || (profile.api === 'google-generative-ai' && profile.baseURL === newApiBase + '/v1beta')) && profile.apiKeyEnv === `DEEPIMAGE_NEWAPI_${userId}`
     }
     function chatModelMetadata(item) {
       const sources = [item, item._deepImageModel].filter(source => source && typeof source === 'object')
@@ -177,17 +177,15 @@ window.__ModuleLoader__.load({
       const previousModels = new Map()
       for (const route of chatRoutes) {
         const profile = providers[chatRouteId(userId, route.id)]
-        if (managedChatRoute(profile)) for (const m of profile.models || []) previousModels.set(m.id, m)
+        if (managedChatRoute(profile, userId)) for (const m of profile.models || []) previousModels.set(m.id, m)
       }
       const ops = []
       let count = 0
       for (const route of chatRoutes) {
         const id = chatRouteId(userId, route.id)
-        const existing = providers[id]
-        if (existing && (!managedChatRoute(existing) || existing.apiKeyEnv !== `DEEPIMAGE_NEWAPI_${userId}`)) {
-          if (remove) continue
-          throw new Error(`对话模型服务商 ${id} 已被占用，请先更换其名称。`)
-        }
+        const stored = providers[id]
+        const existing = managedChatRoute(stored, userId) ? stored : undefined
+        if (remove && !existing) continue
         const list = chatModels.filter(item => nativeChatRoute(item)?.id === route.id)
         const remaining = new Map(list.map(item => [item.model_name, item]))
         count += remaining.size
@@ -198,8 +196,8 @@ window.__ModuleLoader__.load({
         }
         // Reuse an explicit route when it already serves this exact account, protocol and model.
         for (const [manualId, profile] of Object.entries(providers)) {
-          if (!remaining.size || /^deepimage-newapi-/.test(manualId) || !managedChatRoute(profile) ||
-              profile.apiKeyEnv !== 'DEEPIMAGE_NEWAPI_' + userId || (profile.api || 'openai-completions') !== route.api || !Array.isArray(profile.models)) continue
+          if (!remaining.size || /^deepimage-newapi-/.test(manualId) || !managedChatRoute(profile, userId) ||
+              (profile.api || 'openai-completions') !== route.api || !Array.isArray(profile.models)) continue
           let used = false
           const models = profile.models.map(model => {
             const item = remaining.get(model.id)
@@ -214,7 +212,7 @@ window.__ModuleLoader__.load({
           const previous = new Map((existing?.models || []).map(model => [model.id, model]))
           const models = [...remaining.values()].map(item => updatedModel(previous.get(item.model_name) || previousModels.get(item.model_name), item))
           ops.push({ op: 'set', path: ['providers', id], value: { displayName: route.displayName, defaultContextWindow: 32768, defaultMaxTokens: 4096, timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...existing, apiKeyEnv: `DEEPIMAGE_NEWAPI_${userId}`, baseURL: newApiBase + route.path, api: route.api, models } })
-        } else if (existing) ops.push({ op: 'unset', path: ['providers', id] })
+        } else if (stored) ops.push({ op: 'unset', path: ['providers', id] })
       }
       return { ops, count }
     }
@@ -349,7 +347,10 @@ window.__ModuleLoader__.load({
       const previousDetails = current.newApiAccount?.id === userId ? current.newApiAccount.modelDetails : undefined
       const currentNames = new Set([
         ...['imageProviders', 'videoProviders', 'audioProviders'].flatMap(key => (current[key] || []).filter(p => p.id.startsWith(prefix)).map(p => p.model)),
-        ...chatRoutes.flatMap(r => (modelSnapshot.value?.providers?.[chatRouteId(userId, r.id)]?.models || []).map(m => m.id)),
+        ...chatRoutes.flatMap(route => {
+          const profile = modelSnapshot.value?.providers?.[chatRouteId(userId, route.id)]
+          return managedChatRoute(profile, userId) ? (profile.models || []).map(model => model.id) : []
+        }),
       ])
       if (eligible.some(item => currentNames.has(item.model_name) && !item.supported_endpoint_types.length)) {
         throw new Error('中转站仍授权了现有模型，但没有返回其接口类型。已保留上次配置，请稍后重新同步。')
@@ -382,7 +383,7 @@ window.__ModuleLoader__.load({
       const routes = modelSnapshot.value?.providers || {}
       for (const [id, profile] of Object.entries(routes)) {
         const owner = /^deepimage-newapi-([1-9]\d*)-(?:chat|responses|anthropic|gemini)$/.exec(id)?.[1]
-        if (owner && managedChatRoute(profile) && profile.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + owner && profile.apiKeyEnv !== ref) {
+        if (owner && managedChatRoute(profile, owner) && profile.apiKeyEnv !== ref) {
           chatOps.push({ op: 'unset', path: ['providers', id] })
         }
       }
@@ -392,7 +393,7 @@ window.__ModuleLoader__.load({
       const oldOwners = new Map()
       for (const route of chatRoutes) {
         const id = chatRouteId(userId, route.id)
-        if (routes[id]?.apiKeyEnv === ref && managedChatRoute(routes[id])) {
+        if (managedChatRoute(routes[id], userId)) {
           for (const model of routes[id].models || []) oldOwners.set(model.id, id)
         }
       }
@@ -416,6 +417,9 @@ window.__ModuleLoader__.load({
       }
       const account = { ...newApiAccount(self, status), modelDetails, workflows, catalogVersion: currentCatalogVersion, chatSyncVersion: currentChatSyncVersion, chatRoutesManaged: true }
       if (changes.length && !await modelForm.mutate(changes, modelSnapshot.revision)) throw new Error('对话模型配置已变化，请重新同步。')
+      // The host materializes schema defaults before it returns the saved form.
+      const savedRoutes = changes.length ? modelForm.getSnapshot().value?.providers : null
+      const savedValues = changes.map(op => JSON.stringify(savedRoutes?.[op.path[1]]))
       try {
         if (nextDefault && nextDefault !== before.provider) {
           changedDefault = await hostDefaultForm.mutate([{ op: 'set', path: ['provider'], value: nextDefault }], selection.revision)
@@ -439,7 +443,7 @@ window.__ModuleLoader__.load({
         }
         if (changes.length) {
           const latest = modelForm.getSnapshot()
-          const safe = restore.filter((op, i) => JSON.stringify(latest.value?.providers?.[op.path[1]]) === JSON.stringify(changes[i].value))
+          const safe = restore.filter((op, i) => JSON.stringify(latest.value?.providers?.[op.path[1]]) === savedValues[i])
           if (safe.length && !await modelForm.mutate(safe, latest.revision)) throw new Error('保存过程中其他页面修改了配置，请重新同步以完成更新。')
         }
         throw error
@@ -624,7 +628,7 @@ window.__ModuleLoader__.load({
       for (const route of chatRoutes) {
         const id = chatRouteId(userId, route.id)
         const profile = snapshot.value?.providers?.[id]
-        if (!managedChatRoute(profile) || profile.apiKeyEnv !== `DEEPIMAGE_NEWAPI_${userId}`) continue
+        if (!managedChatRoute(profile, userId)) continue
         if (profile.timeoutMs !== undefined && profile.streamIdleTimeoutMs !== undefined) continue
         ops.push({ op: 'set', path: ['providers', id], value: { timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...profile } })
       }

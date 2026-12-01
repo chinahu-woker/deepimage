@@ -27,7 +27,10 @@ const modelForm = {
   getSnapshot: () => ({ status: 'ready', writable: true, revision: modelRevision, value: { providers } }),
   async mutate(ops, rev) {
     if (rev !== modelRevision) return false
-    for (const op of ops) op.op === 'unset' ? delete providers[op.path[1]] : providers[op.path[1]] = op.value
+    for (const op of ops) {
+      if (op.op === 'unset') delete providers[op.path[1]]
+      else providers[op.path[1]] = { defaultInput: ['text'], headers: {}, ...op.value }
+    }
     modelRevision++; return true
   },
 }
@@ -44,12 +47,28 @@ const form = {
 }
 const credentials = { async set() { return { ok: true } } }
 ;(async () => {
+  const conflict = { defaultInput: ['text'], baseURL: 'https://elsewhere.example/v1', apiKeyEnv: 'CUSTOM', headers: { 'X-Previous': 'test' } }
+  providers['deepimage-newapi-43-chat'] = conflict
   await assert.rejects(() => scope.configureNewApi({ access_token: 'a', access_expires_at: 9999999999, user: { id: 43 } }, form, credentials, modelForm), /配置未保存/)
   assert.equal(account.id, 42)
   assert.ok(providers['deepimage-newapi-42-chat'])
-  assert.equal(providers['deepimage-newapi-43-chat'], undefined)
+  assert.deepEqual(providers['deepimage-newapi-43-chat'], conflict)
   assert.equal(providers.untouched.apiKeyEnv, 'CUSTOM')
-  failMedia = false; accountId = 42
+  const concurrentRoute = { ...conflict, displayName: 'Edited on another page' }
+  const concurrentForm = { ...form, async mutate() {
+    await modelForm.mutate([{ op: 'set', path: ['providers', 'deepimage-newapi-43-chat'], value: concurrentRoute }], modelRevision)
+    return false
+  } }
+  await assert.rejects(() => scope.configureNewApi({ access_token: 'a', user: { id: 43 } }, concurrentForm, credentials, modelForm), /配置未保存/)
+  assert.deepEqual(providers['deepimage-newapi-43-chat'], concurrentRoute)
+  assert.ok(providers['deepimage-newapi-42-chat'])
+  failMedia = false
+  await scope.configureNewApi({ access_token: 'a', access_expires_at: 9999999999, user: { id: 43 } }, form, credentials, modelForm)
+  assert.equal(account.id, 43)
+  assert.deepEqual(providers['deepimage-newapi-43-chat'].headers, {})
+  assert.equal(providers['deepimage-newapi-43-chat'].apiKeyEnv, 'DEEPIMAGE_NEWAPI_43')
+  accountId = 42
+  await scope.configureNewApi({ access_token: 'a', access_expires_at: 9999999999, user: { id: 42 } }, form, credentials, modelForm)
   await scope.syncExistingChat({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm)
   assert.equal(originalImage.endpoint, 'https://custom.example/image')
   assert.equal(originalImage.requestBody.custom, true)

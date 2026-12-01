@@ -154,9 +154,21 @@ const items = [
   assert.equal(providerConfig['deepimage-newapi-43-chat'], undefined)
   assert.equal(providerConfig['deepimage-newapi-43-responses'], undefined)
   assert.equal(providerConfig.userexisting.apiKeyEnv, 'USER_KEY')
-  providerConfig['deepimage-newapi-42-chat'] = { baseURL: 'https://elsewhere.example/v1', apiKeyEnv: 'USER_KEY' }
-  await assert.rejects(() => scope.writeChatRoutes(form, 42, items), /已被占用/)
-  delete providerConfig['deepimage-newapi-42-chat']
+  const stale = { baseURL: 'https://elsewhere.example/v1', apiKeyEnv: 'USER_KEY', headers: { 'X-Old': 'private' }, models: [{ id: 'chat-a', name: 'stale' }] }
+  providerConfig['deepimage-newapi-42-chat'] = stale
+  providerConfig['deepimage-newapi-42-gemini'] = { ...stale, baseURL: chat.baseURL, apiKeyEnv: 'DEEPIMAGE_NEWAPI_43' }
+  await scope.writeChatRoutes(form, 42, [], true)
+  assert.equal(providerConfig['deepimage-newapi-42-chat'], stale)
+  for (let pass = 0; pass < 2; pass++) {
+    await scope.writeChatRoutes(form, 42, items)
+    const replacement = providerConfig['deepimage-newapi-42-chat']
+    assert.equal(replacement.baseURL, chat.baseURL)
+    assert.equal(replacement.apiKeyEnv, 'DEEPIMAGE_NEWAPI_42')
+    assert.equal(replacement.headers, undefined)
+    assert.equal(replacement.models[0].name, undefined)
+    assert.equal(providerConfig['deepimage-newapi-42-gemini'], undefined)
+    assert.equal(providerConfig.userexisting.apiKeyEnv, 'USER_KEY')
+  }
   let account = { id: 42, chatSyncVersion: 0, chatRoutesManaged: false }
   let accountRevision = 1, failFinal = true
   const accountForm = {

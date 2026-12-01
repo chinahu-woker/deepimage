@@ -16,7 +16,7 @@
     "app": "0.1.9",
     "desktopConnector": "integrated in dsh-media-generation; not a separate plugin",
     "relay": "0.1.0",
-    "pcPlugin": "0.2.31",
+    "pcPlugin": "0.2.32",
     "flutter": "3.47.7",
     "dart": "3.13.5",
     "androidApplicationId": "app.deepoperation.mobile",
