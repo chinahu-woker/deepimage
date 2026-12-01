@@ -545,7 +545,13 @@ class StudioNewApiClient {
       final status = response.statusCode;
       if (status == 429) {
         stop.complete();
-        throw RemoteApiException('RATE_LIMITED', 'NewAPI rate limit.', status: status);
+        throw RemoteApiException(
+          'RATE_LIMITED',
+          'NewAPI rate limit.',
+          status: status,
+          retryable: true,
+          retryAt: RemoteApiException.retryTime(response.headers['retry-after']),
+        );
       }
       if (management && const {401, 403, 404, 405, 409, 422}.contains(status)) {
         stop.complete();

@@ -6,9 +6,9 @@ The relay console at `https://distance.aikna.cn/admin/` uses New API administrat
 
 # deepOperation 手机远程版 · 本地开发交付
 
-本项目位于独立的 `mobile-remote/` 目录，包含多用户 Relay、电脑内置连接模块以及 Android / iOS App。当前 App 版本为 **0.1.8**，更新内容与分发限制见 [App 更新记录](docs/APP-RELEASES.md)。
+本项目位于独立的 `mobile-remote/` 目录，包含多用户 Relay、电脑内置连接模块以及 Android / iOS App。当前 Android 版本为 **0.1.9**，更新内容与分发限制见 [App 更新记录](docs/APP-RELEASES.md)。
 
-App 0.1.8 shares the Android / iOS fixes described in the [release notes](docs/APP-RELEASES.md). Android updates are distributed through the website; iOS currently uses development signing for registered devices.
+Android 0.1.9 includes the fixes described in the [release notes](docs/APP-RELEASES.md). Android updates are distributed through the website; iOS currently uses development signing for registered devices.
 
 手机通过相同 New API 账号和电脑确认配对；电脑主动连出 WSS，Harness 仍只在本机监听。会话、模型调用、工具执行和审批以电脑为准。Relay 转发上游 Noise 密文，不保存密码、模型 API Key 或聊天正文。首版禁用 P2P/TURN。
 
@@ -18,7 +18,7 @@ App 0.1.8 shares the Android / iOS fixes described in the [release notes](docs/A
 
 - 主插件源码位于 `../dist/media-desk-integration`，手机绑定已合并进此源码。源码版本以该目录的 `package.json` 为准。
 - 手机连接能力已合并到主插件，无需安装第二个电脑插件。
-- Android：官网 [下载中心](https://deepoperation.aikna.cn/downloads) 和应用内检查更新，使用 `app.deepoperation.mobile` 及原有签名，支持保留数据覆盖更新。当前版本的安装包和校验信息在仓库 `../output/DeepOperation-Android-0.1.8-<构建号>/`。
+- Android：官网 [下载中心](https://deepoperation.aikna.cn/downloads) 和应用内检查更新，使用 `app.deepoperation.mobile` 及原有签名，支持保留数据覆盖更新。当前版本的安装包和校验信息在仓库 `../output/DeepOperation-Android-0.1.9-<构建号>/`。
 - iOS：开发签名包位于 `../output/DeepOperation-iOS-0.1.8-<构建号>/`，仅适用于描述文件已登记的设备；尚未开通 TestFlight 或公开安装渠道。
 - 版本依据：`upstream-lock.json`；上游修改以 `overrides/` 明确保存，`upstream/` 是可再生成的本地检出。
 

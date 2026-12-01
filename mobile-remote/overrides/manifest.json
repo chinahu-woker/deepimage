@@ -4235,7 +4235,7 @@
       },
       {
         "path": "app/lib/state/studio_account_state.dart",
-        "sha256": "872c48dde1ba397467d9eaf7737973835c5992aa2bbd88a044576c7d4fcee490"
+        "sha256": "d11e210dc09caf586ca5aaa38c5b214278b861c9505473b4b1cf5220f17d953e"
       },
       {
         "path": "app/lib/state/studio_chat_preview.dart",
@@ -4603,7 +4603,7 @@
       },
       {
         "path": "app/lib/ui/remote/deepoperation_login_sheet.dart",
-        "sha256": "d85f1f5cc205f082933657ad0bc6ea3799267f53b8d585785f7c05425b0e6683"
+        "sha256": "03b5d1f76026b09a6337eefc8fa82ac25f7aaab2d195ab0b60c047a33358681d"
       },
       {
         "path": "app/lib/ui/remote/deepoperation_pair_page.dart",
@@ -4831,7 +4831,7 @@
       },
       {
         "path": "app/lib/ui/studio/studio_newapi.dart",
-        "sha256": "da2b0515aacfc2f9b92614d11136cfdcd3dc15e3c5da3a49811b5e8ff6e70183"
+        "sha256": "0e64d0fc216b4c09a01a808fb895f9482196a5d84cd94ab7eb30d5d8a82c9527"
       },
       {
         "path": "app/lib/ui/studio/studio_page.dart",
@@ -4999,7 +4999,7 @@
       },
       {
         "path": "app/pubspec.yaml",
-        "sha256": "e066070d332cdcb94e72e41841763a9a2ec8a24cb794bf91e09f6ea9668a2d36"
+        "sha256": "3c774275682e6d8c1f2a1720d68fb36443dc006d0d01f696ca02200af88007ae"
       },
       {
         "path": "app/test/chat/activity_disclosure_test.dart",
@@ -5215,7 +5215,7 @@
       },
       {
         "path": "app/test/remote/studio_newapi_test.dart",
-        "sha256": "b27b6368e2bf7c19100dac845b4f5d30db54b6ba8a092c3f360772a405689ce7"
+        "sha256": "0d84ddaa9115c200a75545c58db7d89b7b7be69e0a512e80794311d2c5a2b361"
       },
       {
         "path": "app/test/remote/studio_phone_chat_test.dart",
@@ -5439,7 +5439,7 @@
       },
       {
         "path": "packages/dsh_remote/lib/src/account/remote_account.dart",
-        "sha256": "73635d0e5fc6be6df1f7d9dada412c9d29b62440794a25960b3bd0b1767cd0ab"
+        "sha256": "305aa39864769f738c78bcf21c77b4a73685b065c892a3e3ee630fb2d115f5c2"
       },
       {
         "path": "packages/dsh_remote/lib/src/carrier/tunnel_carrier.dart",
@@ -5447,7 +5447,7 @@
       },
       {
         "path": "packages/dsh_remote/lib/src/server/server_api.dart",
-        "sha256": "ed3ed544afc7898ca24a4edc71a4243db0a3f72a8b9f2cafd5d32ef1b1c08c7c"
+        "sha256": "b966db2d99dd52b3670e8f12b1bc9894202ebc27350b7dd6829e005b6f35e1f3"
       },
       {
         "path": "packages/dsh_remote/lib/src/transport/relay_transport.dart",

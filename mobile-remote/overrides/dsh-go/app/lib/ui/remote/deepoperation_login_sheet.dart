@@ -328,6 +328,7 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
   bool _manageSessions = false;
   bool _showPassword = false;
   String? _error;
+  ({String username, DateTime until})? _loginCooldown;
 
   @override
   void dispose() {
@@ -339,6 +340,12 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
 
   Future<void> _login() async {
     if (_busy) return;
+    final username = _email.text.trim().toLowerCase();
+    final cooldown = _loginCooldown;
+    if (cooldown != null && cooldown.username == username && cooldown.until.isAfter(DateTime.now())) {
+      setState(() => _error = context.l10n.remoteErrTooManyRequests);
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     if (_email.text.trim().isEmpty || (_challenge == null ? _password.text.isEmpty : _code.text.trim().isEmpty)) {
       setState(() => _error = context.l10n.remoteRelayLoginRequired);
@@ -418,8 +425,12 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
       if (!mounted) return;
       final l10n = context.l10n;
       if (e.code == 'NEWAPI_AUTH_FAILED') _password.clear();
-      _code.clear();
+      final rateLimited = e.status == 429 || e.code == 'RATE_LIMITED';
+      if (!rateLimited) _code.clear();
       setState(() {
+        if (rateLimited) {
+          _loginCooldown = (username: username, until: e.retryAt ?? DateTime.now().add(const Duration(minutes: 1)));
+        }
         _manageSessions = studioDirectAccountEnabled && e.code == 'AUTH_SESSION_LIMIT';
         _error = studioDirectAccountEnabled && studioServerUnavailable(e)
             ? l10n.studioModelServerFault
@@ -442,7 +453,7 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
                 'NEWAPI_UNAVAILABLE' || 'STORAGE_UNAVAILABLE' || 'INTERNAL_ERROR' => l10n.deepOperationLoginUnavailable,
                 _ => l10n.remoteErrSignIn,
               };
-        _challenge = null;
+        if (!rateLimited) _challenge = null;
       });
     } on RemoteConnectException catch (e) {
       if (!mounted) return;

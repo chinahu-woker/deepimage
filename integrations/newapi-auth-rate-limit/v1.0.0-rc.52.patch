@@ -1,0 +1,376 @@
+diff --git a/controller/auth_rate_limit_test.go b/controller/auth_rate_limit_test.go
+new file mode 100644
+index 0000000..028a6ac
+--- /dev/null
++++ b/controller/auth_rate_limit_test.go
+@@ -0,0 +1,75 @@
++package controller
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/QuantumNous/new-api/common"
++	"github.com/QuantumNous/new-api/middleware"
++	"github.com/QuantumNous/new-api/model"
++	"github.com/QuantumNous/new-api/service"
++	"github.com/alicebob/miniredis/v2"
++	"github.com/gin-gonic/gin"
++	"github.com/glebarez/sqlite"
++	"github.com/go-redis/redis/v8"
++	"github.com/stretchr/testify/require"
++	"gorm.io/gorm"
++)
++
++func TestAccountRateLimitIsolationFromSameIP(t *testing.T) {
++	previousDB, previousRDB, previousRedis := model.DB, common.RDB, common.RedisEnabled
++	previousEnable, previousCount, previousDuration := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
++	previousGlobal, previousGlobalCount, previousGlobalDuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
++	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
++	require.NoError(t, err)
++	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
++	redisServer := miniredis.RunT(t)
++	rdb := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
++	model.DB, common.RDB, common.RedisEnabled = db, rdb, true
++	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 60
++	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 8, 60
++	t.Cleanup(func() {
++		model.DB, common.RDB, common.RedisEnabled = previousDB, previousRDB, previousRedis
++		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousEnable, previousCount, previousDuration
++		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = previousGlobal, previousGlobalCount, previousGlobalDuration
++		rdb.Close()
++	})
++
++	open := func(name string) *service.AuthBundle {
++		user := model.User{Username: name, AffCode: name, Password: "unused", Role: common.RoleCommonUser,
++			Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
++		require.NoError(t, db.Create(&user).Error)
++		bundle, err := service.CreateLoginSession(user.Id, "password", "192.0.2.20", "fixture")
++		require.NoError(t, err)
++		return bundle
++	}
++	a, b := open("rate-limit-a"), open("rate-limit-b")
++	router := gin.New()
++	router.Use(middleware.GlobalAPIRateLimit())
++	router.POST("/api/user/auth/refresh", RefreshAuth)
++	router.POST("/api/token/:id/key", middleware.UserAuth(), middleware.CriticalRateLimit(), func(c *gin.Context) { c.Status(http.StatusOK) })
++	request := func(path, token string, cookie bool) *httptest.ResponseRecorder {
++		req := httptest.NewRequest(http.MethodPost, path, nil)
++		req.RemoteAddr = "192.0.2.20:48220"
++		if cookie {
++			req.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: token})
++		} else {
++			req.Header.Set("Authorization", "Bearer "+token)
++		}
++		rec := httptest.NewRecorder()
++		router.ServeHTTP(rec, req)
++		return rec
++	}
++	refresh := "/api/user/auth/refresh"
++	require.Equal(t, http.StatusOK, request(refresh, a.RefreshToken, true).Code)
++	blocked := request(refresh, a.RefreshToken, true)
++	require.Equal(t, http.StatusTooManyRequests, blocked.Code)
++	require.NotEmpty(t, blocked.Header().Get("Retry-After"))
++	require.Empty(t, blocked.Header().Values("Set-Cookie"))
++	require.Equal(t, http.StatusOK, request(refresh, b.RefreshToken, true).Code)
++	key := "/api/token/1/key"
++	require.Equal(t, http.StatusOK, request(key, a.AccessToken, false).Code)
++	require.Equal(t, http.StatusTooManyRequests, request(key, a.AccessToken, false).Code)
++	require.Equal(t, http.StatusOK, request(key, b.AccessToken, false).Code)
++}
+diff --git a/controller/auth_session.go b/controller/auth_session.go
+index c4e9913..dfdccad 100644
+--- a/controller/auth_session.go
++++ b/controller/auth_session.go
+@@ -18,12 +18,25 @@ func RefreshAuth(c *gin.Context) {
+ 	setAuthNoStore(c)
+ 	rawRefreshToken, err := c.Cookie(service.RefreshCookieName)
+ 	if err != nil || rawRefreshToken == "" {
++		if !middleware.AllowUnverifiedRefresh(c) {
++			return
++		}
+ 		service.ClearRefreshCookie(c)
+ 		writeAuthSessionError(c, service.ErrRefreshTokenInvalid)
+ 		return
+ 	}
+-	bundle, user, err := service.RefreshLoginSession(rawRefreshToken, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
++	bundle, user, err := service.RefreshLoginSession(rawRefreshToken, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent(), func(userID int) bool {
++		return middleware.AllowUserRefresh(c, userID)
++	})
++	if c.IsAborted() {
++		return
++	}
+ 	if err != nil {
++		if errors.Is(err, service.ErrRefreshTokenInvalid) || errors.Is(err, service.ErrLoginSessionRevoked) || errors.Is(err, service.ErrLoginSessionMismatch) {
++			if !middleware.AllowUnverifiedRefresh(c) {
++				return
++			}
++		}
+ 		if errors.Is(err, service.ErrRefreshTokenInvalid) || errors.Is(err, service.ErrLoginSessionRevoked) {
+ 			service.ClearRefreshCookie(c)
+ 		}
+diff --git a/controller/login_verification.go b/controller/login_verification.go
+index 8f08d82..f9a3cba 100644
+--- a/controller/login_verification.go
++++ b/controller/login_verification.go
+@@ -6,6 +6,7 @@ import (
+ 
+ 	"github.com/QuantumNous/new-api/common"
+ 	"github.com/QuantumNous/new-api/i18n"
++	"github.com/QuantumNous/new-api/middleware"
+ 	"github.com/QuantumNous/new-api/model"
+ 	"github.com/QuantumNous/new-api/service"
+ 	passkeysvc "github.com/QuantumNous/new-api/service/passkey"
+@@ -24,6 +25,9 @@ func VerifyLogin(c *gin.Context) {
+ 		common.ApiErrorT(c, "Invalid parameters")
+ 		return
+ 	}
++	if !middleware.AllowLoginVerification(c, request.FlowToken) {
++		return
++	}
+ 	if request.Method == "" {
+ 		request.Method = service.VerificationMethodTwoFA
+ 	}
+diff --git a/controller/user.go b/controller/user.go
+index 130cfcc..7b690a8 100644
+--- a/controller/user.go
++++ b/controller/user.go
+@@ -62,6 +62,13 @@ func Login(c *gin.Context) {
+ 		return
+ 	}
+ 	username := loginRequest.Username
++	if len(username) > 320 {
++		common.ApiErrorT(c, "Invalid parameters")
++		return
++	}
++	if !middleware.AllowPasswordLogin(c, username) {
++		return
++	}
+ 	password := loginRequest.Password
+ 	if common.PasswordLoginEncryptionEnabled {
+ 		if loginRequest.PasswordEncrypted == "" || loginRequest.EncryptionKeyID == "" {
+diff --git a/middleware/rate-limit.go b/middleware/rate-limit.go
+index 78eb54c..c52c9d4 100644
+--- a/middleware/rate-limit.go
++++ b/middleware/rate-limit.go
+@@ -2,13 +2,17 @@ package middleware
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+ 	"strconv"
++	"strings"
+ 
+ 	"github.com/QuantumNous/new-api/common"
+ 	"github.com/QuantumNous/new-api/logger"
++	"github.com/QuantumNous/new-api/model"
++	"github.com/QuantumNous/new-api/service"
+ 	"github.com/gin-contrib/static"
+ 	"github.com/gin-gonic/gin"
+ )
+@@ -181,17 +185,95 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context)
+ }
+ 
+ func GlobalAPIRateLimit() func(c *gin.Context) {
+-	if common.GlobalApiRateLimitEnable {
+-		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
++	if !common.GlobalApiRateLimitEnable {
++		return defNext
++	}
++	anonymous := rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
++	refreshSafety := rateLimitFactory(4*common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "refresh-safety")
++	return func(c *gin.Context) {
++		// Refresh proves ownership with its cookie in the session rotation code.
++		// Charging the anonymous IP bucket first would block other sessions on this IP.
++		if c.FullPath() == "/api/user/auth/refresh" {
++			refreshSafety(c)
++			return
++		}
++		if raw, ok := authorizationToken(c.GetHeader("Authorization")); ok && len(raw) <= 8192 {
++			if identity, err := service.ParseAccessToken(raw); err == nil {
++				takeScopedRateLimit(c, redisUserRateLimitKey("GA", identity.UserID), common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration)
++				return
++			}
++			if strings.HasPrefix(raw, model.AccessTokenPrefix) {
++				lookup := lookupAccessToken(c, raw)
++				if lookup.err == nil && lookup.user != nil && lookup.user.Status == common.UserStatusEnabled {
++					takeScopedRateLimit(c, redisUserRateLimitKey("GA", lookup.user.Id), common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration)
++					return
++				}
++			}
++		}
++		anonymous(c)
+ 	}
+-	return defNext
+ }
+ 
+ func CriticalRateLimit() func(c *gin.Context) {
+-	if common.CriticalRateLimitEnable {
+-		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
++	if !common.CriticalRateLimitEnable {
++		return defNext
++	}
++	return func(c *gin.Context) {
++		if userID := c.GetInt("id"); userID > 0 {
++			takeScopedRateLimit(c, redisUserRateLimitKey("CT", userID), common.CriticalRateLimitNum, common.CriticalRateLimitDuration)
++			return
++		}
++		key := redisIPRateLimitKey("CT:"+c.FullPath(), c.ClientIP())
++		takeScopedRateLimit(c, key, common.CriticalRateLimitNum, common.CriticalRateLimitDuration)
++	}
++}
++
++// AllowPasswordLogin keeps login attempts scoped to the submitted identifier
++// and source address, alongside the anonymous global IP abuse ceiling.
++func AllowPasswordLogin(c *gin.Context, identifier string) bool {
++	if !common.CriticalRateLimitEnable {
++		return true
++	}
++	digest := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identifier))))
++	key := redisIPRateLimitKey(fmt.Sprintf("password-login:%x", digest), c.ClientIP())
++	return takeScopedRateLimit(c, key, common.CriticalRateLimitNum, common.CriticalRateLimitDuration)
++}
++
++// AllowLoginVerification isolates attempts with the same opaque challenge.
++func AllowLoginVerification(c *gin.Context, token string) bool {
++	if !common.CriticalRateLimitEnable {
++		return true
++	}
++	digest := sha256.Sum256([]byte(token))
++	key := fmt.Sprintf("%s:login-verify:%x", redisRateLimitNamespace, digest)
++	return takeScopedRateLimit(c, key, common.CriticalRateLimitNum, common.CriticalRateLimitDuration)
++}
++
++func AllowUserRefresh(c *gin.Context, userID int) bool {
++	if !common.CriticalRateLimitEnable {
++		return true
++	}
++	return takeScopedRateLimit(c, redisUserRateLimitKey("auth-refresh", userID), common.CriticalRateLimitNum, common.CriticalRateLimitDuration)
++}
++
++func AllowUnverifiedRefresh(c *gin.Context) bool {
++	if !common.GlobalApiRateLimitEnable {
++		return true
++	}
++	return takeScopedRateLimit(c, redisIPRateLimitKey("invalid-refresh", c.ClientIP()), common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration)
++}
++
++func takeScopedRateLimit(c *gin.Context, key string, count int, duration int64) bool {
++	if common.RedisEnabled {
++		userRedisRateLimiter(c, count, duration, key)
++		return !c.IsAborted()
++	}
++	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
++	if !inMemoryRateLimiter.Request(key, count, duration) {
++		writeRateLimited(c, duration)
++		return false
+ 	}
+-	return defNext
++	return true
+ }
+ 
+ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
+diff --git a/model/user_session.go b/model/user_session.go
+index 8283af0..32774c1 100644
+--- a/model/user_session.go
++++ b/model/user_session.go
+@@ -28,6 +28,7 @@ const (
+ var (
+ 	ErrUserSessionInvalid               = errors.New("user session is invalid")
+ 	ErrUserSessionInactive              = errors.New("user session is inactive")
++	ErrUserSessionRefreshLimited        = errors.New("user session refresh is rate limited")
+ 	ErrUserSessionRefreshInvalid        = errors.New("user session refresh token is invalid")
+ 	ErrUserSessionRefreshRace           = errors.New("user session refresh is already in progress")
+ 	ErrUserSessionRefreshReuse          = errors.New("user session refresh token was reused")
+@@ -470,7 +471,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
+ // no-op, has the same single-winner behavior as MySQL and PostgreSQL. Only a
+ // recognized previous digest outside its grace window is treated as reuse;
+ // an unknown secret never revokes the victim session.
+-func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, now int64, grace time.Duration) (*UserSession, error) {
++func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, now int64, grace time.Duration, allow ...func(int) bool) (*UserSession, error) {
+ 	if userID <= 0 || sid == "" || presentedHash == "" || nextHash == "" || hmac.Equal([]byte(presentedHash), []byte(nextHash)) {
+ 		return nil, ErrUserSessionInvalid
+ 	}
+@@ -481,6 +482,14 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
+ 	if graceSeconds < 0 {
+ 		return nil, ErrUserSessionInvalid
+ 	}
++	charged := false
++	charge := func() bool {
++		if !charged && len(allow) > 0 && !allow[0](userID) {
++			return false
++		}
++		charged = true
++		return true
++	}
+ 	for range 3 {
+ 		cacheDeadline := userSessionCacheDeadline()
+ 		var session UserSession
+@@ -492,6 +501,9 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
+ 		}
+ 
+ 		if hmac.Equal([]byte(session.RefreshHash), []byte(presentedHash)) {
++			if !charge() {
++				return nil, ErrUserSessionRefreshLimited
++			}
+ 			result := DB.Model(&UserSession{}).
+ 				Where("sid = ? AND user_id = ? AND status = ? AND revoked_at = ? AND expires_at > ? AND refresh_hash = ?",
+ 					sid, userID, UserSessionStatusActive, 0, now, presentedHash).
+@@ -529,6 +541,9 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
+ 			return nil, ErrUserSessionRefreshInvalid
+ 		}
+ 		if now <= session.PreviousValidUntil {
++			if !charge() {
++				return nil, ErrUserSessionRefreshLimited
++			}
+ 			return &session, ErrUserSessionRefreshRace
+ 		}
+ 
+diff --git a/router/api-router.go b/router/api-router.go
+index 46195c2..31a2c3c 100644
+--- a/router/api-router.go
++++ b/router/api-router.go
+@@ -74,13 +74,13 @@ func SetApiRouter(router *gin.Engine) {
+ 
+ 		userRoute := apiRouter.Group("/user")
+ 		{
+-			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.RefreshAuth)
++			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.DisableCache(), controller.RefreshAuth)
+ 			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.AuthLogout)
+ 			userRoute.POST("/register", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+ 			userRoute.GET("/login/encryption-key", middleware.DisableCache(), controller.GetPasswordEncryptionKey)
+-			userRoute.POST("/login", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
+-			userRoute.POST("/login/2fa", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
+-			userRoute.POST("/login/verify", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyLogin)
++			userRoute.POST("/login", middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
++			userRoute.POST("/login/2fa", middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
++			userRoute.POST("/login/verify", middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyLogin)
+ 			userRoute.POST("/login/passkey/begin", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.LoginPasskeyBegin)
+ 			userRoute.POST("/login/passkey/finish", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.LoginPasskeyFinish)
+ 			userRoute.POST("/passkey/login/begin", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PasskeyLoginBegin)
+diff --git a/service/auth_session.go b/service/auth_session.go
+index 5cd4992..c046f94 100644
+--- a/service/auth_session.go
++++ b/service/auth_session.go
+@@ -231,7 +231,7 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
+ 	return issueAuthBundle(session, "", true)
+ }
+ 
+-func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
++func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string, allow ...func(int) bool) (*AuthBundle, *model.User, error) {
+ 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
+ 	if !ok {
+ 		return nil, nil, ErrRefreshTokenInvalid
+@@ -263,7 +263,7 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
+ 		return nil, nil, ErrLoginSessionRevoked
+ 	}
+ 	nextSecret := deriveNextRefreshSecret(sid, secret)
+-	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, hashRefreshSecret(secret), hashRefreshSecret(nextSecret), time.Now().Unix(), RefreshReplayWindow)
++	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, hashRefreshSecret(secret), hashRefreshSecret(nextSecret), time.Now().Unix(), RefreshReplayWindow, allow...)
+ 	if err != nil {
+ 		if errors.Is(err, model.ErrUserSessionRefreshRace) && rotated != nil &&
+ 			hashRefreshSecret(nextSecret) == rotated.RefreshHash {

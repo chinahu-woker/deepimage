@@ -42,6 +42,7 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
       const e = error instanceof ApiError ? error : error instanceof z.ZodError ? new ApiError('INVALID_MESSAGE') : new ApiError('INTERNAL_ERROR', 500)
       counters.errors++; if (e.status === 401 || e.status === 403) counters.authenticationFailures++
       if(!res.headersSent)res.setHeader('X-Error-Code',e.code)
+      if (!res.headersSent && e.retryAfter !== undefined) res.setHeader('Retry-After', e.retryAfter)
       if (!res.headersSent && !res.destroyed) json(res, e.status, { error: { code: e.code, message: e.code, requestId, retryable: e.status === 429 || e.status >= 500 } })
     })
   })
@@ -111,12 +112,12 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     config.cloud.prepare(account.token, auth.owner, key)
     return account
   }
-  function rate(address: string, auth: boolean) {
+  function rate(scope: string, auth: boolean) {
     for (const [k, v] of limits) if (v.expires <= Date.now()) limits.delete(k)
-    const key = `${auth ? 'login' : 'api'}:${address}`
+    const key = `${auth ? 'login' : 'api'}:${scope}`
     let entry = limits.get(key)
-    if (!entry) { if (limits.size >= 8192) throw new ApiError('RATE_LIMITED', 429); limits.set(key, entry = { n: 0, expires: Date.now() + 60_000 }) }
-    if (++entry.n > (auth ? 20 : 600)) throw new ApiError('RATE_LIMITED', 429)
+    if (!entry) { if (limits.size >= 8192) throw new ApiError('SERVICE_BUSY', 503); limits.set(key, entry = { n: 0, expires: Date.now() + 60_000 }) }
+    if (++entry.n > (auth ? 20 : 600)) throw new ApiError('RATE_LIMITED', 429, Math.max(1, Math.ceil((entry.expires - Date.now()) / 1000)))
   }
   async function route(req: IncomingMessage, res: ServerResponse) {
     const requestUrl = new URL(req.url ?? '/', url)
@@ -131,25 +132,31 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
       if (typeof forwarded !== 'string' || !isIP(forwarded)) throw new ApiError('INVALID_MESSAGE')
       address = forwarded
     }
-    rate(address, path.startsWith('/api/v1/auth/') && !path.endsWith('/refresh'))
-    if(administration&&await administration.route(req,res,requestUrl,address))return
     const authenticatedOwner = store.credentialOwner(bearer(req))
+    const anonymous = 'ip:' + address
+    const refresh = method === 'POST' && path === '/api/v1/auth/refresh'
+    if (!refresh) rate(authenticatedOwner ? 'owner:' + authenticatedOwner : anonymous, false)
+    if(administration&&await administration.route(req,res,requestUrl,address))return
     if (authenticatedOwner) await ensureActive(authenticatedOwner)
     if (method === 'GET' && path === '/api/v1/auth/oauth/providers') { json(res, 200, { items: [] }); return }
     if (method === 'POST' && ['/api/v1/auth/login', '/api/v1/auth/newapi/login'].includes(path)) {
       const input = loginSchema.parse(await body(req))
+      rate(anonymous + ':' + hash((input.username || input.email!).trim().toLowerCase()), true)
       const result = await config.newApi.login(input.username || input.email!, input.password, address)
       await respond(res, 'owner' in result ? await phoneAccount({ owner: result.owner!, access: result.access! }, input.forCloud, input.forStudio) : result); return
     }
     if (method === 'POST' && path === '/api/v1/auth/newapi/verify') {
       const input = z.object({ forCloud: z.boolean().optional(), forStudio: z.boolean().optional(), challengeId: z.string().min(16).max(128), code: z.string().regex(/^\d{6}$/) }).strict().parse(await body(req))
+      rate(anonymous + ':verify:' + hash(input.challengeId), true)
       await respond(res, await phoneAccount(await config.newApi.verify(input.challengeId, input.code, address), input.forCloud, input.forStudio)); return
     }
     if (method === 'POST' && path === '/api/v1/auth/newapi/exchange') {
       z.object({}).strict().parse(await body(req))
       const access = bearer(req)
       if (!access || access.length > 8192) throw new ApiError('AUTH_INVALID', 401)
-      await respond(res, store.account(await config.newApi.exchange(access))); return
+      const account = await config.newApi.exchange(access)
+      rate('owner:' + account + ':exchange', true)
+      await respond(res, store.account(account)); return
     }
     if (method === 'GET' && path === '/api/v1/auth/me') { json(res, 200, { account: owner(req) }); return }
     if (method === 'POST' && path === '/api/v1/devices/register') {
@@ -158,11 +165,17 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
       if (input.device.role === 'client') config.cloud?.register(bearer(req), account, input.device.deviceId)
       await respond(res, registration); return
     }
-    if (method === 'POST' && path === '/api/v1/auth/refresh') {
-      const input = deviceRefreshRequestSchema.parse(await body(req))
-      const requestKey = z.string().regex(/^[a-f0-9]{64}$/).optional().parse(req.headers['idempotency-key'])
-      await ensureActive(store.get(input.deviceId).owner)
-      await respond(res, store.refresh(input.deviceId, input.refreshToken, requestKey)); return
+    if (refresh) {
+      try {
+        const input = deviceRefreshRequestSchema.parse(await body(req))
+        const requestKey = z.string().regex(/^[a-f0-9]{64}$/).optional().parse(req.headers['idempotency-key'])
+        await ensureActive(store.get(input.deviceId).owner)
+        await respond(res, store.refresh(input.deviceId, input.refreshToken, requestKey, owner => rate('owner:' + owner + ':refresh', true)))
+      } catch (error) {
+        if (error instanceof z.ZodError || error instanceof ApiError && error.status >= 400 && error.status < 429) rate(anonymous, false)
+        throw error
+      }
+      return
     }
     if (method === 'POST' && path === '/api/v1/cloud/authorize') {
       const client = device(req)

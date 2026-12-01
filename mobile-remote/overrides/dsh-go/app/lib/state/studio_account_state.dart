@@ -41,6 +41,7 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
   ];
   StudioNewApiSession? _session;
   Future<String>? _renewing;
+  DateTime? _renewRetryAt;
   Future<bool>? _syncing;
   Future<bool>? _groupChange;
   int? _syncEpoch;
@@ -97,6 +98,7 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
     if (!ref.mounted || epoch != _epoch) return;
     _session = session;
     _renewing = null;
+    _renewRetryAt = null;
     expired = false;
     state = AsyncData(StudioAccount(session.account, session.refresh));
     unawaited(syncModels());
@@ -143,6 +145,10 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
       return session.access;
     }
     if (_renewing case final pending?) return pending;
+    final retryAt = _renewRetryAt;
+    if (retryAt != null && retryAt.isAfter(DateTime.now())) {
+      throw RemoteApiException('RATE_LIMITED', 'NewAPI rate limit.', status: 429, retryable: true, retryAt: retryAt);
+    }
     late final Future<String> renewing;
     renewing = _renew(account, epoch).whenComplete(() {
       if (identical(_renewing, renewing)) _renewing = null;
@@ -165,11 +171,16 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
         throw const RemoteApiException('NEWAPI_AUTH_FAILED', 'Sign-in was replaced.');
       }
       _session = session;
+      _renewRetryAt = null;
       state = AsyncData(StudioAccount(session.account, session.refresh));
       return session.access;
     } on RemoteApiException catch (e) {
-      if (e.code == 'NEWAPI_AUTH_FAILED' && ref.mounted && epoch == _epoch) {
-        await _clear(expired: true);
+      if (ref.mounted && epoch == _epoch) {
+        if (e.status == 429) {
+          _renewRetryAt = e.retryAt ?? DateTime.now().add(_syncBackoff.last);
+          throw RemoteApiException(e.code, e.message, status: e.status, retryable: true, retryAt: _renewRetryAt);
+        }
+        if (e.code == 'NEWAPI_AUTH_FAILED') await _clear(expired: true);
       }
       rethrow;
     } finally {
@@ -320,8 +331,13 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
       sync.fail(serverUnavailable: unavailable, retrying: rateLimited);
       if (unavailable || rateLimited) {
         final delay = rateLimited ? _syncBackoff.last : _syncBackoff[_syncFailures];
+        final retryAt = failures
+            .where((cause) => cause.status == 429)
+            .map((cause) => cause.retryAt)
+            .nonNulls
+            .fold<DateTime?>(null, (latest, at) => latest == null || at.isAfter(latest) ? at : latest);
         if (_syncFailures < _syncBackoff.length - 1) _syncFailures++;
-        _retryAt = DateTime.now().add(delay);
+        _retryAt = retryAt ?? DateTime.now().add(delay);
         _scheduleRetry();
       } else {
         _syncFailures = 0;
@@ -350,6 +366,7 @@ class StudioAccountController extends AsyncNotifier<StudioAccount?> {
     final epoch = ++_epoch;
     _session = null;
     _renewing = null;
+    _renewRetryAt = null;
     _resetSync();
     _groupChange = null;
     this.expired = expired;

@@ -3,7 +3,7 @@ import { Pool, type PoolClient } from 'pg'
 import type { AccountDeviceDescriptor } from '@dsh-remote/protocol'
 
 export class ApiError extends Error {
-  constructor(readonly code: string, readonly status = 400) { super(code) }
+  constructor(readonly code: string, readonly status = 400, readonly retryAfter?: number) { super(code) }
 }
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('base64url')
@@ -151,7 +151,7 @@ export class Store {
     return { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt }
   }
   authenticate(raw: string) { return this.get(this.readToken(raw, 'access').deviceId!) }
-  refresh(id: string, raw: string, requestKey?: string) {
+  refresh(id: string, raw: string, requestKey?: string, authorize?: (owner: string) => void) {
     if (requestKey !== undefined && !/^[a-f0-9]{64}$/.test(requestKey)) throw new ApiError('INVALID_MESSAGE')
     const requestHash = requestKey && hash(raw + ':' + requestKey)
     const previous = this.state.devices[id]?.rotation
@@ -163,12 +163,14 @@ export class Store {
       this.get(id)
       const refreshToken = derive(previous.salt, 'refresh')
       const current = this.readToken(refreshToken, 'refresh')
+      authorize?.(current.owner)
       return { accessToken: derive(previous.salt, 'access'), refreshToken,
         accessTokenExpiresAt: previous.accessExpires, refreshTokenExpiresAt: current.expires }
     }
     const token = this.readToken(raw, 'refresh')
     if (token.deviceId !== id) throw new ApiError('AUTH_INVALID', 401)
     this.get(id)
+    authorize?.(token.owner)
     this.prune()
     if (Object.keys(this.state.tokens).length >= 32768) throw new ApiError('RATE_LIMITED', 429)
     delete this.state.tokens[hash(raw)]

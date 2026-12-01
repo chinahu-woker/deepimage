@@ -62,15 +62,15 @@ function upstream(): typeof fetch {
     return new Response('', { status: 404 })
   }) as typeof fetch
 }
-async function setup(t: any, cloud?: CloudChat) {
-  const app = createRemoteServer({ store: Store.memory(), newApi: new NewApi('https://newapi.example', upstream()), cloud, publicUrl: 'http://127.0.0.1' })
+async function setup(t: any, cloud?: CloudChat, fetcher = upstream()) {
+  const app = createRemoteServer({ store: Store.memory(), newApi: new NewApi('https://newapi.example', fetcher), cloud, publicUrl: 'http://127.0.0.1' })
   app.server.listen(0, '127.0.0.1'); await once(app.server, 'listening')
   const base = `http://127.0.0.1:${(app.server.address() as any).port}`
   const sockets: WebSocket[] = []
   t.after(async () => { sockets.forEach(ws => ws.terminate()); await app.close() })
   async function request(path: string, method = 'GET', body?: unknown, token?: string) {
     const res = await fetch(base + '/api/v1' + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-    return { status: res.status, data: await res.json() as any }
+    return { status: res.status, data: await res.json() as any, retryAfter: res.headers.get('retry-after') }
   }
   async function login(username: string) { const res = await request('/auth/newapi/login', 'POST', { username, password: 'test-password' }); assert.equal(res.status, 200); return res.data }
   async function device(role: 'host' | 'client', account: string) {
@@ -94,6 +94,41 @@ async function setup(t: any, cloud?: CloudChat) {
   }
   return { app, base, request, login, device, socket, pair }
 }
+
+test('keeps 429 and Retry-After without discarding two-factor sign-in', async t => {
+  const next = upstream()
+  let blocked = true
+  const { request, login } = await setup(t, undefined, async (url, options) => {
+    if (new URL(String(url)).pathname === '/api/user/login/verify' && blocked) {
+      blocked = false
+      return new Response('', { status: 429, headers: { 'Retry-After': '57' } })
+    }
+    return next(url, options)
+  })
+  const challenge = await login('2fa')
+  const input = { challengeId: challenge.challengeId, code: '123456' }
+  const retry = await request('/auth/newapi/verify', 'POST', input)
+  assert.equal(retry.status, 429)
+  assert.equal(retry.retryAfter, '57')
+  assert.equal(retry.data.error.code, 'RATE_LIMITED')
+  assert.equal((await request('/auth/newapi/verify', 'POST', input)).status, 200)
+})
+
+test('a device refresh limit affects only its authenticated owner on shared Wi-Fi', async t => {
+  const { request, login, device } = await setup(t)
+  const a = await device('client', (await login('alice')).token)
+  const b = await device('client', (await login('bob')).token)
+  let refreshToken = a.refreshToken
+  for (let count = 0; count < 20; count++) {
+    const result = await request('/auth/refresh', 'POST', { deviceId: a.deviceId, refreshToken })
+    assert.equal(result.status, 200)
+    refreshToken = result.data.refreshToken
+  }
+  const denied = await request('/auth/refresh', 'POST', { deviceId: a.deviceId, refreshToken })
+  assert.equal(denied.status, 429)
+  assert.ok(Number(denied.retryAfter) > 0)
+  assert.equal((await request('/auth/refresh', 'POST', { deviceId: b.deviceId, refreshToken: b.refreshToken })).status, 200)
+})
 test('New API login, 2FA, exchange and scoped device credentials', async t => {
   const { request, login, device } = await setup(t)
   const challenge = await login('2fa')

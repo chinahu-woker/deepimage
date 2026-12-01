@@ -16,7 +16,7 @@ import { soundtrackAudioTypes, soundtrackFileType } from '../../src/reference-li
 
 const statusText = {
   draft:'待确认', queued:'等待提交', submitting:'正在提交', generating:'正在生成', running:'正在生成', completed:'已完成',
-  needsReview:'需要确认', partial:'部分完成', failed:'需要处理', unknown:'提交结果待核对', paused:'已暂停', excluded:'未纳入本批', stopped:'已停止后续提交',
+  needsReview:'待确认', partial:'部分完成', failed:'待调整', unknown:'待核对', paused:'已暂停', excluded:'未纳入', stopped:'已暂停',
 }
 const vocalStatus = {queued:'等待演唱',submitting:'正在生成演唱音轨',generating:'正在分析演唱切点'}
 const preparationText = {queued:'等待准备素材',waitingForShot:'等待上一镜成片',waitingForCanvas:'等待原画布连接',preparing:'正在准备参考素材',unknown:'参考素材结果待核对'}
@@ -937,33 +937,37 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
       const issueCount = steps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status) || s.quality?.status === 'blocked')).length
       const doneCount = steps.filter(s => s?.status === 'completed').length
       const groupCount = Math.ceil(shots.length / 6)
+      const currentGroup = activeGroup === 'all' ? 0 : Math.min(activeGroup, groupCount - 1)
+      const start = currentGroup * 6 + 1
+      const end = Math.min(shots.length, (currentGroup + 1) * 6)
       return <div className="md-shot-filter-bar">
         <div className="md-shot-filter-pills" role="group" aria-label={t('按状态筛选镜头')}>
           <button type="button" className={shotFilter === 'all' ? 'is-active' : ''} onClick={() => setShotFilter('all')}>{t('全部')} {shots.length}</button>
-          {issueCount > 0 && <button type="button" className={`is-warn${shotFilter === 'issues' ? ' is-active' : ''}`} onClick={() => setShotFilter('issues')}>{t('待处理')} {issueCount}</button>}
+          {issueCount > 0 && <button type="button" className={`is-warn${shotFilter === 'issues' ? ' is-active' : ''}`} onClick={() => setShotFilter('issues')}>{t('待调整')} {issueCount}</button>}
           {doneCount > 0 && <button type="button" className={shotFilter === 'done' ? 'is-active' : ''} onClick={() => setShotFilter('done')}>{t('已完成')} {doneCount}</button>}
         </div>
-        {shotFilter === 'all' && <div className="md-shot-group-tabs" role="tablist" aria-label={t('分镜场景组')}>
-          {Array.from({ length: groupCount }, (_, g) => {
-            const start = g * 6 + 1
-            const end = Math.min(shots.length, (g + 1) * 6)
-            const gSteps = steps.slice(g * 6, (g + 1) * 6)
-            const gDone = gSteps.filter(s => s?.status === 'completed').length
-            const gErr = gSteps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status))).length
-            return <button key={g} type="button" role="tab" aria-selected={activeGroup === g}
-              className={`${activeGroup === g ? 'is-active' : ''}${gErr > 0 ? ' has-issue' : ''}`}
-              onClick={() => setActiveGroup(g)}>
-              {start}–{end}{gDone > 0 ? ` (${gDone}/${gSteps.length})` : ''}
-            </button>
-          })}
-          <button type="button" role="tab" aria-selected={activeGroup === 'all'}
-            className={activeGroup === 'all' ? 'is-active' : ''}
-            onClick={() => setActiveGroup('all')}>{t('展开全部')}</button>
+        {shotFilter === 'all' && <div className="md-shot-stepper" role="group" aria-label={t('分镜分页')}>
+          {activeGroup !== 'all' && <>
+            <button type="button" disabled={currentGroup <= 0} aria-label={t('上一组')} onClick={() => setActiveGroup(Math.max(0, currentGroup - 1))}>‹</button>
+            <span className="md-shot-range">{start}–{end} / {shots.length}</span>
+            <button type="button" disabled={currentGroup >= groupCount - 1} aria-label={t('下一组')} onClick={() => setActiveGroup(Math.min(groupCount - 1, currentGroup + 1))}>›</button>
+          </>}
+          <button type="button" className={activeGroup === 'all' ? 'is-active' : ''} onClick={() => setActiveGroup(activeGroup === 'all' ? 0 : 'all')}>
+            {t(activeGroup === 'all' ? '分页' : '全部')}
+          </button>
         </div>}
       </div>
     })()}
+    {(() => {
+      const notes = steps.map(s => s?.continuityNote).filter(Boolean)
+      const sharedNote = notes.length >= 2 && notes.every(n => n === notes[0]) ? notes[0] : ''
+      return sharedNote ? <p className="md-muted md-creative-shared-note">{sharedNote}</p> : null
+    })()}
     <ol className="md-creative-run-shots">
-      {shots.map((shot,index) => {
+      {(() => {
+        const notes = steps.map(s => s?.continuityNote).filter(Boolean)
+        const sharedNote = notes.length >= 2 && notes.every(n => n === notes[0]) ? notes[0] : ''
+        return shots.map((shot,index) => {
         const step = steps[index]
         if (!step) return null
         if (shots.length > 6) {
@@ -978,8 +982,11 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
         const frozenVoice = voices.some(row => ['completed','unknown','submitting'].includes(row.status))
         const inputLabel = ['queued','unknown'].includes(step.status) && preparationText[step.preparation]
         const executionError = current.stage === 'execute' && ['failed','unknown'].includes(step.status) && step.error
-        const label = t(!inScope(step.number) && step.status === 'draft' ? '未纳入本次提交'
-          : step.quality?.status === 'blocked' ? '文件异常' : step.error && step.status === 'draft' ? '需要处理' : inputLabel || statusText[step.status] || step.status)
+        const isWarn = Boolean(step.quality?.status === 'blocked' || step.error || ['failed','unknown'].includes(step.status))
+        const isDone = step.status === 'completed'
+        const isActive = ['queued','submitting','generating'].includes(step.status)
+        const label = t(!inScope(step.number) && step.status === 'draft' ? '未纳入'
+          : step.quality?.status === 'blocked' ? '文件异常' : step.error && step.status === 'draft' ? '待调整' : inputLabel || statusText[step.status] || step.status)
         const chosen = edit?.shotRoutes && Object.hasOwn(edit.shotRoutes,step.number) ? edit.shotRoutes[step.number] : current.shotRoutes?.[step.number]
         const options = (step.routeChoices || []).filter(row => !row.reason || row.id === chosen?.id && row.kind === chosen.kind)
         const selected = routeValue(chosen)
@@ -992,12 +999,18 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
         const tailEdited = Object.hasOwn(edit?.shotEdits?.[step.number] || {},'continueFromPrevious')
         const useTail = Boolean(shot.continueFromPrevious && (!step.continuityNote || tailEdited))
         const musicCut = plan.musicVideo?.cuts[index]
+        const shotPreview = (shot.visual || shot.voice || '').trim()
+        const primaryFields = shotFields.filter(([field]) => field !== 'prompt')
+        const promptField = shotFields.find(([field]) => field === 'prompt')
+        const uniqueContinuityNote = step.continuityNote && step.continuityNote !== sharedNote ? step.continuityNote : ''
         return <li key={shotKeys[index] || step.number}>
           <details data-creative-shot={step.number} ref={el=>{if (el) shotDetails.current.set(step.number,el); else shotDetails.current.delete(step.number)}}
             open={revision === step.number ? true : undefined}>
-            <summary>{t('第 {n} 镜', { n:step.number })} · {musicCut
-              ? t('{from}–{to} 秒',{from:musicCut.from,to:musicCut.to}) : t('{n} 秒',{n:shot.seconds})}
-              <span>{label}</span>
+            <summary className="md-shot-summary">
+              <span className="md-shot-num">{t('第 {n} 镜', { n:step.number })}</span>
+              <span className="md-shot-dur">{musicCut ? `${musicCut.from}–${musicCut.to}s` : `${shot.seconds}s`}</span>
+              {shotPreview && <span className="md-shot-preview">{shotPreview}</span>}
+              <span className={`md-shot-badge${isDone ? ' is-done' : isWarn ? ' is-warn' : isActive ? ' is-active' : ''}`}>{label}</span>
             </summary>
             {step.route && <p>{step.route} · {step.price || t('暂无费用估算')}</p>}
             {musicCut?.onBeat && <p className="md-muted">{t('结束切点与歌曲重音对齐')}</p>}
@@ -1044,7 +1057,7 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
               !Object.hasOwn(edit?.referenceRows || {},step.number)) &&
               <p className="md-muted">{t('本镜附加素材')} · {ownReferences.map(row=>row.title).join('、') || t('无')}</p>}
             {!!step.prerequisites?.length && <p className="md-muted">{step.prerequisites.join('、')}</p>}
-            {step.continuityNote && <p className="md-muted">{step.continuityNote}</p>}
+            {uniqueContinuityNote && <p className="md-muted">{uniqueContinuityNote}</p>}
             {step.continuityVersion && <p className="md-muted">{t('沿用上一镜 V{n} 的尾帧',{n:step.continuityVersion})}</p>}
             {step.error && !executionError && <p className="md-msg-error" role="status">{step.error}</p>}
             {step.previousFailure && step.previousFailure !== step.error &&
@@ -1123,14 +1136,21 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
                 <input type="number" min="0" step="0.001" value={shot.sourceClip.from} disabled={Boolean(busy)}
                   onChange={event=>updateShot(index,'sourceClip',{...shot.sourceClip,from:Number(event.target.value)})} />
               </label>}
-              {shotFields.map(([field,name]) => <label key={field}>
+              {primaryFields.map(([field,name]) => <label key={field}>
                 <span>{t(name)}</span>
-                {canEdit && (field !== 'voice' || !frozenVoice && !revision) ? <textarea rows={field === 'shot' ? 1 : 3} value={shot[field]} disabled={Boolean(busy)}
+                {canEdit && (field !== 'voice' || !frozenVoice && !revision) ? <textarea rows={field === 'shot' ? 1 : 2} value={shot[field]} disabled={Boolean(busy)}
                   onChange={event => updateShot(index,field,event.target.value)} /> : <p>{shot[field] || '—'}</p>}
               </label>)}
               {canEdit && !frozenVoice && !repairSpecs && <label><span>{t('时长（秒）')}</span><input type="number" min="1" max="60" value={shot.seconds} disabled={Boolean(busy)}
                 onChange={event => updateShot(index,'seconds',Number(event.target.value))} /></label>}
             </div>
+            {promptField && <details className="md-creative-run-delivery md-shot-advanced">
+              <summary>{t('英文生成提示词')}</summary>
+              <div className="md-creative-run-fields">
+                {canEdit ? <textarea rows={3} value={shot[promptField[0]]} disabled={Boolean(busy)}
+                  onChange={event => updateShot(index,promptField[0],event.target.value)} /> : <p className="md-muted">{shot[promptField[0]] || '—'}</p>}
+              </div>
+            </details>}
             {(Boolean(shot.soundEffects?.length) || canEditSoundEffects) && <details className="md-creative-run-delivery">
               <summary>{t('音效')}{shot.soundEffects?.length ? ` · ${shot.soundEffects.length}` : ''}</summary>
               {current.stage === 'execute' && !current.effectNumbers?.includes(shot.no) && <p className="md-muted">{t('音效未纳入本次提交')}</p>}
@@ -1165,12 +1185,12 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
               <p className="md-muted">{t('本镜人物和场景')} · {design.assets.filter(asset => shot.visualRefs.includes(asset.key)).map(asset => asset.name).join('、')}</p>)}
             <div className="md-creative-run-actions">
               {step.nodeId && onReceipt && <button className="md-btn is-small" type="button"
-                onClick={() => onReceipt('canvas',{nodeId:step.nodeId,canvasId:current.canvasId})}>{t('定位节点')}</button>}
+                onClick={() => onReceipt('canvas',{nodeId:step.nodeId,canvasId:current.canvasId})}>{t('在画布查看')}</button>}
               {step.status === 'unknown' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
-                onClick={() => submit('recheck',{number:step.number})}>{t('复查原任务')}</button>}
+                onClick={() => submit('recheck',{number:step.number})}>{t('刷新状态')}</button>}
               {voices.filter(row => row.status === 'unknown').map(voice => <button key={voice.line || 0} className="md-btn is-small" type="button" disabled={Boolean(busy)}
                 onClick={() => submit('recheckNarration',{number:step.number,line:voice.line})}>
-                {voice.line ? t('复查第 {n} 句配音',{n:voice.line}) : t('复查配音')}
+                {voice.line ? t('刷新第 {n} 句配音',{n:voice.line}) : t('刷新配音')}
               </button>)}
               {canRedo && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
                 onClick={() => submit('reviseShot',{number:step.number})}>{t('重做此镜')}</button>}
@@ -1178,16 +1198,16 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
                   !current.shotComparison.variants.some(row=>['queued','submitting','generating','unknown'].includes(row.status))) &&
                 <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
                   onClick={()=>submit('previewShotComparison',{number:step.number,takeVersionId:step.versionId})}>
-                  {t(busy === 'previewShotComparison' ? '正在匹配线路' : '试拍此镜')}
+                  {t(busy === 'previewShotComparison' ? '正在匹配线路' : '多版对比')}
                 </button>}
               {editable && (!revision || revision === step.number) && (canEditSoundEffects && step.status === 'completed' && shot.soundEffects?.length ||
                 [step.status,...voices.map(row => row.status)].some(status => ['failed','draft','paused'].includes(status))) &&
-                <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review',{number:step.number})}>{t(revision ? '更新本镜预览' : '仅预览此镜')}</button>}
+                <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review',{number:step.number})}>{t(revision ? '更新本镜估算' : '单镜试拍')}</button>}
             </div>
           </details>
           {executionError && <p className="md-msg-error" role="status">{executionError}</p>}
         </li>
-      })}
+      })})()}
     </ol>
     {output && <div className="md-creative-run-delivery">
       <p><strong>{t('自动导出成片')}</strong> · {output.options.shortEdge ? output.options.shortEdge + 'p MP4' : 'MP4'}
@@ -1251,26 +1271,26 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
       {staleEdit && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
         onClick={() => setEdit(previous=>previous && {...previous,version:current.version})}>{t('保留到最新预览草稿')}</button>}
       {editable && <>
-        {!revision && <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review')}>{t('更新生成预览')}</button>}
-        {!revision && scope && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
-          onClick={() => submit('review',{clearScope:true})}>{t('预览整批')}</button>}
-        {revision && steps.find(step => step.number === revision)?.status !== 'unknown' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
-          onClick={() => submit('cancelShotRevision',{number:revision})}>{t('取消重做')}</button>}
-        {current.stage === 'plan' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('save')}>{t(current.campaign ? '保存策划稿' : '保存分镜')}</button>}
         {runnable && <button className="md-btn is-primary is-small" type="button" disabled={Boolean(busy) || unfinishedVisuals || pendingConfirmationEdit || staleEdit || musicBlocked || vocalPending && current.stage === 'execute' ||
             Boolean(current.stage === 'plan' && pendingPackage && steps.some(step=>step.status === 'excluded')) ||
             Boolean(combined && (!imageDraftCount || editingImages || imageSet.route?.error)) ||
             current.stage === 'plan' && (Boolean(current.voiceTrackError) || Boolean(soundtrackRequired) || Boolean(campaignConfirm && current.campaign.poster.error))}
           onClick={() => submit(current.stage === 'plan' ? 'confirm' : 'continue')}>
-          {revision ? t('确认重做此镜') : combined ? t('确认生成视频和组图') : campaignConfirm ? t('确认制作品牌物料') : scope ? t('确认生成第 {n} 镜',{n:scope.join('、')})
-            : t(current.stage === 'plan' ? '确认生成' : '确认继续')}
+          {revision ? t('确认重做此镜') : combined ? t('开始生成') : campaignConfirm ? t('开始制作') : scope ? t('生成第 {n} 镜',{n:scope.join('、')})
+            : t(current.stage === 'plan' ? '开始生成' : '继续生成')}
         </button>}
+        {!revision && (pendingConfirmationEdit || staleEdit || Boolean(edit)) && <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review')}>{t('重新估算')}</button>}
+        {!revision && scope && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
+          onClick={() => submit('review',{clearScope:true})}>{t('切回整批')}</button>}
+        {revision && steps.find(step => step.number === revision)?.status !== 'unknown' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
+          onClick={() => submit('cancelShotRevision',{number:revision})}>{t('取消重做')}</button>}
+        {current.stage === 'plan' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('save')}>{t(current.campaign ? '暂存策划' : '暂存分镜')}</button>}
       </>}
       {(status === 'running' && [...steps,...narration].some(step => ['queued','submitting'].includes(step.status)) ||
         (current.visualSlots || []).some(slot=>slot.status === 'queued') ||
         voiceCaptions?.status === 'queued' || music?.stoppable || current.campaign?.poster.stoppable || current.cutAuditWaiting || [...pendingAudit,...pendingCutAudit].some(row=>row.audit.stoppable) ||
         output?.variantPackage?.status === 'waiting' && exportJob?.status !== 'failed') &&
-        <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('stop')}>{t(current.imageSetId ? '停止本批后续提交' : '停止后续提交')}</button>}
+        <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('stop')}>{t('暂停生成')}</button>}
       {!revision && (settled || current.stage === 'plan' && status === 'draft') && <CreativeSkillDraft itemId={itemId} threadId={threadId}
         runId={runId} version={current.version} disabled={Boolean(busy)} />}
     </div>

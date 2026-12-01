@@ -17,6 +17,12 @@ export class NewApi {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
     } catch { throw new ApiError('NEWAPI_UNAVAILABLE', 503) }
+    if (response.status === 429) {
+      const value = response.headers.get('Retry-After')?.trim() ?? ''
+      const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+      await response.body?.cancel()
+      throw new ApiError('RATE_LIMITED', 429, Number.isSafeInteger(seconds) ? Math.max(seconds, 1) : 60)
+    }
     if (!response.ok) { await response.body?.cancel(); throw new ApiError(response.status >= 500 ? 'NEWAPI_UNAVAILABLE' : 'NEWAPI_AUTH_FAILED', response.status >= 500 ? 503 : 401) }
     const chunks: Uint8Array[] = []; let size = 0
     if (!response.body) throw new ApiError('NEWAPI_UNAVAILABLE', 503)
@@ -84,7 +90,7 @@ export class NewApi {
     if (data?.require_verification) {
       if (typeof data.flow_token !== 'string' || !data.methods?.some((m: any) => m.method === '2fa' && m.available)) throw new ApiError('NEWAPI_VERIFICATION_UNSUPPORTED', 409)
       for (const [id, challenge] of this.challenges) if (challenge.expiresAt <= Date.now()) this.challenges.delete(id)
-      if (this.challenges.size >= 256) throw new ApiError('RATE_LIMITED', 429)
+      if (this.challenges.size >= 256) throw new ApiError('SERVICE_BUSY', 503)
       const challengeId = secret(), expiresAt = Date.now() + 5 * 60_000
       this.challenges.set(challengeId, { flow: data.flow_token, expiresAt, address })
       return { requireVerification: true as const, challengeId, expiresAt }
@@ -94,9 +100,14 @@ export class NewApi {
   }
   async verify(challengeId: string, code: string, address: string) {
     const challenge = this.challenges.get(challengeId)
-    this.challenges.delete(challengeId)
     if (!challenge || challenge.expiresAt <= Date.now() || challenge.address !== address) throw new ApiError('NEWAPI_CHALLENGE_EXPIRED', 401)
-    const data = await this.request('/api/user/login/verify', { flow_token: challenge.flow, method: '2fa', code })
+    this.challenges.delete(challengeId)
+    let data
+    try { data = await this.request('/api/user/login/verify', { flow_token: challenge.flow, method: '2fa', code }) }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 429 && challenge.expiresAt > Date.now()) this.challenges.set(challengeId, challenge)
+      throw error
+    }
     if (typeof data?.access_token !== 'string') throw new ApiError('NEWAPI_AUTH_FAILED', 401)
     return { owner: await this.exchange(data.access_token), access: data.access_token as string }
   }

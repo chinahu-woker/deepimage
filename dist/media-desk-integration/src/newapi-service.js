@@ -135,9 +135,10 @@ export class NewApiService extends Service {
     let preference
     let expectedId
     let body
+    let pending
     if (verify) {
       const { flow_token, method, code, expectedAccountId } = input.body
-      const pending = this.pendingLogins.get(flow_token)
+      pending = this.pendingLogins.get(flow_token)
       this.pendingLogins.delete(flow_token)
       if (expectedAccountId !== undefined && pending?.expectedId !== expectedAccountId) throw new Error('验证已过期，请重新登录。')
       preference = pending?.preference
@@ -152,7 +153,12 @@ export class NewApiService extends Service {
       if (rememberPassword !== undefined) preference = rememberPassword ? body : null
     }
     if (expectedId !== undefined && this.readAccount?.()?.id !== expectedId) throw new Error('当前账户已更换。')
-    const result = await this.fetchNewApi({ ...input, body }, { expectedId, preference })
+    let result
+    try { result = await this.fetchNewApi({ ...input, body }, { expectedId, preference }) }
+    catch (error) {
+      if (error.retryAt && pending?.expires > Date.now()) this.pendingLogins.set(body.flow_token, pending)
+      throw error
+    }
     if (!verify && result?.data?.require_verification && (preference !== undefined || expectedId !== undefined)) {
       const flow = result.data.flow_token
       if (typeof flow === 'string' && flow.length > 0 && flow.length <= 4096) {
@@ -190,7 +196,7 @@ export class NewApiService extends Service {
         throw new Error(actionRequired)
       }
       this.reloginAttempts.delete(id)
-      return result
+      return { ...result, recoveredLogin: true }
     } catch (error) {
       if (error.message === '登录会话与当前账户不一致。' || /HTTP (401|403)\b/.test(error.message)) {
         this.reloginAttempts.set(id, { until: Infinity, message: actionRequired })
@@ -200,10 +206,18 @@ export class NewApiService extends Service {
       throw error
     }
   }
-  async refreshModelToken(id, token, force) {
+  async refreshModelToken(id, token, force, recoveredLogin) {
     const ref = credentialRef(`DEEPIMAGE_NEWAPI_${id}`)
     const previous = (await this.ctx.credentials.resolve(ref))?.value
     if (!force && !previous) return
+    if (!force && !recoveredLogin) {
+      try {
+        await this.fetchNewApi({ path: '/v1/models', token: previous, body: null })
+        return
+      } catch (error) {
+        if (!/HTTP (401|403)\b/.test(error.message)) throw error
+      }
+    }
     const search = await this.fetchNewApi({ path: '/api/token/search?keyword=deepImage&page_size=100', token, body: null })
     const items = search?.data?.items
     if (search?.success === false || !Array.isArray(items) || (Number.isFinite(search.data.total) && search.data.total > items.length)) throw new Error('无法读取模型令牌列表。')
@@ -226,7 +240,7 @@ export class NewApiService extends Service {
     if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('只有宿主所有者可以连接模型服务。')
     return this[newApiRequestInternal](input, options)
   }
-  async [newApiRequestInternal](input, { reuseAccess = false } = {}) {
+  async [newApiRequestInternal](input, { reuseAccess = true } = {}) {
     if (input.path === '/deepoperation/workflow-catalog') {
       const id = input.body?.userId
       if (!input.token || !Number.isSafeInteger(id) || id < 1) throw new Error('请登录后同步工作流。')
@@ -272,13 +286,15 @@ export class NewApiService extends Service {
           return { success: true }
         }
         const access = this.accessSession
-        if (reuseAccess && refresh && !force && access?.id === id && this.readAccount?.()?.id === id && access.expiresAt > Date.now() + 30_000) {
-          return { success: true, reusedAccess: true, data: { user: { id }, access_token: access.token } }
+        if (reuseAccess && !force && access?.id === id && this.readAccount?.()?.id === id && access.expiresAt > Date.now() + 30_000) {
+          const rememberPassword = Boolean((await this.ctx.credentials.resolve(this.passwordRef(id)))?.value)
+          return { success: true, reusedAccess: true, data: { user: { id }, access_token: access.token,
+            access_expires_at: access.expiresAt / 1000, remember_password: rememberPassword } }
         }
-        const result = await this.refreshSession(input, id, stored?.value)
+        const { recoveredLogin, ...result } = await this.refreshSession(input, id, stored?.value)
         if (result?.success !== false && result?.data?.access_token && this.readAccount?.()?.id === id) {
           result.data.remember_password = Boolean((await this.ctx.credentials.resolve(this.passwordRef(id)))?.value)
-          try { await this.refreshModelToken(id, result.data.access_token, force) }
+          try { await this.refreshModelToken(id, result.data.access_token, force, recoveredLogin) }
           catch (error) { if (force) result.data.model_token_error = error.message || '模型令牌刷新失败。' }
         }
         return result
@@ -295,10 +311,14 @@ export class NewApiService extends Service {
     const refresh = input.path === '/api/user/auth/refresh'
     const logout = input.path === '/api/user/auth/logout'
     const login = input.path === '/api/user/login' || input.path === '/api/user/login/verify'
+    const authScope = refresh ? 'refresh:' + expectedId
+      : input.path === '/api/user/login' ? 'login:' + input.body.username.trim().toLowerCase()
+      : login && expectedId != null ? 'verify:' + expectedId : null
     if (refresh || login) {
-      const retryAt = this.authCooldowns.get(input.path)
-      if (retryAt > Date.now()) throw this.authRateLimitError(retryAt)
-      this.authCooldowns.delete(input.path)
+      const now = Date.now()
+      for (const [scope, until] of this.authCooldowns) if (until <= now) this.authCooldowns.delete(scope)
+      const retryAt = this.authCooldowns.get(authScope)
+      if (retryAt > now) throw this.authRateLimitError(retryAt)
       await this.sessionSecrets.prepare()
     }
     const post = input.body !== null
@@ -309,12 +329,12 @@ export class NewApiService extends Service {
     })
     if (logout && (response.status === 401 || response.status === 403)) return { success: true }
     const sessionAuthenticated = input.token && input.path !== '/v1/models'
-    if (response.status === 429 && (refresh || login)) {
+    if (response.status === 429) {
       const header = response.headers.get('retry-after')?.trim()
       const now = Date.now()
       const parsed = /^\d+$/.test(header || '') ? now + Number(header) * 1000 : Date.parse(header || '')
-      const retryAt = Math.max(this.authCooldowns.get(input.path) || 0, Number.isFinite(parsed) ? Math.max(now + 1000, parsed) : now + 60_000)
-      this.authCooldowns.set(input.path, retryAt)
+      const retryAt = Math.max(this.authCooldowns.get(authScope) || 0, Number.isFinite(parsed) ? Math.max(now + 1000, parsed) : now + 60_000)
+      if (authScope) this.authCooldowns.set(authScope, retryAt)
       await response.body?.cancel()
       throw this.authRateLimitError(retryAt)
     }

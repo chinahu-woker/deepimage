@@ -31,11 +31,13 @@ async function harness() {
     }
     if (pathname === '/api/user/auth/refresh') {
       if (state.refreshStatus !== 200) return new Response('', { status: state.refreshStatus })
-      return ok({ access_token: 'refreshed-access', user: { id: 42 } }, 'refreshed-cookie')
+      return ok({ access_token: 'refreshed-access', access_expires_at: Math.floor(Date.now() / 1000) + 600, user: { id: 42 } }, 'refreshed-cookie')
     }
     if (pathname === '/api/token/search') return ok({ items: [{ id: 9, name: 'deepImage', status: 1 }], total: 1 })
     if (pathname === '/api/token/9/key') return ok({ key: state.modelKey })
     if (pathname === '/v1/models') {
+      if (options.headers.Authorization === 'Bearer sk-previous' && state.previousKeyValid) return ok([{ id: 'chat' }])
+      if (options.headers.Authorization === 'Bearer sk-previous') return new Response('', { status: 401 })
       assert.equal(options.headers.Authorization, 'Bearer sk-' + state.modelKey)
       return state.validKey ? ok([{ id: 'chat' }]) : new Response('', { status: 401 })
     }
@@ -96,6 +98,21 @@ test('refreshes both tokens, validates before replacing, and preserves the exist
   assert.equal(second.model_token_error, undefined)
   assert.equal(state.stored.get(modelRef), 'sk-rotated')
   assert.equal(JSON.stringify(second).includes('sk-rotated'), false)
+})
+
+test('parallel desktop restore reuses one renewed session and keeps a working model key', async () => {
+  const { state, create, login, refresh } = await harness()
+  const svc = create()
+  await login(svc)
+  state.previousKeyValid = true
+  const [first, second] = await Promise.all([refresh(svc), refresh(svc)])
+  assert.equal(first.data.access_token, second.data.access_token)
+  assert.equal(first.data.access_expires_at, second.data.access_expires_at)
+  assert.equal(second.reusedAccess, true)
+  assert.equal(second.data.remember_password, true)
+  assert.equal(state.calls.filter(path => path === '/api/user/auth/refresh').length, 1)
+  assert.equal(state.calls.filter(path => /^\/api\/token\//.test(path)).length, 0)
+  assert.equal(state.stored.get(modelRef), 'sk-previous')
 })
 
 test('requires interactive verification and does not repeatedly retry a rejected password or use it on transient errors', async () => {

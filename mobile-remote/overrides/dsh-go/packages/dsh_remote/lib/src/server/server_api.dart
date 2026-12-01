@@ -69,12 +69,33 @@ Uri controlSocketUrl(Uri server) =>
 /// `MEMBERSHIP_REQUIRED`, `PEER_IDENTITY_MISMATCH`, `RATE_LIMITED`,
 /// `CONNECTION_FAILED` (network), `INVALID_MESSAGE` (bad response), ...
 class RemoteApiException implements Exception {
-  const RemoteApiException(this.code, this.message, {this.status, this.retryable = false});
+  const RemoteApiException(this.code, this.message, {this.status, this.retryable = false, this.retryAt});
 
   final String code;
   final String message;
   final int? status;
   final bool retryable;
+  final DateTime? retryAt;
+
+  static DateTime? retryTime(String? value) {
+    final raw = value?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final seconds = int.tryParse(raw);
+    final now = DateTime.now();
+    if (seconds != null) {
+      return seconds >= 0 && seconds <= 31536000 ? now.add(Duration(seconds: seconds < 1 ? 1 : seconds)) : null;
+    }
+    try {
+      final at = HttpDate.parse(raw);
+      return at.isAfter(now) ? at : now.add(const Duration(seconds: 1));
+    } on FormatException {
+      return null;
+    } on HttpException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
 
   bool get isAuthFailure =>
       code == 'AUTH_INVALID' || code == 'TOKEN_EXPIRED' || code == 'AUTH_REQUIRED' || code == 'ACCOUNT_AUTH_REQUIRED';
@@ -718,6 +739,7 @@ class RemoteServerApi {
     }
     HttpClientRequest? request;
     TimeoutException? expired;
+    DateTime? retryAt;
     Future<(int, String)> run() async {
       request = await _http.openUrl(method, uri);
       final req = request!;
@@ -739,6 +761,9 @@ class RemoteServerApi {
         req.add(bytes);
       }
       final response = await req.close();
+      if (response.statusCode == 429) {
+        retryAt = RemoteApiException.retryTime(response.headers.value(HttpHeaders.retryAfterHeader));
+      }
       final String text;
       try {
         text = await utf8.decodeStream(response);
@@ -792,6 +817,7 @@ class RemoteServerApi {
       message,
       status: status,
       retryable: error?['retryable'] == true || status >= 500 || status == 429,
+      retryAt: retryAt,
     );
   }
 

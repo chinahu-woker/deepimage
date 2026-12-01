@@ -1,5 +1,13 @@
 # App 更新记录 / App release notes
 
+## 0.1.9 · 2026-12-01
+
+Android arm64 使用构建号 `12012110`。账号续期遇到 HTTP 429 时保留登录状态和两步验证进度，按服务端的 `Retry-After` 等待。中转系统分别计算已登录账号的续期和敏感操作额度，同一网络下的其他账号可继续使用。
+
+官网和应用内更新均提供 Android 安装包。签名验证和 SHA-256 见 Android 输出目录。
+
+Android arm64 build `12012110` retains account and two-factor verification state during rate limiting and respects the server's retry interval. Authenticated rate limits are scoped to the account. The signed APK is distributed through the website and the in-app feed.
+
 ## 0.1.8 · 2026-11-27
 
 - 修复退出登录后无法使用其他账号的问题。对话、素材、工作区与模型凭据按账号分别保存，切回原账号后恢复；阻止账号切换期间沿用上一账号的模型授权。

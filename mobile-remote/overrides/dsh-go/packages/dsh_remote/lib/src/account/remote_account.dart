@@ -464,6 +464,7 @@ class RemoteAccount {
   Future<void>? _restoring;
   Map<String, _Pin>? _pins;
   ({_Credentials owner, Future<String> result})? _refreshing;
+  ({_Credentials owner, DateTime until})? _refreshCooldown;
   _ActiveConnection? _active;
   final Map<String, DateTime> _directCooldown = {};
   final Map<String, DateTime> _turnCooldown = {};
@@ -818,6 +819,13 @@ class RemoteAccount {
     }
     final refreshing = _refreshing;
     if (refreshing != null && identical(refreshing.owner, credentials)) return refreshing.result;
+    final cooldown = _refreshCooldown;
+    if (cooldown != null && identical(cooldown.owner, credentials) && cooldown.until.isAfter(DateTime.now())) {
+      throw const RemoteConnectException(
+        RemoteFailure('RATE_LIMITED', 'The Server is rate limiting refresh.', retryable: true),
+      );
+    }
+    _refreshCooldown = null;
     late final Future<String> result;
     result = _rotate(credentials).whenComplete(() {
       if (identical(_refreshing?.result, result)) _refreshing = null;
@@ -854,6 +862,9 @@ class RemoteAccount {
       );
       return tokens.accessToken;
     } on RemoteApiException catch (error) {
+      if ((error.status == 429 || error.code == 'RATE_LIMITED') && identical(_credentials, credentials)) {
+        _refreshCooldown = (owner: credentials, until: error.retryAt ?? DateTime.now().add(const Duration(minutes: 1)));
+      }
       if (error.retryable || error.code == 'CONNECTION_FAILED' || error.code == 'RATE_LIMITED') {
         throw RemoteConnectException(RemoteFailure(error.code, error.message, retryable: true));
       }

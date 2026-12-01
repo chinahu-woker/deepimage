@@ -539,6 +539,56 @@ void main() {
     expect(store.values.values.any((value) => value.contains('rotated-fixture-cookie')), isTrue);
   }, skip: !studioDirectAccountEnabled);
 
+  test(
+    'session refresh observes Retry-After and preserves the saved sign-in',
+    () async {
+      final store = MemorySecretStore();
+      final key = 'studio.newapi.session.${studioNewApiOrigin.origin}';
+      final owner = 'newapi:${studioNewApiOrigin.origin}:91';
+      await store.write(
+        key,
+        jsonEncode({'account': owner, 'refresh': 'fixture-cookie'}),
+      );
+      var requests = 0;
+      final container = ProviderContainer(
+        overrides: [
+          secretStoreProvider.overrideWithValue(store),
+          studioNewApiClientProvider.overrideWithValue(
+            () => StudioNewApiClient(
+              MockClient((request) async {
+                expect(request.url.path, '/api/user/auth/refresh');
+                requests++;
+                return http.Response('', 429, headers: {'retry-after': '120'});
+              }),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      expect(
+        (await container.read(studioAccountProvider.future))?.identity,
+        owner,
+      );
+      final account = container.read(studioAccountProvider.notifier);
+      final throttled = isA<RemoteApiException>()
+          .having((e) => e.status, 'status', 429)
+          .having(
+            (e) => e.retryAt!.isAfter(
+              DateTime.now().add(const Duration(seconds: 90)),
+            ),
+            'deadline',
+            true,
+          );
+      await expectLater(account.accessToken(), throwsA(throttled));
+      await expectLater(account.accessToken(), throwsA(throttled));
+      expect(requests, 1);
+      expect(container.read(studioAccountProvider).value?.identity, owner);
+      expect(await store.read(key), contains('fixture-cookie'));
+      expect(RemoteApiException.retryTime('incorrect date'), isNull);
+    },
+    skip: !studioDirectAccountEnabled,
+  );
+
   testWidgets('temporary failures back off, pause in the background, and stop on sign out', (tester) async {
     final store = MemorySecretStore();
     var checks = 0;

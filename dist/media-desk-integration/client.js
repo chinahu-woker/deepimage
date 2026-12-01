@@ -843,8 +843,9 @@ window.__ModuleLoader__.load({
           })
         } catch (error) {
           const failure = challenge ? '两步验证失败' : '登录失败'
-          setChallenge(null); setPassword(''); setCode('')
-          const message = `${error.message || '请稍后重试。'}${challenge ? ' 请重新登录并获取验证码。' : ''}`
+          const rateLimited = /HTTP 429\b/.test(error.message || '')
+          if (!rateLimited) { setChallenge(null); setPassword(''); setCode('') }
+          const message = `${error.message || '请稍后重试。'}${challenge && !rateLimited ? ' 请重新登录并获取验证码。' : ''}`
           setMessage(`${failure}。${message}`, true)
           notifyOperationError(failure, message)
         } finally { busyRef.current = false; setAccountBusy(false); setAuthAction(''); if (authenticated) onAuthenticated?.() }

@@ -33,8 +33,8 @@ export class RelayAdministration {
   private limited(key:string,max=20){
     for(const [k,v]of this.rate)if(v.until<Date.now())this.rate.delete(k)
     let value=this.rate.get(key)
-    if(!value){if(this.rate.size>=8192)throw new ApiError('RATE_LIMITED',429);value={count:0,until:Date.now()+60_000};this.rate.set(key,value)}
-    if(++value.count>max)throw new ApiError('RATE_LIMITED',429)
+    if(!value){if(this.rate.size>=8192)throw new ApiError('SERVICE_BUSY',503);value={count:0,until:Date.now()+60_000};this.rate.set(key,value)}
+    if(++value.count>max)throw new ApiError('RATE_LIMITED',429,Math.max(1,Math.ceil((value.until-Date.now())/1000)))
   }
   private setCookie(res:ServerResponse,raw:string,maxAge=1800){res.setHeader('Set-Cookie',`do_relay_admin=${raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${new URL(this.origin).protocol==='https:'?'; Secure':''}`)}
   private async createSession(access:string,res:ServerResponse){
@@ -112,16 +112,16 @@ export class RelayAdministration {
     if(!path.startsWith('/api/admin/v1/'))return false
     if(method==='POST'&&path==='/api/admin/v1/auth/login'){
       if(req.headers.origin!==this.origin)throw new ApiError('CSRF_REJECTED',403)
-      this.limited(`login:${address}`)
       const v=z.object({username:z.string().trim().min(1).max(254),password:z.string().min(1).max(1024)}).strict().parse(await input(req,16384))
+      this.limited(`login:${address}:${hash(v.username.toLowerCase())}`)
       const auth=await this.newApi.login(v.username,v.password,address)
       if('requireVerification'in auth){write(res,200,auth);return true}
       await this.createSession(auth.access!,res);return true
     }
     if(method==='POST'&&path==='/api/admin/v1/auth/verify'){
       if(req.headers.origin!==this.origin)throw new ApiError('CSRF_REJECTED',403)
-      this.limited(`verify:${address}`)
       const v=z.object({challengeId:z.string().min(16).max(128),code:z.string().regex(/^\d{6}$/)}).strict().parse(await input(req,16384))
+      this.limited(`verify:${address}:${hash(v.challengeId)}`)
       const auth=await this.newApi.verify(v.challengeId,v.code,address);await this.createSession(auth.access,res);return true
     }
     const {session,user,key}=await this.authorize(req,res)
