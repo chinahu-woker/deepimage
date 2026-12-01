@@ -8,8 +8,15 @@ import { applyOps } from './ops.js'
 import { itemMaterials } from './creative-materials.js'
 import { canvasMaterials, importCanvasMaterial, visibleMaterial } from './workflow-materials.js'
 import { runRelayModel, isAnalysisModel } from './relay-models.js'
+import { saveDramaStage, summarizeDramaPipeline } from './creative-drama-pipeline.js'
+import { buildDramaStagePrompt } from './creative-drama-prompts.js'
+import { groupStoryboardShots, inspectMediaFile, splitReferenceVideo } from './creative-video-splitter.js'
 
 export const agentToolDescriptions = {
+  inspectMedia: '检查本地参考视频/音频的时长、体积（是否超过 24 MB / 15 秒上限）与画幅。参数：{src, projectId?}。处理长视频前先调用。',
+  splitReferenceVideo: '当参考视频超过 24 MB 或 15 秒时，按分镜时间码自动切片为短片段并按场景打组。参数：{src, projectId?, maxClipSeconds?, maxClips?, groupSize?}。',
+  groupStoryboardShots: '将项目分镜按场景/视觉设定自动打组（默认每组 6 镜），便于多镜短剧分批预检与渲染。参数：{projectId?, groupSize?}。',
+  dramaPipeline: '执行四阶段专业短剧工作流（script 剧本 -> bible 人物与场景设定 -> storyboard 分组分镜 -> render 分组渲染）。action=status|prompt|save_script|save_bible|save_storyboard，stage?，payload?，projectId?，groupSize?。',
   generateMedia: '首页直接生成媒体。kind=image/video/audio, prompt（配音填正文）, model?（准确 ID 或型号），title?，projectId?，视频可传 shotNumber（从 1 开始）、ratio、seconds、resolution。结果保存到用户指定项目或新建项目。',
   listModels: 'category?: chat/image/video/audio/embedding/rerank/ocr/asr，query?: 型号关键字。按用途查已同步型号和输入。模型 ID 以返回为准。',
   runRelayModel: 'category=embedding/rerank/ocr/asr，model?（明确指定型号时先查目录），args:{input?,dimensions?,query?,documents?,topN?,materialId?,language?}。Embedding 的 input 是文字、{materialId} 或其数组；Rerank 的 query 与 documents 接受文字或 {materialId}；OCR 输入图片，语音识别输入音频。素材编号从本轮引用或 listWorkflowMaterials 获取，首页可传 projectId。向量返回下载文件。',
@@ -79,6 +86,31 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
 
   const execute = async (tool, args) => {
     signal?.throwIfAborted()
+    if (tool === 'inspectMedia') return inspectMediaFile(store, args.src, signal)
+    if (tool === 'splitReferenceVideo') {
+      const target = await project(args.projectId)
+      return splitReferenceVideo(store, target.id, { src: args.src, maxClipSeconds: args.maxClipSeconds, maxClips: args.maxClips, groupSize: args.groupSize }, signal)
+    }
+    if (tool === 'groupStoryboardShots') {
+      const target = await project(args.projectId)
+      const shots = target.videoProject?.shots || []
+      if (!shots.length) throw new Error('当前项目还没有分镜，请先生成分镜。')
+      const groups = groupStoryboardShots(shots, { maxGroupSize: args.groupSize || 6, environments: target.dramaPipeline?.bible?.environments || target.videoProject?.visualDesign?.environments || [] })
+      return saveDramaStage(store, target.id, 'render', { groups }, { groupSize: args.groupSize || 6 })
+    }
+    if (tool === 'dramaPipeline') {
+      const target = await project(args.projectId)
+      const action = args.action || 'status'
+      if (action === 'status') return summarizeDramaPipeline(target)
+      if (action === 'prompt') {
+        const current = summarizeDramaPipeline(target)
+        const stage = args.stage || current.stage
+        return { stage, prompt: buildDramaStagePrompt(stage, { totalSeconds: current.script?.totalSeconds || target.videoProject?.seconds, ratio: current.script?.ratio || target.videoProject?.ratio }) }
+      }
+      const stageMap = { save_script: 'script', save_bible: 'bible', save_storyboard: 'storyboard' }
+      if (!stageMap[action]) throw new Error('未知的短剧阶段操作：' + action)
+      return saveDramaStage(store, target.id, stageMap[action], args.payload || {}, { groupSize: args.groupSize || 6 })
+    }
     if (tool === 'listModels') return listModels(args)
     if (tool === 'generateMedia') {
       const { kind, projectId, shotNumber, ratio, seconds, resolution } = args

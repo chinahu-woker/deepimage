@@ -524,12 +524,23 @@ export function createCreativeVideoTools(store, desk) {
         if (!reuseReferences && !live && shot.src && !original.some(row => row.src === shot.src)) original.push({ location:'project', kind:'image', src:shot.src, title:'分镜画稿' })
         const seen = new Set()
         const sourceRefs = []
+        const excludedOversized = []
+        const canvasPaths = new Set(canvasInputs.map(c => c.path).filter(Boolean))
         for (const ref of original) {
           const saved = await (reuseReferences ? verifiedReference : describeFile)(store,item,ref)
           const key = JSON.stringify([saved.url || saved.path || saved.src,saved.role])
           if (seen.has(key)) continue
           seen.add(key)
+          if (!reuseReferences && run.plan.shots.length > 1 && saved.kind === 'video' && !saved.archiveReplay && !saved.publicSource &&
+              saved.bytes > clipSize && !canvasPaths.has(saved.path)) {
+            excludedOversized.push(saved)
+            continue
+          }
           sourceRefs.push({...saved,id:saved.id || digest([item.id,key])})
+        }
+        if (excludedOversized.length) {
+          const mb = Math.round((excludedOversized[0].bytes / (1024 * 1024)) * 10) / 10
+          row.continuityNote = `已自动将超大原片（${mb} MB）仅用于剧本与节奏拆解，不直接作为单镜视频输入（超出 24 MB 上限）；如需引用原片画面，可按分镜自动切片。`
         }
         let continuationInput
         let continuation
@@ -547,10 +558,12 @@ export function createCreativeVideoTools(store, desk) {
           const asset = take && !alreadyFramed && await creativeShotAsset(store,take)
           const blockedTake = take && (!asset || take.quality?.status === 'blocked')
           if (alreadyFramed || !take && !generatingPrevious || blockedTake) {
-            const reason = alreadyFramed ? '此镜已有指定的首帧。' : blockedTake ? `第 ${number} 镜的成片暂不可读取。` : `本次范围没有可用的第 ${number} 镜成片。`
-            if (!suggestedTail) throw rejected(alreadyFramed ? '此镜已有首帧。请移除该首帧或关闭尾帧衔接。'
+            const previousErroredInBatch = !alreadyFramed && !blockedTake && !take && Boolean(candidate?.error)
+            const reason = alreadyFramed ? '此镜已有指定的首帧。' : blockedTake ? `第 ${number} 镜的成片暂不可读取。`
+              : previousErroredInBatch ? `第 ${number} 镜暂未匹配路线，待前置调整后自动衔接。` : `本次范围没有可用的第 ${number} 镜成片。`
+            if (!suggestedTail && !previousErroredInBatch) throw rejected(alreadyFramed ? '此镜已有首帧。请移除该首帧或关闭尾帧衔接。'
               : blockedTake ? `第 ${number} 镜成片不可读取。请检查上一镜文件。` : `请先完成第 ${number} 镜，或把它纳入本次生成。`)
-            row.continuityNote = reason + '已按独立镜头预览。'
+            row.continuityNote = [row.continuityNote, reason + '已按独立镜头预览。'].filter(Boolean).join(' ')
           } else {
             const id = digest([run.id,shot.no,'previous-tail'])
             const title = `第 ${number} 镜尾帧`
@@ -713,8 +726,11 @@ export function createCreativeVideoTools(store, desk) {
             prerequisites:[...prerequisites,...(frameLabel ? [frameLabel] : [])],recipe })
         } else {
           const choice = routeChoices.find(option => option.kind === requested?.kind && option.id === (explicit?.id || requested.id))
+          const sharedReasons = [...new Set(routeChoices.map(option => option.reason).filter(Boolean))]
+          const concreteReason = sharedReasons.length === 1 ? sharedReasons[0] : undefined
           steps.push({...row,inputs,routeChoices,prerequisites,error:choice?.reason || (requested ? '所选生成工具当前不可用。'
-            : technical ? '暂无同时满足审核规格和当前参考素材的生成工具。' : '当前素材、时长与画幅没有匹配的生成路线，请调整本镜配置。')})
+            : technical ? '暂无同时满足审核规格和当前参考素材的生成工具。'
+            : concreteReason || '当前素材、时长与画幅没有匹配的生成路线，请调整本镜配置。')})
         }
       } catch (error) {
         steps.push({ ...row, inputs:references.filter(isGenerationMaterial), error:error.message,

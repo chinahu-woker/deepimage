@@ -6,6 +6,9 @@ import { stat, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { applyOps, workbenchOperationNames } from './ops.js'
+import { saveDramaStage, summarizeDramaPipeline } from './creative-drama-pipeline.js'
+import { buildDramaStagePrompt } from './creative-drama-prompts.js'
+import { groupStoryboardShots, inspectMediaFile, splitReferenceVideo } from './creative-video-splitter.js'
 
 const categories = ['items', 'people', 'angles', 'accounts', 'skills', 'styles', 'metrics']
 const str = (description, required = false) => ({ type: 'string', description, ...(required && { required: true }) })
@@ -182,6 +185,42 @@ export function registerWorkbenchTools(ctx, store, dispatch, saveUpload) {
     const nativeCaller = { sessionId: run.agent.id, requestId: events[start].data.source?.rpcId }
     const result = await dispatch({ method: 'POST', path: 'chat', nativeCaller, body: { ...fields, focusId: id, message, turnId, creative: true }, params: {}, requireOwner: () => requireWorkbenchOwner(run) })
     return { reply: result.answer.text, errors: result.answer.errors, receipts: result.answer.receipts, notice: result.answer.notice }
+  })
+  register('drama_pipeline', 'Run the 4-stage short-drama workflow (script -> bible -> storyboard -> render). Always follow this order for multi-shot dramas: 1) save_script, 2) save_bible (characters & environments), 3) save_storyboard (scene-grouped cinematic shots), 4) render by scene groups. Use status or prompt to inspect current stage and get professional stage instructions.', {
+    id: str('Project ID from workbench_read.', true),
+    action: options(['status', 'prompt', 'save_script', 'save_bible', 'save_storyboard', 'group_shots']),
+    stage: str('Optional stage name for prompt: script, bible, storyboard, or render.'),
+    payload: object('Structured stage data for save_script, save_bible, or save_storyboard.'),
+    groupSize: { type: 'integer', description: 'Maximum shots per scene group (default 6).' },
+  }, async ({ id, action, stage, payload = {}, groupSize = 6 }) => {
+    const state = await store.read()
+    const item = state.items.find(row => row.id === id)
+    if (!item) throw new Error('找不到当前项目。')
+    if (action === 'status') return summarizeDramaPipeline(item)
+    if (action === 'prompt') {
+      const current = summarizeDramaPipeline(item)
+      const targetStage = stage || current.stage
+      return { stage: targetStage, prompt: buildDramaStagePrompt(targetStage, { totalSeconds: current.script?.totalSeconds || item.videoProject?.seconds, ratio: current.script?.ratio || item.videoProject?.ratio }) }
+    }
+    if (action === 'group_shots') {
+      const shots = item.videoProject?.shots || []
+      if (!shots.length) throw new Error('当前项目还没有分镜，请先完成阶段 3 分镜规划。')
+      const groups = groupStoryboardShots(shots, { maxGroupSize: groupSize, environments: item.dramaPipeline?.bible?.environments || item.videoProject?.visualDesign?.environments || [] })
+      return saveDramaStage(store, id, 'render', { groups }, { groupSize })
+    }
+    const stageMap = { save_script: 'script', save_bible: 'bible', save_storyboard: 'storyboard' }
+    return saveDramaStage(store, id, stageMap[action], payload, { groupSize })
+  })
+  register('media_split', 'Inspect a local project video for size/duration limits (24 MB / 15 s) and automatically split oversized reference videos into storyboard-aligned short clips grouped by scene so per-shot video generation never fails with oversized references.', {
+    id: str('Project ID from workbench_read.', true),
+    action: options(['inspect', 'split']),
+    src: str('Local project media src (e.g. media-desk/files/...).', true),
+    maxClipSeconds: { type: 'integer', description: 'Max seconds per split clip (default 10, max 15).' },
+    maxClips: { type: 'integer', description: 'Max number of clips to create (default 24).' },
+    groupSize: { type: 'integer', description: 'Max shots per scene group (default 6).' },
+  }, async ({ id, action, src, maxClipSeconds = 10, maxClips = 24, groupSize = 6 }, run) => {
+    if (action === 'inspect') return inspectMediaFile(store, src, run.signal)
+    return splitReferenceVideo(store, id, { src, maxClipSeconds, maxClips, groupSize }, run.signal)
   })
   for (const [name, domain] of Object.entries(domains)) {
     register(name, domain.description, { action: options(Object.keys(domain.actions)), input: object('Named arguments for the selected action.'), offset: { type: 'integer', description: 'Character offset for paged read results.' } }, async ({ action, input = {}, offset = 0 }, run) => {
