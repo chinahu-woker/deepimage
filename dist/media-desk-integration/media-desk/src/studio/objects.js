@@ -1,3 +1,4 @@
+import {locateWebSelection} from './web-selection.js'
 import { randomUUID,createHash } from 'node:crypto'
 import { readFileSync,statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -175,22 +176,42 @@ export class StudioObjects {
   }
 
   async selection(projectId,input,signal) {
-    if(!input.selectedNodeIds?.length)return []
+    const refs=[],choice=input.elementSelection
+    if(choice) {
+      if(choice.documentId) {
+        const doc=this.studio.repository.document(projectId,choice.documentId)
+        const page=doc?.content.pages.find(row=>row.id===choice.pageId)
+        const ids=(choice.elementIds || []).filter(id=>typeof id==='string'&&page?.elements.some(row=>row.id===id)).slice(0,100)
+        if(doc && page && ids.length)refs.push({...this.document(projectId,doc),pageId:page.id,elementIds:ids})
+        else this.studio.repository.event(projectId,'selection.warning',{message:'原选中元素已移除，已清除无效选区。'})
+      } else if(choice.webDocumentId) {
+        const doc=this.studio.web.read(projectId,choice.webDocumentId)
+        const element=locateWebSelection(await this.studio.web.preview(projectId,doc),choice.domPath)
+        if(element && (!choice.domSignature || choice.domSignature===element.signature))refs.push({...this.studio.web.capture(projectId,doc),domPath:choice.domPath,domSignature:element.signature})
+        else this.studio.repository.event(projectId,'selection.warning',{message:'网页元素已删除或内容发生变化，已清除原元素选区。'})
+      }
+    }
+    if(!input.selectedNodeIds?.length)return refs.map(({currentVersionId,createdAt,...ref})=>ref)
     const canvas=this.studio.desk.toonflow
-    if(canvas) {
-      const target=await canvas.canvasTarget(projectId,input.canvasId,signal,input.connectionId)
-      await canvas.call('studio:flush',{},target,{signal})
+    let graph
+    try {
+      if(canvas){const target=await canvas.canvasTarget(projectId,input.canvasId,signal,input.connectionId);await canvas.call('studio:flush',{},target,{signal})}
+      graph=await this.studio.readCanvas(projectId,input.canvasId,signal,input.connectionId)
+    }catch(error){
+      signal?.throwIfAborted()
+      if(!['CANVAS_UNAVAILABLE','CANVAS_NOT_CONNECTED','CANVAS_DISCONNECTED','CANVAS_TIMEOUT','CANVAS_CHANGED','TIMEOUT','TRANSPORT'].includes(error.code) && !/未连接|尚未就绪|未就绪/.test(error.message))throw error
+      const file=await this.studio.canvasFiles?.read(projectId,input.canvasId).catch(()=>null)
+      if(file){graph={...JSON.parse(file.body),canvasId:input.canvasId};this.studio.repository.event(projectId,'selection.warning',{message:'画布未连接，使用最近保存的选区快照。'})}
+      else return refs.map(({currentVersionId,createdAt,...ref})=>ref)
     }
     this.sync(projectId)
-    const graph=await this.studio.readCanvas(projectId,input.canvasId,signal,input.connectionId)
-    const selected=new Set(input.selectedNodeIds)
-    if([...selected].some(id=>!graph.nodes.some(node=>node.id === id)))throw studioError('NODE_NOT_FOUND','选中对象已被移除，请重新选择后发送。',409)
-    const refs=this.graph(projectId,{...graph,nodes:graph.nodes.filter(node=>selected.has(node.id))})
-    for(const node of graph.nodes.filter(node=>selected.has(node.id) && node.type === 'studio-composition')) {
-      const composition=this.composition(projectId,node.data?.studioCompositionId)
-      refs.push(...composition.members.map(member=>({...this.reference(projectId,member.resourceId,member.versionId),role:member.role})))
-    }
-    return refs.map(({currentVersionId,createdAt,...ref})=>ref)
+    const selected=new Set(input.selectedNodeIds),existing=(graph.nodes || []).filter(node=>selected.has(node.id))
+    if(existing.length<selected.size)this.studio.repository.event(projectId,'selection.warning',{message:'已剔除被删除的节点，消息将继续发送。'})
+    refs.push(...this.graph(projectId,{...graph,nodes:existing}))
+    for(const node of existing.filter(node=>node.type==='studio-composition'))refs.push(...this.composition(projectId,node.data?.studioCompositionId).members.map(member=>({...this.reference(projectId,member.resourceId,member.versionId),role:member.role})))
+    const unique=new Map()
+    for(const {currentVersionId,createdAt,...ref} of refs){const key=ref.resourceId;if(!unique.has(key))unique.set(key,ref)}
+    return [...unique.values()]
   }
 
   composition(projectId,id) {

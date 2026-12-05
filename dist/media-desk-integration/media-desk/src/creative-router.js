@@ -842,7 +842,7 @@ export function createChatTurnRouter({
       if(body.selectedNodeIds?.length && selection?.error)throw Object.assign(new Error(selection.error),{status:409})
       const result=await harness({projectId:focusId,threadId:body.threadId,turnId:body.turnId,message:body.message,workflow:body.workflow,...(body.regenerateOf && {regenerateOf:body.regenerateOf}),creativeSkill:turn?.creativeSkill,
         selection:turn?.models?.text || modelInfo(ctx),mediaSelection:Object.fromEntries(Object.entries(turn?.models || {}).filter(([kind])=>kind !== 'text')),canvasId:body.canvasId || selection?.canvasId || item.videoProject?.toonflow?.canvasId,
-        selectedNodeIds:body.selectedNodeIds,canvasSelection:selection?.nodes?.map(({id,type,label})=>({id,type,label})),resourceReferences:body.resourceReferences,connectionId:body.connectionId,timeline:body.timeline,references:creativeMaterialContext({creativeReferences:mats}),materials:mats,
+        elementSelection:body.elementSelection,selectedNodeIds:body.selectedNodeIds,canvasSelection:selection?.nodes?.map(({id,type,label})=>({id,type,label})),resourceReferences:body.resourceReferences,connectionId:body.connectionId,timeline:body.timeline,references:creativeMaterialContext({creativeReferences:mats}),materials:mats,
         history:state.chat.filter(row => !row.taskRecord && inConversation(row,focusId,body.threadId)),signal})
       const current=await store.read(),recorded=findTurnAnswer(current.chat,focusId,body.turnId,body.threadId)
       if(recorded)return {state:current,answer:recorded}

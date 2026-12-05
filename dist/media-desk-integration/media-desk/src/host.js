@@ -600,7 +600,7 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     if (body.connectionId != null && (typeof body.connectionId !== 'string' || !/^[a-z0-9-]{1,128}$/i.test(body.connectionId) || typeof body.canvasId !== 'string' || !body.canvasId)) {
       throw Object.assign(new Error('画布连接无效。'), { status:400 })
     }
-    if (body.selectedNodeIds != null && (!body.connectionId || !Array.isArray(body.selectedNodeIds) || body.selectedNodeIds.length > 100 ||
+    if (body.selectedNodeIds != null && (!body.canvasId || !Array.isArray(body.selectedNodeIds) || body.selectedNodeIds.length > 100 ||
         body.selectedNodeIds.some(id => typeof id !== 'string' || !id || id.length > 256))) {
       throw Object.assign(new Error('画布选区无效。'), { status:400 })
     }
@@ -678,7 +678,7 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     const audioDirection = sourceDirection(creativeSourceRequest(direction)) || direction
     const audioText = localCanvas && workflowRunner && !body.timeline && !body.workflow && !body.resumeFrom &&
       audioProductionIntent(audioDirection) && audioCanvasTextIntent(audioDirection)
-    const selectionAtSend = body.briefReplyTo || briefDeliveryIntent(direction) || projectDeliveryLookupIntent(direction) ? undefined : ((localCanvas && workflowRunner && freezeWorkflowTurn(store,desk,state,routingBody)) ||
+    const selectionAtSend = desk.studio || body.briefReplyTo || briefDeliveryIntent(direction) || projectDeliveryLookupIntent(direction) ? undefined : ((localCanvas && workflowRunner && freezeWorkflowTurn(store,desk,state,routingBody)) ||
       (localCanvas && (submit || cutSelection || photo || saveLibrary || audioText || trialSelection || canvasSource) && !body.timeline && (desk.studio || photo || cutSelection || saveLibrary || audioText || trialSelection || canvasSource || !projectAssetRequest(direction))
       ? captureChatSelection(desk.toonflow, focusId, body.canvasId, body.connectionId, body.selectedNodeIds,
         saveLibrary ? {store,item,kind:saveLibrary.kind,library:true,outputs:body.selectedMediaOutputs}

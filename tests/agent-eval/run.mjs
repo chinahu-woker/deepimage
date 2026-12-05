@@ -22,7 +22,8 @@ if(value('--records')){
 const rows=[]
 for(const entry of cases)rows.push({caseId:entry.id,category:entry.category,register:entry.register,
   metrics:emptyMetrics(),...(records?.find(x=>x.caseId===entry.id)),...(!records && {diagnostic:await probeCase(entry)})})
-const report={schemaVersion:1,createdAt:new Date().toISOString(),commit:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),
+const sourceDiff=execFileSync('git',['diff','HEAD','--','dist/media-desk-integration/media-desk/src','dist/media-desk-integration/media-desk/canvas','dist/media-desk-integration/media-desk/client','dist/media-desk-integration/scripts'],{cwd:root,encoding:'utf8',maxBuffer:16*1024*1024})
+const report={schemaVersion:1,sourceDirty:Boolean(sourceDiff),createdAt:new Date().toISOString(),commit:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),
   corpusHash:caseDigest(cases),mode:records?'recorded-evaluation':'isolated-delivery-guard',
   note:records?'Only records with artifact evidence count as delivered.':'No external models or paid generations were called. Scripted diagnostics do not measure creative quality, tokens or user interactions.',
   summary:summarize(rows),...(!records&&{diagnosticSummary:{recognized:rows.filter(x=>x.diagnostic.detectedDeliverable===x.diagnostic.expectedDeliverable).length,guarded:rows.filter(x=>x.diagnostic.deliveryGuard).length,total:cases.length}}),cases:rows}

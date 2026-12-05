@@ -186,7 +186,7 @@ test('manual canvas edits and Agent snapshots share identity; movement does not 
   objects.sync('A') // unchanged saved graph must not replace the live selection
   assert.equal(objects.read('A',selected.resourceId).snapshot.data.text,'用户尚在编辑的新内容')
   assert.equal(objects.read('A',original.resourceId,original.versionId).snapshot.data.text,'原脚本')
-  await assert.rejects(objects.selection('A',{selectedNodeIds:['missing']}),{code:'NODE_NOT_FOUND'})
+  assert.deepEqual(await objects.selection('A',{selectedNodeIds:['missing']}),[])
 })
 
 test('compositions pin versions, reject cross-project references and preserve human changes on conflict',async t=>{
@@ -312,4 +312,25 @@ test('a canvas task without a chat appears in the queue and abandoning it surviv
   assert.equal((await tasks()).find(row=>row.taskId===orphan).canLocate,false)
   assert.equal((await tasks()).find(row=>row.taskId===orphan).status,'abandoned')
   assert.equal((await service.canvasApi.status('A',[orphan],true))[0].state,'cancelled')
+})
+
+for(const code of ['CANVAS_DISCONNECTED','CANVAS_TIMEOUT'])test(`selection falls back to its saved project snapshot on ${code}`,async t=>{
+  const {service,objects,files}=await fixture(t)
+  await files.write('A','创作.json',JSON.stringify(graph()))
+  service.desk.toonflow={canvasTarget:async()=>{throw Object.assign(Error('connection unavailable'),{code})}}
+  const refs=await objects.selection('A',{canvasId:'创作.json',selectedNodeIds:['script']})
+  assert.equal(refs.length,1);assert.equal(refs[0].nodeId,'script')
+  assert.equal(service.repository.events('A').some(row=>row.type==='selection.warning'),true)
+})
+test('rendered asset identities keep unchanged webpage image selections while deleted elements are removed',async t=>{
+  const {service,workspace,objects}=await fixture(t)
+  const {locateWebSelection}=await import('../media-desk/src/studio/web-selection.js')
+  await writeFile(join(workspace.filesDir,'tiny.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64'))
+  const asset=workspace.addAsset('A',{kind:'image',filePath:'media-desk/files/tiny.png'}),ref=objects.captureAsset('A',asset)
+  const doc=service.web.save('A',{title:'产品页',html:`<main><img alt="产品图" src="studio-resource://${ref.resourceId}/${ref.versionId}"></main>`,assets:[ref]})
+  const domPath='body > main:nth-of-type(1) > img:nth-of-type(1)',domSignature=locateWebSelection(await service.web.preview('A',doc),domPath).signature
+  const selected=await objects.selection('A',{elementSelection:{webDocumentId:doc.id,domPath,domSignature}})
+  assert.equal(selected.length,1);assert.equal(selected[0].domPath,domPath)
+  service.web.save('A',{id:doc.id,baseRevision:doc.revision,html:'<main><p>替换后的内容</p></main>'})
+  assert.deepEqual(await objects.selection('A',{elementSelection:{webDocumentId:doc.id,domPath,domSignature}}),[])
 })

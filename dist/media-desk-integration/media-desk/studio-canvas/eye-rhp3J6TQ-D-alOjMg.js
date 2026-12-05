@@ -1,0 +1,26 @@
+import { _ as e, b as t, fn as n, mt as r } from "./runtime-core.esm-bundler-V7Jky3G7.js";
+//#region dist/toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/eye-rhp3J6TQ.js
+var i = {
+	viewBox: "0 0 24 24",
+	width: "1.2em",
+	height: "1.2em"
+};
+function a(n, a) {
+	return r(), t("svg", i, [...a[0] ||= [e("g", {
+		fill: "none",
+		stroke: "currentColor",
+		"stroke-linecap": "round",
+		"stroke-linejoin": "round",
+		"stroke-width": "2"
+	}, [e("path", { d: "M2.062 12.348a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 19.876 0a1 1 0 0 1 0 .696a10.75 10.75 0 0 1-19.876 0" }), e("circle", {
+		cx: "12",
+		cy: "12",
+		r: "3"
+	})], -1)]]);
+}
+var o = n({
+	name: "lucide-eye",
+	render: a
+});
+//#endregion
+export { o as default };

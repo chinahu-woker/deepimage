@@ -35,6 +35,7 @@ export function useStudioProject(projectId,foreground) {
       setDecisions(value=>value[approval.id] ? {...value,[approval.id]:{...value[approval.id],approval,settled:true,
         ...(['completed','rejected','cancelled'].includes(approval.status) && {error:undefined})}} : value)
     })
+    events.addEventListener('selection.warning',event=>{try{toast(JSON.parse(event.data).message)}catch{}})
     events.addEventListener('ready',update)
     for(const name of ['approval.required','approval.changed','agent.progress','document.changed','web.changed','generation.completed','generation.failed','generation.checked','job.updated'])events.addEventListener(name,update)
     return ()=>{listening=false;clearTimeout(timer);sequence.current++;events.close()}
@@ -59,5 +60,21 @@ export function useStudioProject(projectId,foreground) {
     }
     finally{pending.current.delete(approval.id)}
   }
-  return {project:snapshot?.projectId === projectId ? snapshot.project : null,refresh,decide,decisions}
+  async function decideBatch(approvals,accepted,beforeApprove) {
+    if(!approvals.length || approvals.some(row=>row.projectId!==projectId || pending.current.has(row.id)))return
+    const ids=approvals.map(row=>row.id)
+    ids.forEach(id=>pending.current.add(id))
+    setDecisions(value=>({...value,...Object.fromEntries(approvals.map(approval=>[approval.id,{busy:true,accepted,approval}]))}))
+    try {
+      if(accepted)await beforeApprove?.()
+      const result=await request(`v2/projects/${encodeURIComponent(projectId)}/approvals/batch`,{requestId:crypto.randomUUID(),accepted,items:approvals.map(({id,bindingHash})=>({id,bindingHash}))})
+      setDecisions(value=>({...value,...Object.fromEntries(result.approvals.map(approval=>[approval.id,{approval,settled:true,busy:false}]))}))
+      await refresh()
+    }catch(error){
+      await refresh().catch(()=>{})
+      const actual=await Promise.all(ids.map(id=>request(`v2/projects/${encodeURIComponent(projectId)}/approvals/${id}`).catch(()=>null)))
+      setDecisions(value=>({...value,...Object.fromEntries(approvals.map((row,index)=>[row.id,{approval:actual[index]?.approval || row,busy:false,error:error.message}]))}))
+    }finally{ids.forEach(id=>pending.current.delete(id))}
+  }
+  return {decideBatch,project:snapshot?.projectId === projectId ? snapshot.project : null,refresh,decide,decisions}
 }

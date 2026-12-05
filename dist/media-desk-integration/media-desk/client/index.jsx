@@ -186,6 +186,10 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
   }, [])
   React.useEffect(() => {
     const onKey = (event) => {
+      if(event.defaultPrevented)return
+      const canvas=event.target.closest?.('.md-canvas-workspace,.md-project-canvas-workspace')
+      if(canvas?.getClientRects().length)return
+      if((event.target===document.body || event.target===document.documentElement) && [...document.querySelectorAll('.md-canvas-workspace,.md-project-canvas-workspace')].some(workspace=>workspace.getClientRects().length && !workspace.closest('[hidden],[inert]')))return
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable
       if ((event.metaKey || event.ctrlKey) && event.key === 'z' && !event.shiftKey && !typing && canUndo) {
         event.preventDefault()

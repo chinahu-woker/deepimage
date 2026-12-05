@@ -1,0 +1,19 @@
+import { _ as e, b as t, fn as n, mt as r } from "./runtime-core.esm-bundler-V7Jky3G7.js";
+//#region dist/toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/markdown-71G9mU9V.js
+var i = {
+	viewBox: "0 0 24 24",
+	width: "1.2em",
+	height: "1.2em"
+};
+function a(n, a) {
+	return r(), t("svg", i, [...a[0] ||= [e("path", {
+		fill: "currentColor",
+		d: "M22.27 19.385H1.73A1.73 1.73 0 0 1 0 17.655V6.345a1.73 1.73 0 0 1 1.73-1.73h20.54A1.73 1.73 0 0 1 24 6.345v11.308a1.73 1.73 0 0 1-1.73 1.731zM5.769 15.923v-4.5l2.308 2.885l2.307-2.885v4.5h2.308V8.078h-2.308l-2.307 2.885l-2.308-2.885H3.46v7.847zM21.232 12h-2.309V8.077h-2.307V12h-2.308l3.461 4.039z"
+	}, null, -1)]]);
+}
+var o = n({
+	name: "simple-icons-markdown",
+	render: a
+});
+//#endregion
+export { o as default };

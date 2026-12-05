@@ -46,6 +46,8 @@ function fixture(t, modelStream) {
     }),
     inspect: async () => ({ ok: true, issues: [] }),
     desk: { video: { adapter }, canvasEngine: { resolveNodeInputs: () => ({}) } },
+    configuration:async()=> 'fixture-configuration',
+    checkedCanvas: StudioService.prototype.checkedCanvas,
     generate: StudioService.prototype.generate
   }
   studio.runtime = new StudioAgentRuntime(ctx, repository, studio)

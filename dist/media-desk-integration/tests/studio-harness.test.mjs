@@ -24,6 +24,7 @@ function fixture(t) {
   const hooks=new Map()
   const ctx={effect(fn){const d=fn();disposers.push(d);return d},on(n,fn){hooks.set(n,fn)},tools:{register(d){definitions.set(d.name,d)},get:n=>definitions.get(n),executable:n=>definitions.get(n),checkGuards:()=>undefined,resolve:async()=>({dispose(){}})},events:{dispatch:()=>[]},logger:{warn(){}},async waterfall(_c,event,...a){return event==='tools/execute'?hooks.get(event)(a[0],a.at(-1)):a.at(-1)()}}
   const service={repository,workspace,project:async()=>({}),inspect:async()=>({ok:true,issues:[]}),toolBinding:async(_id,tool,args)=>({type:'harness-tool',tool,args,accountId:'A',inputRevision:'stable'})}
+  service.checkedCanvas=StudioService.prototype.checkedCanvas
   service.runtime=new StudioAgentRuntime(ctx,repository,service);service.runtime.attach(ctx);registerStudioTools(ctx,service)
   const agent={id:'agent',options:{},session:{snapshotEvents:()=>[{type:'user/message',data:{source:{rpcId:'request'}}}]}}
   const release=bindStudioAgent(agent,{runtime:service.runtime,runId:'run',projectId:'A',requestId:'request',input:{}})

@@ -15,56 +15,13 @@ import { studioError } from './repository.js'
 import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
 import { createStudioRequestContext } from './request-context.js'
 
+import { toolContext } from './tool-context.js'
+import { outputIntent } from './output-intent.js'
+
 const block = (text) => ({ type: 'text', text })
 const user = (text) => ({ role: 'user', content: [block(text)] })
 const maxRounds = 32
 
-function toolContext(value) {
-  const json = JSON.stringify(value ?? null)
-  if (json.length <= 24000) return json
-  return JSON.stringify({
-    truncated: true,
-    revision: value?.revision || value?.graph?.revision,
-    preview: json.slice(0, 23000)
-  })
-}
-
-function requestedOutput(message, history, projectBrief) {
-  const followup = /^(?:可以|好的|确认|请)?(?:继续(?:生成)?|开始生成|执行)[。！!\s]*$/i
-  let brief = message.trim()
-  if (followup.test(brief)) {
-    const original = history.findLast((row) => row.role === 'user' && !followup.test(row.text?.trim()))
-    brief =
-      original && !/^(?:hi|hello|你好|您好)[！!.。\s]*$/i.test(original.text.trim())
-        ? original.text
-        : projectBrief || brief
-  }
-  if (
-    /先别生成|不要生成|(?:仅(?:需|要)|只(?:需要|要|做|写|输出)).{0,8}(?:方案|脚本|分镜|提示词)|为什么|怎么(?:做|才能)|进度如何|进度怎么样/.test(
-      brief
-    )
-  )
-    return
-  if (/(?:视频|短片|广告)(?:脚本|方案|分镜)(?:[。.!！\s]*$)/.test(brief)) return
-  if (
-    !/(?:生成|制作|创作|做|输出|交付|create|make|generate)|(?:片头|短片|视频|Opening Title|卡司PV).{0,90}(?:秒|fps)/is.test(
-      brief
-    )
-  )
-    return
-  if (
-    /网页|交互页面|web\s*page|HTML|(?:移动端|UI|交互).{0,10}动画/i.test(brief) &&
-    !/导出.{0,4}视频/.test(brief)
-  )
-    return 'web'
-  if (/PPT|幻灯片|演示文稿|presentation|slide deck/i.test(brief)) return 'presentation'
-  // “视频封面图片”要的是图片，而不是视频。
-  brief = brief.replace(/(?:视频|短片|成片)(?:的)?(?:封面|缩略图|头图)/g, '封面图片')
-  if (/海报|poster/i.test(brief) && !/视频|成片|短片|\bvideo\b/i.test(brief)) return 'poster'
-  if (/视频|成片|短片|动画|片头|卡司PV|\b(?:video|PV|animation|opening title)\b/i.test(brief)) return 'video'
-  if (/音频|配音|旁白|配乐|音乐|\baudio\b/i.test(brief)) return 'audio'
-  if (/图片|生成.{0,4}图|\bimage\b/i.test(brief)) return 'image'
-}
 
 function readOnlyTool(name, args) {
   if (['studio_project', 'studio_request_document', 'studio_resource', 'studio_skill', 'studio_context'].includes(name))
@@ -73,18 +30,18 @@ function readOnlyTool(name, args) {
   return name === 'studio_canvas' && args.action === 'native' && isReadOnlyCanvasTool(args.name, args.args)
 }
 
-function delivered(kind, name, args, value) {
+function delivered(kind, name, args, value, intent) {
   if (name === 'studio_motion' && kind === 'video' && args.action === 'render') return Boolean(value.job?.id)
   if (name === 'studio_timeline' && kind === 'video' && args.action === 'export')
     return Boolean(value.asset?.kind === 'video' && value.asset.filePath)
   if (name === 'studio_delegate' && ['media', 'codegen'].includes(args.role) && value.status === 'completed') {
     return value.artifacts?.some((ref) => ref.kind === kind && ref.resourceId && ref.versionId)
   }
-  if (!['create', 'update', 'export'].includes(args.action)) return false
+  if (!['create','update','append','append_pages','patch_elements','export'].includes(args.action)) return false
   if (name === 'studio_web' && kind === 'web')
     return Boolean((value.document?.id && value.document.html) || value.asset?.filePath)
   if (name === 'studio_document' && ['poster', 'presentation'].includes(kind)) {
-    return value.document?.kind === kind && value.document.content?.pages?.some((page) => page.elements?.length)
+    return value.document?.kind === kind && value.document.content?.pages?.length >= (intent?.pages || 1) && value.document.content.pages.every(page=>page.elements?.length)
   }
   return false
 }
@@ -117,10 +74,11 @@ async function userContent(ctx, store, input, signal) {
   return { role: 'user', content }
 }
 
-function receiptRows(name, id, result) {
-  const value = (name === 'studio_execute_approved' ? result.value?.result || result.value : result.value) || {}
-  const rows = [{ kind: 'studio-tool', callId: id, text: name + ' · 已执行' }]
-  for (const ref of Array.isArray(value.artifacts) ? value.artifacts : [])
+function receiptRows(name, id, result, args={}) {
+  let value = (name === 'studio_execute_approved' ? result.value?.result || result.value : result.value) || {}
+  if(name==='studio_canvas' && value.details)value=value.details
+  const rows = [{ kind: 'studio-tool', callId: id, text: progressLabel(name, {}) }]
+  for (const ref of name!=='studio_canvas' && Array.isArray(value.artifacts) ? value.artifacts : [])
     rows.push({
       ...ref,
       kind: 'workspace',
@@ -128,19 +86,27 @@ function receiptRows(name, id, result) {
       callId: id,
       text: '查看' + (ref.title || '产物')
     })
-  for (const row of Array.isArray(value.receipts) ? value.receipts : []) {
-    const nodeId = row.nodeId || row.nodeIds?.[0]
-    if (nodeId && value.graph?.canvasId)
-      rows.push({
-        kind: 'workspace',
-        target: 'canvas',
-        nodeId,
-        canvasId: value.graph.canvasId,
-        callId: id,
-        text: '查看画布修改'
-      })
-  }
+  const native=args.action==='native' && !readOnlyTool(name,args) && !/^delete/.test(args.name || '')
+  const nativeIds=native?(value.nodeIds || value.arrangedNodeIds || (value.node?.id?[value.node.id]:value.nodes?.length?value.nodes.map(row=>row.node?.id || row.id).filter(Boolean):value.nodeId?[value.nodeId]:args.args?.nodeIds || (args.args?.nodeId?[args.args.nodeId]:[]))):[]
+  const changes=(value.receipts || (nativeIds.length?[{nodeIds:nativeIds}]:[])).filter(row=>!/^delete/.test(row.op || ''))
+  const ids=[...new Set(changes.flatMap(row=>row.nodeIds || (row.nodeId?[row.nodeId]:[])))]
+  const canvasId=value.canvasId || value.graph?.canvasId || args.canvasId
+  if(ids.length && canvasId)rows.push({kind:'workspace',target:'canvas',nodeId:ids[0],nodeIds:ids,canvasId,callId:id,text:'查看画布修改（'+ids.length+' 处）'})
+
   return rows
+}
+
+async function outputLimit(ctx,route) {
+  const info=await ctx.get('llm').resolveModelInfo?.(route.provider,route.model).catch(()=>null)
+  const limit=info?.maxOutputTokens || info?.defaultMaxTokens || info?.limits?.maxOutputTokens || 8192
+  return Math.min(32768,Math.max(256,limit))
+}
+
+function progressLabel(name,args={}) {
+  const labels={studio_project:'读取项目与素材',studio_skill:'读取创作技能',studio_generate:'准备生成费用',studio_execute_approved:'执行已确认操作',studio_document:'编辑海报与幻灯片',studio_web:'制作网页与交互',studio_timeline:'编辑与导出时间线',studio_inspect:'检查本轮作品',studio_delegate:'执行专业创作阶段',studio_reference_video:'下载与截取参考视频',studio_canvas:'更新画布'}
+  if(name==='studio_canvas'&&args.ops?.length)return '正在修改 '+args.ops.length+' 处画布内容'
+  if(name==='studio_generate'&&args.shots?.length)return '准备 '+args.shots.length+' 个镜头'
+  return labels[name] || '处理创作内容'
 }
 
 // Only model configuration/transport comes from the host. Messages, scopes,
@@ -202,7 +168,15 @@ export function createStudioAgent(ctx, store, studio, queue) {
             ? createAssistantMessage({ source: route, content: [block(row.text?.slice(-4000) || '')] })
             : user(row.text?.slice(0, 4000) || '')
         )
+      const intentInvocations=[]
+      const intent=!role && !input.approvalId ? await outputIntent(ctx,route,input.message,history,item?.body || title,signal,metric=>intentInvocations.push(metric)) : null
+      const recent=studio.repository.listRuns(projectId).filter(row=>row.threadId===(input.threadId || 'main') && row.id!==runId).slice(0,8).flatMap(row=>(row.result?.receipts || []).filter(ref=>ref.kind==='workspace')).slice(0,24)
+      context.recentArtifacts=recent
+      const preload=intent?.deliverable || input.resourceReferences?.[0]?.kind
       state = {
+        invocations:intentInvocations,
+        intent,
+        toolGroups:preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing']:['canvas','editing']) : [],
         round: 0,
         next: 0,
         receipts: [],
@@ -215,7 +189,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
         // model turn. Persist the dispatch before starting any paid work.
         pending: !role && input.approvalId ? [{id:'approved-operation',name:'studio_execute_approved',arguments:JSON.stringify({approvalId:input.approvalId})}] : [],
         instructionIndex: previous.length + 1,
-        output: !role && !input.approvalId && requestedOutput(input.message, history, item?.body || title)
+        output: intent?.deliverable
       }
       if (scope.recovered) {
         const steps = db
@@ -242,7 +216,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
       if (!role) queue?.streamReply(projectId, runId, text)
     }
     const finish = (reply, status, errors = []) => {
-      const targets = state.receipts.filter((row) => row.kind === 'workspace')
+      const targets = state.receipts.filter((row) => row.kind === 'workspace').flatMap(row=>row.nodeIds?.length?row.nodeIds.map(nodeId=>({...row,nodeId})):row)
       const result = {
         reply,
         engine: route.model,
@@ -252,6 +226,9 @@ export function createStudioAgent(ctx, store, studio, queue) {
         conversationOnly: !state.output && !state.usedTools,
         ...(status && { status })
       }
+      if(!role && state.prose?.length)result.reply=[...state.prose,...(reply && state.prose.at(-1)!==reply?[reply]:[])].join('\n\n')
+      const invocations=db.prepare('SELECT state_json FROM studio_agent_loops WHERE run_id=?').all(runId).flatMap(row=>JSON.parse(row.state_json).invocations || [])
+      result.metrics={modelRounds:invocations.length,tokens:invocations.length && invocations.every(row=>Number.isFinite(row.usage?.inputTokens)&&Number.isFinite(row.usage?.outputTokens))?invocations.reduce((sum,row)=>sum+row.usage.inputTokens+row.usage.outputTokens,0):null}
       state.result = result
       save(runId, lane, state)
       return result
@@ -313,7 +290,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
             if (call.name !== 'studio_context') queue?.recordProgress(projectId, runId, {
               type: 'tool',
               tool: call.name,
-              label: '执行 ' + call.name
+              label: progressLabel(call.name,args)
             })
             result = await invoke(call.name, args, id)
           } catch (error) {
@@ -332,8 +309,8 @@ export function createStudioAgent(ctx, store, studio, queue) {
           if (result.isError) state.lastError = value
           else {
             if (state.lastError?.target === call.name) delete state.lastError
-            if (call.name !== 'studio_context') state.receipts.push(...receiptRows(call.name, id, result))
-            if (state.output && delivered(state.output, call.name, args, value)) state.delivery = true
+            if (call.name !== 'studio_context') state.receipts.push(...receiptRows(call.name, id, result,{...args,canvasId:input.canvasId}))
+            if (state.output && delivered(state.output, call.name, args, value,state.intent)) state.delivery = true
           }
           save(runId, lane, state)
           if (!role && input.approvalId && call.name === 'studio_execute_approved') {
@@ -354,7 +331,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
               (row) => row.nodeId + '：' + row.message
             )
             return finish(
-              '已准备 ' + pending.length + ' 项收费确认。请逐项核对模型和费用，确认后提交对应任务。',
+              '已准备 ' + pending.length + ' 项收费操作，可核对后一次确认本轮明确列出的操作。',
               'awaiting_approval',
               issues
             )
@@ -368,6 +345,17 @@ export function createStudioAgent(ctx, store, studio, queue) {
           return finish('已保留本轮产物和工具记录，创作尚未完成。', 'needs_attention', [
             '已达到本轮工具调用上限。'
           ])
+        if(!role && state.delivery && !state.visualReviewAttempted && ['poster','presentation','web'].includes(state.output) && studio.visualEvidence){
+          state.visualReviewAttempted=true;save(runId,lane,state)
+          const info=await ctx.get('llm').resolveModelInfo?.(route.provider,route.model)
+          if(info?.inputModalities?.includes('image')){
+            try {
+              const evidence=await studio.visualEvidence(projectId,state.receipts.filter(ref=>ref.resourceId && ref.versionId),signal)
+              if(evidence?.content?.length)state.messages.push({role:'user',content:[block('以下是本轮实际作品截图，检查文字、布局、对比和需求覆盖，必要时局部修复一轮；保持原对象和人工输入。观察范围：'+JSON.stringify(evidence.coverage)),...evidence.content]})
+            }catch(error){signal.throwIfAborted();state.messages.push(user('本地截图复核未完成：'+error.message+'。只说明实际验证范围，不声称视觉检查通过。'))}
+            save(runId,lane,state)
+          }
+        }
         let answer
         for (;;) {
           signal.throwIfAborted()
@@ -375,14 +363,16 @@ export function createStudioAgent(ctx, store, studio, queue) {
           try {
             call = await ctx
               .get('llm')
-              .prepareCall({ provider: route.provider, model: route.model, maxTokens: 8192 }, signal)
+              .prepareCall({ provider: route.provider, model: route.model, maxTokens: await outputLimit(ctx,route) }, signal)
             const assembled = new BlockAssembler()
             let live = '',
               lastSent = 0,
               ended = false
-            report('')
             const context = requestContext.request(system, { ...call.context, maxTokens: call.config.maxTokens })
-            for await (const chunk of call.stream({
+            state.invocations ||= []
+            const metric={provider:route.provider,model:route.model,usage:null}
+            state.invocations.push(metric);save(runId,lane,state)
+            try {for await (const chunk of call.stream({
               ...call.config,
               system,
               messages: context.messages,
@@ -396,11 +386,12 @@ export function createStudioAgent(ctx, store, studio, queue) {
               if (chunk.type === 'text-delta') {
                 live += chunk.text
                 if (Date.now() - lastSent >= 70) {
-                  report(live)
+                  report([...(state.prose || []),live].join('\n\n'))
                   lastSent = Date.now()
                 }
               }
             }
+            } finally {metric.usage=assembled.usage || null;save(runId,lane,state)}
             signal.throwIfAborted()
             const reason = assembled.finish
             if (!ended) throw studioError('TRANSPORT', '模型连接提前结束，已保留此前的工具回执。', 502)
@@ -419,7 +410,8 @@ export function createStudioAgent(ctx, store, studio, queue) {
               )
             }
             if (reason.kind === 'max-tokens')
-              throw studioError('MODEL_INCOMPLETE', '模型本轮输出达到长度上限，已保留此前的工具回执。', 502)
+              if(!['web','poster','presentation'].includes(state.output) || (state.truncations || 0)>=3)throw studioError('MODEL_INCOMPLETE','模型输出达到长度上限，已保留内容。',502)
+              else state.truncations=(state.truncations || 0)+1
             answer = assembled.message(route)
             delete state.modelRetries
             delete state.modelFailure
@@ -476,11 +468,16 @@ export function createStudioAgent(ctx, store, studio, queue) {
           .map((part) => part.text)
           .join('\n')
           .trim()
-        report(text)
+        if(text){state.prose ||= [];if(state.prose.at(-1)!==text)state.prose.push(text);report(state.prose.join('\n\n'))}
         state.messages.push(answer)
         state.round++
         state.pending = answer.content.filter((part) => part.type === 'tool-call')
         state.next = 0
+        if (!state.pending.length && state.truncations && state.truncations!==state.lastTruncation) {
+          state.lastTruncation=state.truncations
+          state.messages.push(user('上轮达到输出长度限制，未闭合的工具调用未执行。读取已有作品后分块保存：网页用 create/update/append，PPT 每次最多三页并用 append_pages 续加；保留已存在对象 ID，不重复创建。继续完成交付。'))
+          save(runId,lane,state);continue
+        }
         if (!state.pending.length) {
           if (state.output && !state.delivery && !role && !state.reminded) {
             state.reminded = true
@@ -524,7 +521,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
             id: randomUUID(),
             role: 'user',
             text: input.displayMessage || input.message,
-            ...(input.approvalId && {internal:true,approvalId:input.approvalId}),
+            ...((input.approvalId || input.internal) && {internal:true,...(input.approvalId && {approvalId:input.approvalId})}),
             resourceReferences: input.resourceReferences || [],
             ...(input.regenerateOf && { regenerateOf: input.regenerateOf })
           },
@@ -545,6 +542,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
   }
   const executeTurn = async (input) => {
     const { projectId, threadId, signal, history, ...fields } = input
+    if(input.generationContinuation && studio.canAutoContinue && !studio.canAutoContinue(input))throw studioError('CONTINUATION_SUPERSEDED','已有新消息或任务已停止，自动续跑已取消。',409)
     if (!projectId) throw studioError('PROJECT_REQUIRED', '请打开创作项目。', 400)
     const id = input.turnId || randomUUID()
     const stored = await store.read()

@@ -1,3 +1,4 @@
+import { decideApprovalBatch } from './studio/batch-approvals.js'
 import { WEB_PREVIEW_CSP } from './studio/web-preview.js'
 import { renderDocumentSvg, documentPagesWithAssets } from './studio/exports.js'
 import { localEditorRequest } from './studio/local-editor.js'
@@ -225,6 +226,7 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       else if(['needs_attention','queued'].includes(job.status))studio.motion.launch(job)
       json(res,200,{job:studio.motion.get(id,jobId)})
     }
+    else if(method==='POST' && action==='approvals/batch')json(res,200,await decideApprovalBatch(studio,id,await readBody(req)))
     else if (method === 'GET' && action === 'approvals') json(res,200,{approvals:repository.approvals(id)})
     else if (method === 'GET' && /^approvals\/[^/]+$/.test(action)) {
       const approval=repository.approval(id,action.slice(10))

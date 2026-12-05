@@ -18,8 +18,10 @@ test('position moves every selected node and malformed coordinates never publish
 test('new nodes and rows use measured bounds to avoid overlap',()=>{
   const flow=canvas([{id:'existing',position:{x:100,y:100},dimensions:{width:600,height:700},data:{}}])
   applyProjectOperations(flow,[{op:'add_node',id:'new',type:'videoGen'},{op:'add_node',id:'next',type:'videoGen'}],['remote-videoGenerationNode'])
-  assert.ok(flow.findNode('new').position.x>700)
-  assert.ok(flow.findNode('next').position.x>flow.findNode('new').position.x+400)
+  for(const a of flow.toObject().nodes)for(const b of flow.toObject().nodes)if(a.id!==b.id){
+    const aw=a.dimensions?.width || 400,ah=a.dimensions?.height || 400,bw=b.dimensions?.width || 400,bh=b.dimensions?.height || 400
+    assert.ok(a.position.x+aw<=b.position.x || b.position.x+bw<=a.position.x || a.position.y+ah<=b.position.y || b.position.y+bh<=a.position.y)
+  }
   const nodes=Array.from({length:6},(_,index)=>({id:String(index),position:{x:0,y:0},dimensions:{width:600+index*70,height:400+index*90},data:{}}))
   const arranged=canvas(nodes)
   applyProjectOperations(arranged,[{op:'auto_layout'}],[])

@@ -1,3 +1,4 @@
+import { continueAfterGeneration,continuationAllowed } from './auto-continuation.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mediaModelId } from '../canvas-project.js'
@@ -171,6 +172,8 @@ export class StudioService {
     return {approval:this.repository.approval(projectId,approvalId),runId,status:'queued'}
   }
 
+  canAutoContinue(input){return continuationAllowed(this,input)}
+
   async settleRun(projectId,runId,checkpoint={}) {
     const run=this.repository.getRun(runId)
     if(!run || run.status === 'cancelled' || this.runtime.closed)return
@@ -189,9 +192,12 @@ export class StudioService {
     if(approved.length || approvals.some(row=>row.status === 'submitting') || tasks.pending)return this.repository.updateRun(runId,{status:'awaiting_generation',error:null})
     if (run.checkpoint?.generationIssues?.length) return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:run.checkpoint.generationIssues.map(row=>row.message).join('；')}})
     if((run.status === 'needs_attention' && !checkpoint.followupRunId) || this.runtime.active.has(runId) || run.status === 'queued')return
-    const inspection=await this.inspect(projectId,{})
+    const refs=this.workspace.listJobs(projectId).filter(job=>job.request.runId===runId&&job.outputAssetId).map(job=>({assetId:job.outputAssetId,nodeId:job.nodeId}))
+    const inspection=refs.length ? await this.inspect(projectId,{targets:refs}) : {ok:true,issues:[],checked:[]}
     if(this.repository.getRun(runId)?.status === 'cancelled')return
-    return this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...run.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
+    const settled=this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...run.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
+    if(inspection.ok)continueAfterGeneration(this,projectId,settled)
+    return settled
   }
 
   workflowGuard(projectId,approvalId,scope,callId) {
@@ -227,11 +233,21 @@ export class StudioService {
     }catch(error){const current=this.repository.getRun(run.id);if(current.status !== 'cancelled')this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'WORKFLOW_INSPECTION',message:error.message},checkpoint:{...current.checkpoint,workflowRequestId:job.requestId}})}
   }
 
+  persistCanvasRevision(projectId,graph) {
+    if(!graph?.canvasId || !graph.revision?.startsWith('content-v2:'))return graph
+    const db=this.workspace.db
+    db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_revisions(project_id TEXT NOT NULL,canvas_id TEXT NOT NULL,digest TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(project_id,canvas_id))')
+    const old=db.prepare('SELECT * FROM studio_canvas_revisions WHERE project_id=? AND canvas_id=?').get(projectId,graph.canvasId)
+    const revision=old?.digest===graph.revision ? old.revision : (old?.revision || 0)+1
+    db.prepare('INSERT INTO studio_canvas_revisions VALUES(?,?,?,?) ON CONFLICT(project_id,canvas_id) DO UPDATE SET digest=excluded.digest,revision=excluded.revision').run(projectId,graph.canvasId,graph.revision,revision)
+    return {...graph,revision:'canvas-v2:'+revision+':'+graph.revision.split(':').at(-1)}
+  }
+
   async readCanvas(projectId,canvasId,signal,connectionId) {
     const target=await this.desk.toonflow.canvasTarget(projectId,canvasId,signal,connectionId)
     const {details}=await this.desk.toonflow.call('studio:read',{},target,{signal})
     if(details?.canvasId !== target.canvasId)throw studioError('CANVAS_CHANGED','读取期间画布已切换，请回到原画布后重试。',409)
-    return details
+    return this.persistCanvasRevision(projectId,details)
   }
 
   async applyCanvas(projectId,input,signal) {
@@ -249,6 +265,7 @@ export class StudioService {
     db.prepare("INSERT INTO studio_native_commands VALUES(?,?,?,'pending',NULL,NULL)").run(id,projectId,hash)
     try {
       const {details}=await this.desk.toonflow.call('studio:apply',{ops:input.ops,baseRevision:input.baseRevision},target,{signal})
+      if(details.graph)details.graph=this.persistCanvasRevision(projectId,details.graph)
       const refs=this.objects.graph(projectId,details.graph)
       const touched=new Set((details.receipts || []).flatMap(row=>row.nodeId ? [row.nodeId] : row.nodeIds || []))
       const result={...details,requestId:id,artifacts:refs.filter(ref=>touched.has(ref.nodeId))}
@@ -258,6 +275,23 @@ export class StudioService {
       db.prepare("UPDATE studio_native_commands SET status='failed',error_json=? WHERE id=?").run(JSON.stringify({code:error.code || 'CANVAS_RESULT_UNKNOWN',message:error.message,status:error.status || 409}),id)
       throw error
     }
+  }
+
+  async checkedCanvas(projectId,input,target,signal) {
+    const db=this.workspace.db,id=input.requestId,hash=fingerprint({projectId,canvasId:target.canvasId,name:input.name,args:input.args,baseRevision:input.baseRevision})
+    const old=db.prepare('SELECT * FROM studio_native_commands WHERE id=?').get(id)
+    if(old){
+      if(old.project_id!==projectId || old.input_hash!==hash)throw studioError('REQUEST_CONFLICT','操作编号已用于其他修改。',409)
+      if(old.status==='completed')return {...JSON.parse(old.result_json),replayed:true}
+      throw studioError('SUBMISSION_UNCERTAIN','原操作已有执行记录，请读取实际结果，未重复修改。',409)
+    }
+    db.prepare("INSERT INTO studio_native_commands VALUES(?,?,?,'pending',NULL,NULL)").run(id,projectId,hash)
+    try {
+      const result=await this.desk.toonflow.call('studio:checked',input,target,{signal})
+      if(result?.details?.revision){const graph=this.persistCanvasRevision(projectId,{canvasId:target.canvasId,revision:result.details.revision});result.details.revision=graph.revision}
+      db.prepare("UPDATE studio_native_commands SET status='completed',result_json=? WHERE id=?").run(JSON.stringify(result || {}),id)
+      return result || {}
+    }catch(error){db.prepare("UPDATE studio_native_commands SET status='failed',error_json=? WHERE id=?").run(JSON.stringify({code:error.code,message:error.message}),id);throw error}
   }
 
   async artworkCanvas(projectId,{canvasId,connectionId,savedCanvas}) {
@@ -302,6 +336,14 @@ export class StudioService {
     this.objects.document(projectId,doc)
     this.repository.event(projectId,'document.changed',{document:doc})
     return doc
+  }
+
+  async visualEvidence(projectId,references,signal) {
+    const unique=[...new Map(references.map(ref=>[ref.resourceId,ref])).values()].slice(-2)
+    const refs=unique.map(ref=>this.objects.reference(projectId,ref.resourceId,ref.versionId)).filter(ref=>['poster','presentation','web'].includes(ref.kind))
+    if(!refs.length)return {content:[],coverage:[]}
+    const pageIds=refs.flatMap(ref=>this.objects.read(projectId,ref.resourceId,ref.versionId).snapshot.content?.pages?.map(page=>page.id) || []).slice(0,6)
+    return this.team.evidence(projectId,refs,{pageIds},signal)
   }
 
   async inspect(projectId, options = {}, signal) {
@@ -424,7 +466,7 @@ export class StudioService {
     if (!model || model.unavailableReason) throw studioError('MODEL_UNAVAILABLE','请从当前账号模型清单选择可用模型。',409)
     const prompt = String(node.data?.prompt || node.data?.text || '').trim()
     if (!prompt) throw studioError('INVALID_ARGUMENT','请先填写生成提示词。')
-    const binding = {type:'node-generation',nodeId:node.id,kind,modelId:model.id,accountId:String(this.desk.activeCatalog?.()?.id || ''),
+    const binding = {configuration:await this.configuration(),type:'node-generation',nodeId:node.id,kind,modelId:model.id,accountId:String(this.desk.activeCatalog?.()?.id || ''),
       prompt,ratio:node.data.ratio || '16:9',imageSize:node.data.size,seconds:Number(node.data.seconds) || 5,inputRevision:fingerprint(node.data),upstream:this.desk.canvasEngine.resolveNodeInputs(projectId,node.id)}
     let quote = {known:false,label:'以当前模型服务报价为准'}
     if (adapter.estimate && kind === 'video') quote = await adapter.estimate(model.id,{duration:binding.seconds,ratio:binding.ratio}).catch(() => quote)

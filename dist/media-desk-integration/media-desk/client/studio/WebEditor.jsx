@@ -1,3 +1,4 @@
+import {bindElementEditor,selectElement} from './element-selection.js'
 import React from 'react'
 import { request,toast } from '../desk.js'
 import { BackToCanvas } from './BackToCanvas.jsx'
@@ -8,7 +9,10 @@ const fields=['title','html','css','js']
 const names={title:'标题',html:'HTML',css:'CSS',js:'JavaScript'}
 const editable=doc=>Object.fromEntries(fields.map(key=>[key,doc[key] || '']))
 
-function WebEditorPreview({source,size,width}) {
+function WebEditorPreview({source,size,width,selecting,onSelect}) {
+  const frame=React.useRef(null),token=React.useRef(crypto.randomUUID())
+  React.useEffect(()=>{const receive=event=>{if(event.source===frame.current?.contentWindow && event.data?.token===token.current && typeof event.data.domPath==='string')onSelect(event.data.domPath,event.data.domSignature)};window.addEventListener('message',receive);return()=>window.removeEventListener('message',receive)},[onSelect])
+  const bridge=selecting ? `<script>document.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();let node=event.target;const target=node;const path=[];while(node&&node!==document.body){const tag=node.tagName.toLowerCase();let index=1;for(let sibling=node.previousElementSibling;sibling;sibling=sibling.previousElementSibling)if(sibling.tagName===node.tagName)index++;path.unshift(tag+':nth-of-type('+index+')');node=node.parentElement;}parent.postMessage({token:${JSON.stringify(token.current)},domPath:'body'+(path.length?' > '+path.join(' > '):''),domSignature:target.tagName.toLowerCase()+'|'+[...target.attributes].map(row=>row.name+'='+row.value).sort().join('|')+'|'+(target.textContent || '').replace(/\\s+/g,' ').slice(0,500)},'*')},true)<\/script>` : ''
   const container=React.useRef(null)
   const [scale,setScale]=React.useState(0)
   React.useLayoutEffect(()=>{
@@ -21,7 +25,7 @@ function WebEditorPreview({source,size,width}) {
     return ()=>observer.disconnect()
   },[size?.width,size?.height])
   return <div ref={container} className={'md-web-preview-scroll'+(size?' is-sized':'')}>
-    <iframe title="网页作品隔离预览" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source}
+    <iframe ref={frame} title="网页作品隔离预览" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source+bridge}
       style={size ? {width:size.width,height:size.height,transform:'translate(-50%, -50%) scale('+scale+')'} : {width}}/>
   </div>
 }
@@ -33,7 +37,9 @@ export function WebEditor({projectId,documentId,initialViewport,onClose}) {
   const [tab,setTab]=React.useState('html'),[view,setView]=React.useState('split'),[viewport,setViewport]=React.useState(validWebViewport(initialViewport) ? 'canvas' : '100%')
   const [preview,setPreview]=React.useState(''),[busy,setBusy]=React.useState(''),[error,setError]=React.useState(''),[restored,setRestored]=React.useState(false)
   const [conflict,setConflict]=React.useState(null),[leaving,setLeaving]=React.useState(false)
-  const [attempt,setAttempt]=React.useState(0)
+  const [attempt,setAttempt]=React.useState(0),[selecting,setSelecting]=React.useState(false)
+  const latest=React.useRef(null);latest.current={draft,saved,busy,conflict}
+  React.useEffect(()=>bindElementEditor(projectId,async()=>{const state=latest.current;if(state.busy || state.conflict)throw new Error('请先完成当前保存或解决版本冲突。');if(!state.draft || JSON.stringify(editable(state.saved))===JSON.stringify(state.draft))return;setBusy('save');try{const {document}=await request(base,{...state.draft,baseRevision:state.saved.revision});setSaved(document);setDraft(current=>current===state.draft?editable(document):current)}catch(error){setError(error.message);throw error}finally{setBusy('')}}),[projectId,base])
   const dirty=Boolean(saved && draft && JSON.stringify(editable(saved)) !== JSON.stringify(draft))
   React.useEffect(()=>{
     let active=true
@@ -127,12 +133,13 @@ export function WebEditor({projectId,documentId,initialViewport,onClose}) {
     </div>}
     <nav className="md-web-controls" aria-label="编辑与预览设置">
       <div role="tablist" aria-label="代码语言">{['html','css','js'].map(key=><button key={key} role="tab" aria-selected={tab === key} onClick={()=>setTab(key)}>{names[key]}</button>)}</div>
+<button className="md-btn" aria-pressed={selecting} onClick={()=>{setSelecting(!selecting);if(selecting)selectElement(projectId,null)}}>选择网页元素</button>
       <label>视图 <select value={view} onChange={event=>setView(event.target.value)}><option value="split">代码与预览</option><option value="code">代码</option><option value="preview">预览</option></select></label>
       <label>预览宽度 <select value={viewport} onChange={event=>setViewport(event.target.value)}>{validWebViewport(initialViewport) && <option value="canvas">画布 · {initialViewport.width} × {initialViewport.height}</option>}<option value="100%">自适应</option><option value="375px">手机 · 375</option><option value="768px">平板 · 768</option><option value="1280px">桌面 · 1280</option></select></label>
     </nav>
     {draft && <div className={'md-web-body is-'+view}>
       {view !== 'preview' && <textarea className="md-web-code" aria-label={names[tab]+' 代码'} value={draft[tab]} spellCheck={false} readOnly={Boolean(busy) || Boolean(conflict)} onChange={event=>setDraft({...draft,[tab]:event.target.value})}/>}
-      {view !== 'code' && <WebEditorPreview source={preview} size={viewport==='canvas' ? initialViewport : null} width={viewport}/>}
+      {view !== 'code' && <WebEditorPreview selecting={selecting} onSelect={(domPath,domSignature)=>selectElement(projectId,{webDocumentId:documentId,domPath,domSignature})} source={preview} size={viewport==='canvas' ? initialViewport : null} width={viewport}/>}
     </div>}
   </section>
 }

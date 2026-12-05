@@ -1,3 +1,4 @@
+import {flushElementEditor} from './studio/element-selection.js'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR, isPromptDocument } from '../src/prompt-document.js'
 import { DocumentMentionEditor, PromptDocument } from './prompt-document.jsx'
 import { CreativeRunCard } from './creativeRunCard.jsx'
@@ -696,6 +697,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         try { sessionStorage.removeItem(composerStorageKey(key)) } catch {}
       }
       try {
+        await flushElementEditor(itemId)
         if (!await sendChat(message, { ...options, projectId: itemId, threadId, delivery: true, onDispatch,
           // 确定被拒绝的发送没有进入队列，草稿需要在刷新后仍然保留。
           onRejected: () => writeComposerDraft(key,{text,documentLength,references,choices:{models:choices.models,skill:choices.pendingSkill || choices.skill},pendingWorkflow}) })) return

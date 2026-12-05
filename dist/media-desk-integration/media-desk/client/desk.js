@@ -489,6 +489,8 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
     if (mentionOffsets) body.mentionOffsets = Object.fromEntries(Object.entries(offsets).map(([id, offset]) => [id, offset - (echoed.length - message.length)]))
   }
   const canvas = snapshot.activeProjectCanvas
+  const elementSelection=snapshot.activeElementSelection
+  if(creative && elementSelection?.projectId===focusId)body.elementSelection=elementSelection
   const editor = creative && !progressQuery && (!source || source.timeline) && !workflow && !resumeFrom && canvas?.itemId === focusId && canvas.editor
   if (source?.timeline && (!editor || editor.editorId!==source.timeline.editorId || canvas.canvasId!==source.canvasId)) {
     toast(t('请回到原剪辑页后重新发送。'),{error:true})
@@ -505,6 +507,7 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
   const librarySave = !editor && creative && !workflow && !resumeFrom && librarySaveIntent(message)
   if (creative && focusId && canvas?.itemId === focusId) body.canvasId = canvas.canvasId
   if (source?.canvasId) body.canvasId = source.canvasId
+  if(creative && body.canvasId && canvas?.itemId===focusId && !progressQuery)body.selectedNodeIds=source?.selectedNodeIds || canvas.selectedNodeIds || []
   if (body.canvasId && canvas?.itemId === focusId && canvas.canvasId === body.canvasId && canvas.connectionId) {
     body.connectionId = canvas.connectionId
     if (editor) body.timeline = {
@@ -530,7 +533,7 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
     toast('请先在画布框选素材。',{error:true})
     return false
   }
-  if ((source?.selectedNodeIds?.length || source?.replayMessageId && source.canvasId) && !body.connectionId) {
+  if (source?.replayMessageId && source.canvasId && !body.canvasId) {
     toast(t('请回到原画布后重新发送。'),{error:true})
     return false
   }

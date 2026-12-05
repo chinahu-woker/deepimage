@@ -1,3 +1,4 @@
+import {bindElementEditor,selectElement} from './element-selection.js'
 import React from 'react'
 import { PageSurface } from './PageSurface.jsx'
 import { request,toast } from '../desk.js'
@@ -14,7 +15,9 @@ export function DocumentEditor({projectId,documentId,onClose}) {
   const [leaving,setLeaving]=React.useState(false)
   const lockEditor=React.useCallback(body => {if(body)body.inert=busy},[busy])
   const dirty=Boolean(draft && saved && JSON.stringify(draft) !== JSON.stringify(saved))
-  const latest=React.useRef({dirty});latest.current={dirty}
+  const latest=React.useRef({dirty});latest.current={dirty,draft,saved,busy,conflict}
+  React.useEffect(()=>bindElementEditor(projectId,async()=>{const state=latest.current;if(state.busy || state.conflict)throw new Error('请先完成当前保存或解决版本冲突。');if(!state.dirty)return;setBusy(true);try{const {document}=await request(base(projectId)+'/'+documentId,{title:state.draft.title,content:state.draft.content,baseRevision:state.saved.revision});setSaved(document);setDraft(current=>current===state.draft?document:current)}catch(error){setError(error.message);throw error}finally{setBusy(false)}}),[projectId,documentId])
+  React.useEffect(()=>{const page=draft?.content.pages[Math.min(pageIndex,draft.content.pages.length-1)];selectElement(projectId,page&&selected?{documentId,pageId:page.id,elementIds:[selected]}:null)},[projectId,documentId,draft?.revision,pageIndex,selected])
   const load=React.useCallback(async () => {const {document}=await request(base(projectId)+'/'+documentId);if(!document)throw new Error('作品已不存在。');setSaved(document);setDraft(document);setConflict(false);setSelected(null)},[projectId,documentId])
   React.useEffect(() => {void load().catch(error => setError(error.message))},[load])
   React.useEffect(() => {

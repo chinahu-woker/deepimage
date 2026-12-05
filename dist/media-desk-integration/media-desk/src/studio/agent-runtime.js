@@ -218,7 +218,7 @@ export class StudioAgentRuntime {
         } else if (!['awaiting_approval','needs_attention'].includes(current.status)) {
           this.repository.updateRun(run.id,{status:'checking'})
           const options=result.targets?.length ? {targets:result.targets} : {}
-          let check = await this.service.inspect(projectId,options,signal)
+          let check = result.targets?.length ? await this.service.inspect(projectId,options,signal) : {ok:true,issues:[],checked:[]}
           const touched=new Set(this.repository.db.prepare("SELECT input_json,result_json FROM studio_steps WHERE run_id=? AND tool='studio_document' AND status='completed'").all(run.id).flatMap(row => {
             try {const args=JSON.parse(row.input_json),value=JSON.parse(row.result_json);return ['create','update'].includes(args.action) && value.value?.document?.id ? [value.value.document.id] : []}catch{return []}
           }))
@@ -293,6 +293,7 @@ export class StudioAgentRuntime {
   }
 
   cancelledAncestor(run) {
+    if(run?.input.generationContinuation && this.service.canAutoContinue && !this.service.canAutoContinue({...run.input,projectId:run.projectId}))return true
     const seen=new Set()
     while(run?.input?.parentRunId && !seen.has(run.id)) {
       seen.add(run.id);run=this.repository.getRun(run.input.parentRunId)

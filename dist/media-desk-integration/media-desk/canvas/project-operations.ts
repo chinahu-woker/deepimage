@@ -11,6 +11,30 @@ function positionOf(op:Operation) {
   return op.position || {x:op.x,y:op.y}
 }
 
+export function emptyPosition(flow:any,nodes:any[],size={width:420,height:440}) {
+  const viewport=flow.viewport?.value || {x:0,y:0,zoom:1},zoom=viewport.zoom || 1
+  const origin={x:(64-viewport.x)/zoom,y:(100-viewport.y)/zoom}
+  for(let index=0;index<1000;index++){
+    const columns=3,position={x:origin.x+(index%columns)*(size.width+80),y:origin.y+Math.floor(index/columns)*(size.height+100)}
+    if(nodes.filter(row=>!row.parentNode).every(row=>{const dim=nodeSize(flow,row);return position.x+size.width+48<row.position.x || row.position.x+dim.width+48<position.x || position.y+size.height+48<row.position.y || row.position.y+dim.height+48<position.y}))return position
+  }
+  return {x:origin.x+1400,y:origin.y}
+}
+export function focusCreatedNodes(flow:any,ids:string[]) {
+  for(const row of flow.getNodes?.value || [])row.selected=ids.includes(row.id)
+  if(typeof window==='undefined')return
+  let attempts=0
+  const focus=()=>{
+    const nodes=ids.map(id=>flow.findNode(id)).filter(Boolean)
+    if(nodes.length!==ids.length || nodes.some(row=>row.selected===false))return
+    if(nodes.every(row=>row.dimensions?.width>0 && row.dimensions?.height>0)){
+      void flow.fitView?.({nodes:ids,padding:0.18,maxZoom:1,duration:200});return
+    }
+    if(++attempts<180)window.requestAnimationFrame(focus)
+  }
+  window.requestAnimationFrame(focus)
+}
+
 export function applyProjectOperations(flow:any,ops:Operation[],available:string[]) {
   if(!Array.isArray(ops) || ops.length>500)throw new Error('一次画布修改应在 500 步以内。')
   const graph=flow.toObject(),nodes=JSON.parse(JSON.stringify(graph.nodes)),edges=JSON.parse(JSON.stringify(graph.edges)),receipts:any[]=[],refs=new Map<string,string>(),patches=new Map<string,any>()
@@ -23,8 +47,8 @@ export function applyProjectOperations(flow:any,ops:Operation[],available:string
       const id=op.id || crypto.randomUUID()
       if(nodes.some((row:any) => row.id === id))throw new Error('NODE_EXISTS: 节点编号已存在。')
       const position=positionOf(op)
-      const right=nodes.filter((row:any)=>!row.parentNode).map((row:any)=>row.position.x+nodeSize(flow,row).width+96)
-      nodes.push({id,type,position:{x:position.x === undefined ? Math.max(100,...right) : Number(position.x),y:position.y === undefined ? 100 : Number(position.y)},data:{...op.data,label:op.label || '新节点'}})
+      const free=emptyPosition(flow,nodes)
+      nodes.push({id,type,position:{x:position.x === undefined ? free.x : Number(position.x),y:position.y === undefined ? free.y : Number(position.y)},data:{...op.data,label:op.label || '新节点'}})
       if(op.as)refs.set(op.as,id)
       receipts.push({op:op.op,nodeId:id})
     } else if(op.op === 'update_node') {
@@ -75,5 +99,7 @@ export function applyProjectOperations(flow:any,ops:Operation[],available:string
     return existing
   }))
   flow.setEdges(edges.map((draft:any) => flow.findEdge(draft.id) || draft))
-  return {receipts}
+  const createdNodeIds=receipts.filter(row=>row.op==='add_node').map(row=>row.nodeId)
+  if(createdNodeIds.length)focusCreatedNodes(flow,createdNodeIds)
+  return {receipts,createdNodeIds}
 }

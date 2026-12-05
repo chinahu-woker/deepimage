@@ -746,6 +746,7 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
         <ChatPanel key={chatKey(item.id, threadId)} threadId={threadId} itemId={item.id} creative canvasBound planning={planning} defaultModel={model}
           approvalKey={approvalKey+':'+chatOpen}
           approvalContent={<ApprovalCards approvals={approvals} project={studioProject.project} decisions={studioProject.decisions}
+            onBatch={(rows,accepted)=>studioProject.decideBatch(rows,accepted,()=>canvas.current?.flush())}
             onDecide={(approval,accepted)=>studioProject.decide(approval,accepted,()=>canvas.current?.flush())}/>}
           head={<div className="md-chat-threads">
             <ProjectThreadSwitcher itemId={item.id} threads={threads} threadId={threadId} chat={chat} foreground={foreground} onSelect={switchThread}/>

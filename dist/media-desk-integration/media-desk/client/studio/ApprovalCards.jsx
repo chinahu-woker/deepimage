@@ -2,9 +2,17 @@ import React from 'react'
 import { t } from '../i18n.js'
 import { approvalDisplay,approvalState } from '../../src/studio/approval-display.js'
 
-export function ApprovalCards({approvals,project,decisions,onDecide}) {
+export function ApprovalCards({approvals,project,decisions,onDecide,onBatch}) {
   if(!approvals.length)return null
+  const groups=Object.values(approvals.filter(row=>row.status==='pending' && !decisions[row.id]?.busy && row.runId).reduce((groups,row)=>{(groups[row.runId] ||= []).push(row);return groups},{})).filter(rows=>rows.length>1)
+  const grouped=new Set(groups.flatMap(rows=>rows.map(row=>row.id)))
   return <section className="md-chat-approvals" aria-label={t('费用确认')}>
+    {onBatch && groups.map(rows=>{
+      const quotes=rows.map(row=>row.quote),currency=quotes[0]?.currency
+      const known=Boolean(currency) && quotes.every(q=>q?.known!==false && q?.currency===currency && Number.isFinite(Number(q.price)) && q.price!=='' && q.price!=null)
+      const total=known ? (currency==='CNY'?'¥':currency || '')+quotes.reduce((sum,q)=>sum+Number(q.price),0).toFixed(2) : t('部分费用按实际用量结算')
+      return <div className="md-approval-card" key={'batch-'+rows[0].runId}><header><strong>{t('本轮费用确认')}</strong><span>{rows.length} 项</span></header><p>{total}</p><footer><button className="md-btn" onClick={()=>onBatch(rows,false)}>{t('全部拒绝')}</button><button className="md-btn is-primary" onClick={()=>onBatch(rows,true)}>{t('全部确认')}（{rows.length} 项{known?'，'+t('合计')+total:''}）</button></footer></div>
+    })}
     {approvals.map(approval=>{
       const info=approvalDisplay(approval,project),action=decisions[approval.id] || {},view=approvalState(approval,project,action)
       return <article className={'md-approval-card'+(view.compact ? ' is-compact' : '')} key={approval.id} aria-label={t('费用确认：{name}',{name:t(info.title)})} aria-busy={Boolean(action.busy)}>
@@ -23,7 +31,7 @@ export function ApprovalCards({approvals,project,decisions,onDecide}) {
           </dl>
         </details>
         {(action.error || view.error) && <p className="md-msg-error" role="alert">{action.error || view.error}</p>}
-        {(view.canApprove || view.canReject || view.canRetry) && <footer>
+        {(!onBatch || !grouped.has(approval.id)) && (view.canApprove || view.canReject || view.canRetry) && <footer>
           {view.canReject && <button type="button" className="md-btn is-quiet" onClick={()=>onDecide(approval,false)}>{t(view.compact ? '取消本次操作' : '拒绝')}</button>}
           {(view.canApprove || view.canRetry) && <button type="button" className="md-btn is-primary" onClick={()=>onDecide(approval,true)}>
             {t(view.canRetry ? '重试执行' : info.generation ? '确认费用并生成' : '允许并执行')}

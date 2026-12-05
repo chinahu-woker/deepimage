@@ -151,7 +151,7 @@ export class StudioRepository {
   createRun(projectId, input) {
     const id = input.turnId || randomUUID()
     const hash = fingerprint({message:input.message,threadId:input.threadId || 'main',canvasId:input.canvasId,selectedNodeIds:input.selectedNodeIds,
-      selection:input.selection && {provider:input.selection.provider,model:input.selection.model},mediaSelection:input.mediaSelection,timeline:input.timeline,
+      elementSelection:input.elementSelection,selection:input.selection && {provider:input.selection.provider,model:input.selection.model},mediaSelection:input.mediaSelection,timeline:input.timeline,
       materials:input.materials?.map(row => ({id:row.id,versionId:row.versionId})),displayMessage:input.displayMessage})
     const old = this.getRun(id)
     if (old) {

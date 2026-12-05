@@ -1,3 +1,4 @@
+import {canvasRevisionMatches} from '../src/studio/canvas-revision.js'
 import { createApp, h, nextTick, ref, watch } from 'vue'
 import { createPinia } from 'pinia'
 import WebPreview from './WebPreview.vue'
@@ -116,8 +117,8 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       }
       if(name === 'studio:apply') {const result=await (panel.value as any).studioApply(args.ops,args.baseRevision);await panel.value?.flushSave();return {...result,graph:(panel.value as any).studioRead()}}
       if(name === 'studio:checked') {
-        if(args.baseRevision !== (panel.value as any).studioRead().revision)throw new Error('REVISION_CONFLICT: 画布已被修改，请重新读取后重算本次改动。')
-        const result=await context.call({name:args.name,args:args.args || {}} as never,signal)
+        if(!canvasRevisionMatches(args.baseRevision,(panel.value as any).studioRead().revision))throw new Error('REVISION_CONFLICT: 画布已被修改，请重新读取后重算本次改动。')
+        const result=await (panel.value as any).studioChecked(()=>context.call({name:args.name,args:args.args || {}} as never,signal),args.baseRevision)
         signal.throwIfAborted()
         await panel.value?.flushSave();return {...result,revision:(panel.value as any).studioRead().revision}
       }
@@ -129,7 +130,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
           if(!existing && doc.nodeId)continue
           const nodeId=existing?.id || 'studio-document-'+doc.id
           const data={studioBoundNodeId:nodeId,studioDocumentId:doc.id,studioProjectId:options.projectId,studioPages:doc.pages,studioRevision:doc.revision}
-          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-document',x:100+index*400,y:100,label:doc.title,data})
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-document',label:doc.title,data})
           else if(existing.data?.studioBoundNodeId !== nodeId || existing.data?.studioDocumentId !== doc.id || existing.data?.studioRevision !== doc.revision)ops.push({op:'update_node',nodeId,label:doc.title,data})
           bindings.push({documentId:doc.id,nodeId,canvasId:graph.canvasId})
         }
@@ -139,7 +140,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
           if(!existing && composition.nodeId)continue
           const nodeId=existing?.id || 'studio-composition-'+composition.id
           const data={studioCompositionId:composition.id,studioProjectId:options.projectId,studioKind:composition.kind,studioMembers:composition.members,studioRevision:composition.revision}
-          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-composition',x:100+index*420,y:700,label:composition.title,data})
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-composition',label:composition.title,data})
           else if(existing.data?.studioRevision !== composition.revision || JSON.stringify(existing.data?.studioMembers) !== JSON.stringify(composition.members))ops.push({op:'update_node',nodeId,label:composition.title,data})
           compositionBindings.push({compositionId:composition.id,nodeId,canvasId:graph.canvasId})
         }
@@ -149,7 +150,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
           if(!existing && doc.nodeId)continue
           const nodeId=existing?.id || 'studio-web-'+doc.id
           const data={studioBoundNodeId:nodeId,studioWebId:doc.id,studioWebViewport:doc.viewport,studioProjectId:options.projectId,studioRevision:doc.revision}
-          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-web',x:100+index*420,y:1100,label:doc.title,data})
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-web',label:doc.title,data})
           else if(existing.data?.studioBoundNodeId !== nodeId || existing.data?.studioWebId !== doc.id || existing.data?.studioWebViewport?.width !== doc.viewport?.width || existing.data?.studioWebViewport?.height !== doc.viewport?.height || existing.data?.studioRevision !== doc.revision)ops.push({op:'update_node',nodeId,label:doc.title,data})
           webBindings.push({documentId:doc.id,nodeId,canvasId:graph.canvasId})
         }

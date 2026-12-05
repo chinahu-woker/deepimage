@@ -57,8 +57,8 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     action:{type:'string',enum:['run','list'],required:true},role:{type:'string',enum:['explore','plan','media','critic','codegen']},objective:text('本阶段完整目标、约束与交付要求'),facts:text('已核实的事实与用户限制'),
     skills:{type:'array',items:{type:'string'}},resources:{type:'array',items:{type:'object',additionalProperties:false,properties:{resourceId:{type:'string',required:true},versionId:{type:'string',required:true}}}},pageIds:{type:'array',items:{type:'string'}},frameTimes:{type:'array',items:{type:'number'},description:'视频采样秒数，每次最多 6 帧；省略时只看三个采样帧，不能代替完整视频审查'},
   },async(id,args,run,scope)=>args.action === 'list' ? {delegations:service.team.list(id).filter(row=>repository.ownsThreadRun(id,scope.input?.threadId,row.runId))} : service.team.delegate(id,args,run,scope))
-  register('web','保存可编辑网页/UI 作品。html 为页面内容，css/js 分开保存；预览在隔离 iframe 中运行，不能访问宿主，CSP 限制外部脚本、fetch 和表单。图片通过 assets 的固定资源版本引用，代码中使用 studio-resource://resourceId/versionId。update 必须有 baseRevision。export 返回独立 HTML 文件；preview 返回实际预览内容。',{
-    action:{type:'string',enum:['list','read','create','update','preview','export'],required:true},documentId:text('网页作品 ID'),title:text('标题'),html:text('HTML 内容'),css:text('CSS'),js:text('JavaScript'),baseRevision:{type:'integer'},
+  register('web','保存可编辑网页/UI 作品。html 为页面内容，css/js 分开保存；预览在隔离 iframe 中运行，不能访问宿主，CSP 限制外部脚本、fetch 和表单。图片通过 assets 的固定资源版本引用，代码中使用 studio-resource://resourceId/versionId。update/append 必须有 baseRevision；append 只追加提供的 html/css/js 字符串。export 返回独立 HTML 文件；preview 返回实际预览内容。',{
+    action:{type:'string',enum:['list','read','create','update','append','preview','export'],required:true},documentId:text('网页作品 ID'),title:text('标题'),html:text('HTML 内容'),css:text('CSS'),js:text('JavaScript'),baseRevision:{type:'integer'},
     viewport:{type:'object',additionalProperties:false,description:'作品设计视口，以 CSS 像素指定宽高；手机、横屏及自定义尺寸均适用。',properties:{width:{type:'integer',required:true},height:{type:'integer',required:true}}},
     assets:{type:'array',items:{type:'object',additionalProperties:false,properties:{resourceId:{type:'string',required:true},versionId:{type:'string',required:true}}}},
   },async(id,args)=>{
@@ -66,11 +66,15 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     if(args.action === 'read')return {document:service.web.read(id,args.documentId)}
     if(args.action === 'preview')return {html:await service.web.preview(id,service.web.read(id,args.documentId))}
     if(args.action === 'export')return service.web.export(id,args.documentId)
-    const document=service.web.save(id,{...args,id:args.action === 'update' ? args.documentId : undefined})
+    if(args.action === 'append'){
+      const old=service.web.read(id,args.documentId)
+      args={...args,html:old.html+(args.html || ''),css:old.css+(args.css || ''),js:old.js+(args.js || '')}
+    }
+    const document=service.web.save(id,{...args,id:['update','append'].includes(args.action) ? args.documentId : undefined})
     return {document,artifacts:[service.web.capture(id,document)]}
   })
-  register('document','海报/PPT 作品工具。create/update 接受 content={pages:[{id,width,height,background,notes,elements:[{id,type:text|image|shape|table,x,y,width,height,text?,fontSize?,fill?,src?,rows?}]}]}。update 必须带 baseRevision；export 支持 pptx/pdf/png/svg。',{
-    action:{type:'string',enum:['list','read','create','update','undo','redo','export'],required:true},documentId:text('作品 ID'),kind:{type:'string',enum:['poster','presentation']},title:text('标题'),content:object,
+  register('document','海报/PPT 作品工具。append_pages 追加 content.pages，patch_elements 仅修改 content={pageId,elements:[{id,修改字段}]}。create/update 接受 content={pages:[{id,width,height,background,notes,elements:[{id,type:text|image|shape|table,x,y,width,height,text?,fontSize?,fill?,src?,rows?}]}]}。update 必须带 baseRevision；export 支持 pptx/pdf/png/svg。',{
+    action:{type:'string',enum:['list','read','create','update','append_pages','patch_elements','undo','redo','export'],required:true},documentId:text('作品 ID'),kind:{type:'string',enum:['poster','presentation']},title:text('标题'),content:object,
     baseRevision:{type:'integer'},format:{type:'string',enum:['pptx','pdf','png','svg']},
   },async (id,args,run) => {
     if (args.action === 'list') return {documents:repository.documents(id)}
@@ -78,6 +82,20 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
       const document=repository.document(id,args.documentId)
       if (!document) throw studioError('DOCUMENT_NOT_FOUND','找不到作品。',404)
       return {document}
+    }
+    if(args.action === 'append_pages'){
+      const old=repository.document(id,args.documentId)
+      if(!old)throw studioError('DOCUMENT_NOT_FOUND','找不到作品。',404)
+      args={...args,action:'update',content:{...old.content,pages:[...old.content.pages,...(args.content?.pages || [])]}}
+    }
+    if(args.action === 'patch_elements'){
+      const old=repository.document(id,args.documentId)
+      if(!old)throw studioError('DOCUMENT_NOT_FOUND','找不到作品。',404)
+      const changes=args.content?.elements || [],selection=studioExecutionContext(run).input?.resourceReferences?.find(ref=>ref.documentId===args.documentId)
+      if(!args.content?.pageId || !changes.length || changes.some(row=>!row.id || selection?.elementIds?.length&&!selection.elementIds.includes(row.id)))throw studioError('ELEMENT_SCOPE','只能修改本次指定的页面元素。',409)
+      const page=old.content.pages.find(page=>page.id===args.content.pageId)
+      if(!page || changes.some(row=>!page.elements.some(element=>element.id===row.id)))throw studioError('ELEMENT_NOT_FOUND','选中元素已变化。',409)
+      args={...args,action:'update',content:{...old.content,pages:old.content.pages.map(page=>page.id===args.content.pageId?{...page,elements:page.elements.map(element=>({...element,...changes.find(row=>row.id===element.id)}))}:page)}}
     }
     if (args.action === 'create' || args.action === 'update') {
       if (args.action === 'update' && !Number.isInteger(args.baseRevision)) throw studioError('REVISION_REQUIRED','请先读取作品并提供 baseRevision。',409)
@@ -102,11 +120,17 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     return {composition,artifacts:composition.members.map(member=>({...service.objects.reference(id,member.resourceId,member.versionId),role:member.role}))}
   })
   register('canvas','读取或修改共享画布。read 返回节点、连线和 revision。apply 支持 add_node/update_node/delete_nodes/connect/disconnect/auto_layout，需 baseRevision。调用 native 前先 describe（name 可选）读取当前原生工具的精确参数；未知节点先 findCanvasNodes，getCanvasNodes/getNodeTools 必须提供 nodeIds。节点业务操作先 getNodeTools 获取实际函数定义。修改需 baseRevision，保留人工编辑和原生撤销。',{
-    action:{type:'string',enum:['read','describe','apply','native'],required:true},ops:{type:'array',items:object},baseRevision:{type:'string'},requestId:text('幂等请求编号'),name:text('原画布工具名'),args:object,
+    action:{type:'string',enum:['read','describe','apply','native'],required:true},ops:{type:'array',items:object},baseRevision:{type:'string'},nodeIds:{type:'array',items:{type:'string'}},offset:{type:'integer'},limit:{type:'integer'},requestId:text('幂等请求编号'),name:text('原画布工具名'),args:object,
   },async (id,args,run,scope) => {
-    if (args.action === 'read') return service.readCanvas(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+    if(args.action==='read'){
+      const graph=await service.readCanvas(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+      const filtered=args.nodeIds?.length?(graph.nodes || []).filter(row=>args.nodeIds.includes(row.id)):(graph.nodes || [])
+      const offset=Math.max(0,args.offset || 0),limit=Math.max(1,Math.min(100,args.limit || 40)),nodes=filtered.slice(offset,offset+limit),ids=new Set(nodes.map(row=>row.id))
+      return {...graph,nodes,edges:(graph.edges || []).filter(row=>ids.has(row.source)||ids.has(row.target)),total:filtered.length,nextOffset:offset+nodes.length<filtered.length?offset+nodes.length:null}
+    }
     if (args.action === 'apply') {
-      return service.applyCanvas(id,{...args,requestId:args.requestId || run.callId,canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId},run.signal)
+      const result=await service.applyCanvas(id,{...args,requestId:args.requestId || run.callId,canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId},run.signal)
+      return {revision:result.graph?.revision || result.revision,canvasId:result.graph?.canvasId,receipts:result.receipts,createdNodeIds:(result.receipts || []).filter(row=>row.op==='add_node').map(row=>row.nodeId),artifacts:result.artifacts}
     }
     const allowed=new Set(['getCanvas','getCanvasNodes','getCanvasEdges','findCanvasNodes','getNodeTools','addNode','nodeTools','connectNodes','disconnectEdges','deleteNodes','moveNodes','renameNodes','selectionAction','fitCanvas','arrangeCanvas','addCanvas','switchCanvas','workflowTemplateSnapshot','workflowChainSnapshot','insertWorkflowTemplate'])
     if(args.action === 'describe') {
@@ -126,9 +150,9 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
       const {path}=await service.canvasFiles.materializeAsset(id,asset.id)
       nativeArgs={...nativeArgs,args:{...nativeArgs.args,path}}
     }
-    return await service.desk.toonflow.call(readOnly ? args.name : 'studio:checked',readOnly ? nativeArgs : {name:args.name,args:nativeArgs,baseRevision:args.baseRevision},target,{signal:run.signal}) || {}
+    return readOnly ? await service.desk.toonflow.call(args.name,nativeArgs,target,{signal:run.signal}) || {} : service.checkedCanvas(id,{name:args.name,args:nativeArgs,baseRevision:args.baseRevision,requestId:args.requestId || run.callId},target,run.signal)
   })
-  register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头用 shots 逐项填写；每项独立报价、确认和提交。',{
+  register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头用 shots 一次填写；同一轮批量确认，逐项锁定报价和一次提交。',{
     nodeId:text('单个生成节点 ID'),modelId:text('当前目录中的模型 ID'),
     shots:{type:'array',items:{type:'object',additionalProperties:false,properties:{
       nodeId:{...text('生成节点 ID'),required:true},modelId:{...text('当前目录中的模型 ID'),required:true},
@@ -192,13 +216,13 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     action:{type:'string',enum:['check','repair']},documentId:text('作品 ID'),webDocumentId:text('网页作品 ID；检查脚本语法和固定素材，不替代实际交互/视觉核验'),nodeIds:{type:'array',items:{type:'string'}},timelineId:text('剪辑工程 ID'),
     repair:{type:'string',enum:['layout','recover_jobs','restart_renderer','reindex_assets','transcode_media','clear_render_cache']},baseRevision:{type:'integer'},assetId:text('当前项目素材编号'),jobId:text('当前项目本地渲染任务 UUID'),
   },async (id,args,run) => args.action === 'repair' ? service.repair(id,{...args,action:args.repair},run.signal) : service.inspect(id,args,run.signal))
-  register('timeline','操作当前项目的 FreeCut 时间线。list/read 返回工程；create 从节点装配工程；native 使用现有剪辑原语 inspectTimeline/previewTimeline/editTimeline 等，保留原生片段和效果结构。',{
+  register('timeline','操作当前项目的 FreeCut 时间线。list/read 返回工程；create 从节点装配工程；native 使用现有剪辑原语 inspectTimeline/previewTimeline/editTimeline 等，保留原生片段和效果结构。export 默认导出 MP4，args={groupId,revision?,requestId?,exportOptions?}，完成后返回实际视频；工程包指定 format=freecut/otioz。',{
     action:{type:'string',enum:['list','read','create','native','export'],required:true},timelineId:text('工程 ID'),nodeIds:{type:'array',items:{type:'string'}},title:text('工程标题'),args:object,
   },async (id,args,run,scope) => {
     if (args.action === 'list') return {timelines:await service.timelines.list(id)}
     if (args.action === 'read') return {timeline:await service.timelines.read(id,args.timelineId)}
-    if (args.action === 'create') return service.timelines.create(id,{...args,canvasId:scope.input?.canvasId},run.signal)
-    if(args.action === 'export')return service.timelines.export(id,args.args || {},scope.input || {},run.signal)
+    if (args.action === 'create') return service.timelines.create(id,{...args,canvasId:scope.input?.canvasId,sourceAssets:scope.input?.completedGenerations || [],requestId:run.callId},run.signal)
+    if(args.action === 'export')return service.timelines.export(id,{...args.args,requestId:args.args?.requestId || run.callId},scope.input || {},run.signal)
     return service.timelines.native(id,args.args || {},scope.input || {},run.signal)
   })
   register('execute_approved','执行用户已经确认的指定收费操作。仅接受有效且未使用的 approvalId；参数和输入版本由服务端锁定。',{
