@@ -1,0 +1,533 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "poster-01",
+      "category": "poster",
+      "register": "formal",
+      "prompt": "制作一张1080×1440的手冲咖啡新品海报，标题、价格和图形都要能分别编辑。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "poster-02",
+      "category": "poster",
+      "register": "formal",
+      "prompt": "创作一张1080×1440的博物馆夜游活动海报，使用深蓝和金色，时间地点分层编辑。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "poster-03",
+      "category": "poster",
+      "register": "formal",
+      "prompt": "生成一张1080×1440的春季招聘海报，包含岗位、薪资和报名方式，文字保留可编辑。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "poster-04",
+      "category": "poster",
+      "register": "colloquial",
+      "prompt": "设计一张1080×1440的爵士乐演出海报，来点复古味，标题别做成图片。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "poster-05",
+      "category": "poster",
+      "register": "colloquial",
+      "prompt": "来张1080×1440的周末市集海报吧，奶油色配橙色，我要能自己改日期。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "poster-06",
+      "category": "poster",
+      "register": "colloquial",
+      "prompt": "给我的面包店整张1080×1440开业海报，店名和优惠价都能单独改。",
+      "expected": {
+        "deliverable": "poster",
+        "count": 1,
+        "size": {
+          "width": 1080,
+          "height": 1440,
+          "ratio": "3:4"
+        },
+        "needsGeneration": false,
+        "editability": "elements"
+      }
+    },
+    {
+      "id": "presentation-01",
+      "category": "presentation",
+      "register": "formal",
+      "prompt": "制作一份10页16:9的新能源汽车市场分析PPT，包含趋势、竞品和结论，导出可编辑PPTX。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "presentation-02",
+      "category": "presentation",
+      "register": "formal",
+      "prompt": "生成一份10页16:9的咖啡品牌融资演示文稿，包含产品、用户和商业模式，导出可编辑PPTX。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "presentation-03",
+      "category": "presentation",
+      "register": "formal",
+      "prompt": "创作一份10页16:9的科学启蒙幻灯片，讲清太阳系，图形和文字分别编辑。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "presentation-04",
+      "category": "presentation",
+      "register": "colloquial",
+      "prompt": "来个10页16:9的产品发布PPT，要有开场、卖点和收尾，别把整页做成图片。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "presentation-05",
+      "category": "presentation",
+      "register": "colloquial",
+      "prompt": "帮我整份10页16:9的季度复盘PPT，先放可替换的数据图表，给我能编辑的文件。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "presentation-06",
+      "category": "presentation",
+      "register": "colloquial",
+      "prompt": "设计一套10页16:9的城市旅行幻灯片，清爽一点，每页标题和照片能换。",
+      "expected": {
+        "deliverable": "presentation",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": false,
+        "editability": "elements",
+        "pages": 10
+      }
+    },
+    {
+      "id": "web-01",
+      "category": "web",
+      "register": "formal",
+      "prompt": "制作一个1440×900的咖啡订阅落地页，包含套餐、常见问题和可交互的订阅按钮。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "web-02",
+      "category": "web",
+      "register": "formal",
+      "prompt": "创建一个1440×900的项目管理网页，包含看板、搜索和新增任务交互，保存HTML、CSS和JS源码。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "web-03",
+      "category": "web",
+      "register": "formal",
+      "prompt": "生成一个1440×900的摄影师作品集网页，带分类筛选和图片详情，保留可编辑源码。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "web-04",
+      "category": "web",
+      "register": "colloquial",
+      "prompt": "来个1440×900的户外装备落地页，主视觉、卖点、价格、按钮都给我安排上。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "web-05",
+      "category": "web",
+      "register": "colloquial",
+      "prompt": "设计一个1440×900的天气网页UI，切换城市时能更新示例天气，源码我要留着。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "web-06",
+      "category": "web",
+      "register": "colloquial",
+      "prompt": "整一个1440×900的待办网页，能新增、勾选和删除任务，刷新后还在。",
+      "expected": {
+        "deliverable": "web",
+        "count": 1,
+        "size": {
+          "width": 1440,
+          "height": 900,
+          "ratio": "8:5"
+        },
+        "needsGeneration": false,
+        "editability": "source"
+      }
+    },
+    {
+      "id": "image-01",
+      "category": "image",
+      "register": "formal",
+      "prompt": "生成一张1024×1024的真实柑橘静物图片，窗边侧光，果皮有自然细节。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "image-02",
+      "category": "image",
+      "register": "formal",
+      "prompt": "制作一张1024×1024的森林小屋概念图片，雨后清晨，自然材质，不要文字。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "image-03",
+      "category": "image",
+      "register": "formal",
+      "prompt": "创作一张1024×1024的猫咪插画图片，水彩质感，浅色背景。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "image-04",
+      "category": "image",
+      "register": "colloquial",
+      "prompt": "来张1024×1024的海边日落图片，像相机拍的，别太塑料。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "image-05",
+      "category": "image",
+      "register": "colloquial",
+      "prompt": "帮我出张1024×1024的陶瓷杯产品图，米白背景，阴影自然。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "image-06",
+      "category": "image",
+      "register": "colloquial",
+      "prompt": "画一幅1024×1024的雨夜街景图片，电影光线，路面有真实反射。",
+      "expected": {
+        "deliverable": "image",
+        "count": 1,
+        "size": {
+          "width": 1024,
+          "height": 1024,
+          "ratio": "1:1"
+        },
+        "needsGeneration": true,
+        "editability": "media"
+      }
+    },
+    {
+      "id": "video-01",
+      "category": "video",
+      "register": "formal",
+      "prompt": "制作一条15秒16:9的咖啡品牌视频，3个镜头，有字幕，完成剪辑并导出成片。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    },
+    {
+      "id": "video-02",
+      "category": "video",
+      "register": "formal",
+      "prompt": "生成一条15秒16:9的户外背包产品短片，3个镜头，保留可编辑时间线并导出视频。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    },
+    {
+      "id": "video-03",
+      "category": "video",
+      "register": "formal",
+      "prompt": "创作一条15秒16:9的城市旅行宣传视频，3个镜头，保留剪辑工程并导出成片。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    },
+    {
+      "id": "video-04",
+      "category": "video",
+      "register": "colloquial",
+      "prompt": "来个15秒16:9的面包店广告视频，3个镜头，看起来像电影，剪好给我。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    },
+    {
+      "id": "video-05",
+      "category": "video",
+      "register": "colloquial",
+      "prompt": "整条15秒16:9的新车短片，3个镜头，节奏利落，字幕和剪辑还能改。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    },
+    {
+      "id": "video-06",
+      "category": "video",
+      "register": "colloquial",
+      "prompt": "帮我出个15秒16:9的植物生长视频，3个镜头，要成片也要能接着剪。",
+      "expected": {
+        "deliverable": "video",
+        "count": 1,
+        "size": {
+          "width": 1920,
+          "height": 1080,
+          "ratio": "16:9"
+        },
+        "needsGeneration": true,
+        "editability": "timeline",
+        "durationSeconds": 15,
+        "shots": 3
+      }
+    }
+  ]
+}
