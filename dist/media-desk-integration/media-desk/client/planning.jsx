@@ -1,7 +1,8 @@
 import React from 'react'
+import { readTrendBoards } from '../../src/trend-stream.js'
 import { accountReviewItems, currentTopicRecommendation, planningProfile, PROFILE_FIELDS, PROFILE_LIMIT, TOPIC_BRIEF_LIMIT, TOPIC_DIMENSIONS } from '../src/editorial-profile.js'
 import { newCreationRequestId, openItem, request, sendChat, setDesk, showTopicPlanning, toast, useDesk } from './desk.js'
-import { t } from './i18n.js'
+import { lang, t } from './i18n.js'
 import { Loading } from './loading.jsx'
 import { Dialog } from './ui.jsx'
 import { platformChoices } from './util.js'
@@ -188,19 +189,38 @@ function TrendReference({ value, onChange, disabled }) {
     ...item, key: `${source.id}:${index}`, source: source.label, fetchedAt: source.fetchedAt,
   })) }))
 
+  const active = React.useRef(null)
+  const selection = React.useRef(value)
+  selection.current = value
+  React.useEffect(() => () => active.current?.abort(), [])
+
   async function load() {
+    if (active.current) return
+    const controller = new AbortController()
+    active.current = controller
     setBusy(true)
     setError('')
     try {
-      const result = await request('planning/trends')
-      setSources(result.sources)
-      if (value) {
-        const source = result.sources.find(previous => previous.id === value.key.split(':')[0])
-        const index = source?.items.findIndex(item => item.title === value.title && item.url === value.url) ?? -1
+      const response = await fetch('media-desk/planning/trends', {
+        headers: {Accept: 'application/x-ndjson', 'x-media-desk-lang': lang()}, signal: controller.signal,
+      })
+      if (!response.ok) throw new Error((await response.json()).error || t('请求失败（{status}）', {status: response.status}))
+      const arrived = []
+      const {sources: result} = await readTrendBoards(response, board => {
+        if (controller.signal.aborted) return
+        arrived.push(board)
+        setSources([...arrived])
+      })
+      if (controller.signal.aborted) return
+      setSources(result)
+      const selected = selection.current
+      if (selected) {
+        const source = result.find(board => board.id === selected.key.split(':')[0])
+        const index = source?.items.findIndex(item => item.title === selected.title && item.url === selected.url) ?? -1
         onChange(index < 0 ? null : { ...source.items[index], key: `${source.id}:${index}`, source: source.label, fetchedAt: source.fetchedAt })
       }
-    } catch (error) { setError(error.message) }
-    finally { setBusy(false) }
+    } catch (error) { if (!controller.signal.aborted) setError(error.message) }
+    finally { active.current = null; if (!controller.signal.aborted) setBusy(false) }
   }
 
   return <section className="md-planning-topic" aria-busy={busy}>
@@ -212,7 +232,7 @@ function TrendReference({ value, onChange, disabled }) {
     {error ? <p role="alert" className="md-idea-hint is-error">{error}</p> : null}
     {sources && !sources.length ? <p className="md-muted">{t('中转后台尚未启用热点源。')}</p> : null}
     {entries.some(source => source.entries.length) ? <label className="md-field"><span>{t('选择热点（选填）')}</span>
-      <select disabled={busy || disabled} value={value?.key || ''} onChange={event => onChange(entries.flatMap(source => source.entries).find(item => item.key === event.target.value) || null)}>
+      <select disabled={disabled} value={value?.key || ''} onChange={event => onChange(entries.flatMap(source => source.entries).find(item => item.key === event.target.value) || null)}>
         <option value="">{t('不使用热点')}</option>
         {entries.filter(source => source.entries.length).map(source => <optgroup label={source.label} key={source.id}>
           {source.entries.map(item => <option key={item.key} value={item.key}>{item.title}{item.heat ? ` · ${item.heat}` : ''}</option>)}
@@ -246,9 +266,9 @@ function TopicCards({ recommendation, account }) {
       setDesk(current => ({ state: { ...current.state, items: current.state.items.some(row => row.id === id) ? current.state.items : [item, ...current.state.items] }, canUndo: true }))
       if (makeVideo) {
         openItem(id)
-        setDesk({ studioDock:true })
-        const accepted = await sendChat('根据当前账号选题和复盘策划视频分镜。', { creative:true,delivery:true,projectId:id,
-          editorial:{ accountId:account.id,topicId:topic.requestId,useReview:true } })
+        setDesk({ studioDock: true })
+        const accepted = await sendChat('根据当前账号选题和复盘策划视频分镜。', { creative: true, delivery: true, projectId: id,
+          editorial: { accountId: account.id, topicId: topic.requestId, useReview: true } })
         if (!accepted) throw new Error(t('视频策划请求发送失败，请在项目中重试。'))
       }
     } catch (error) { setError({ requestId: topic.requestId, message: error.message }) }

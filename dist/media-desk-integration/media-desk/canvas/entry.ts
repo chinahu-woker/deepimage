@@ -1,0 +1,166 @@
+import { createApp, h, nextTick, ref, watch } from 'vue'
+import { createPinia } from 'pinia'
+import WebPreview from './WebPreview.vue'
+import WebViewportPicker from './WebViewportPicker.vue'
+import ArtifactToolbar from './ArtifactToolbar.vue'
+import { activateProject } from './transport'
+import CanvasHost from '@canvas/pages/workspace/panels/canvas/canvasHost.vue'
+import { useWorkspaceStore } from '@canvas/stores/workspace'
+import { loadSettings } from '@canvas/stores/settings'
+import { canvasAppearance } from './appearance'
+import { isReadOnlyCanvasTool } from '../src/studio/canvas-tool-policy.js'
+import { assertGenerationSource } from '../src/studio/generation-source.js'
+import { canvasOperations } from '@toonflow/tool-canvas/runtime'
+import { z } from '@toonflow/nodes-scaffold/runtime'
+import 'element-plus/theme-chalk/base.css'
+
+type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onState?:(state:unknown)=>void}
+let current:MountOptions | undefined
+
+export async function mountCanvas(element:HTMLElement,options:MountOptions) {
+  current=options
+  activateProject(options.projectId,options.directory)
+  const active=ref(true)
+  const panel=ref<InstanceType<typeof CanvasHost>>()
+  const app=createApp({render:() => h(CanvasHost,{ref:panel,active:active.value,settingsVisible:false})})
+  app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
+    const {webViewport}=await import('../src/studio/web-viewport.js')
+    return webViewport({html},fallback)
+  })
+  app.provide('studioWebPreview',WebPreview)
+  app.provide('studioWebViewportPicker',WebViewportPicker)
+  app.provide('studioArtworkToolbar',ArtifactToolbar)
+  app.provide('studioArtworkContext',{projectId:options.projectId,connectionId:options.connectionId,canvasId:()=>panel.value?.canvasId,focusNode:(canvasId:string,nodeId:string)=>panel.value?.focusDocumentNode(options.directory,canvasId,nodeId,false),flush:()=>panel.value?.flushSave()})
+  const pinia=createPinia()
+  app.use(pinia)
+  const workspace=useWorkspaceStore(pinia)
+  workspace.project={directory:options.directory,name:'创作项目',lastOpenedAt:Date.now()}
+  await loadSettings()
+  app.mount(element)
+  try {
+    await nextTick()
+    if(options.canvasId)await panel.value?.activateCanvas(options.canvasId)
+  } catch(error) {
+    app.unmount()
+    if(current === options)current=undefined
+    throw error
+  }
+  const state=() => ({directory:options.directory,canvasId:panel.value?.canvasId || '',ready:Boolean(panel.value?.canvasReady),active:active.value,panel:'canvas'})
+  const stopState=watch(() => [panel.value?.canvasId,panel.value?.canvasReady,active.value], () => options.onState?.(state()),{flush:'post'})
+  const pulse=window.setInterval(() => options.onState?.(state()),90000)
+  return {
+    state,
+    async openTask(canvasId:string,nodeId:string | undefined,signal:AbortSignal) {
+      const host=panel.value
+      if(!host)throw new Error('画布尚未就绪。')
+      if(host.canvasId!==canvasId){await host.flushSave();await host.activateCanvas(canvasId,signal)}
+      signal.throwIfAborted()
+      if(nodeId)await host.focusDocumentNode(options.directory,canvasId,nodeId,false)
+    },
+    setActive(value:boolean) {active.value=value;if(value){current=options;activateProject(options.projectId)}},
+    appearance(value:any) {
+      canvasAppearance.value=value
+      const palette=value.palette || {}
+      const properties={'--el-bg-color':'background','--el-bg-color-page':'background','--el-bg-color-overlay':'surface','--el-fill-color-blank':'surface','--el-fill-color-light':'hover','--el-fill-color':'active','--el-text-color-primary':'text','--el-text-color-regular':'text','--el-text-color-secondary':'secondary','--el-text-color-placeholder':'muted','--el-border-color':'border','--el-border-color-light':'border','--el-border-color-lighter':'border','--el-color-primary':'accent','--el-color-danger':'danger'}
+      element.dataset.theme=value.theme
+      for (const [property,key] of Object.entries(properties)) if(palette[key]) {
+        for(const target of [element,document.documentElement])if(target.style.getPropertyValue(property) !== palette[key])target.style.setProperty(property,palette[key])
+      }
+      element.style.setProperty('--el-border-radius-base',`${value.radius || 8}px`)
+      for(const target of [element,document.documentElement]) {
+        const fill=palette.active || palette.hover,mask=value.theme === 'dark' ? '#151517aa' : '#ffffffaa'
+        if(target.style.getPropertyValue('--el-fill-color-dark') !== fill)target.style.setProperty('--el-fill-color-dark',fill)
+        if(target.style.getPropertyValue('--el-mask-color-extra-light') !== mask)target.style.setProperty('--el-mask-color-extra-light',mask)
+      }
+      element.style.fontFamily=value.fontFamily || 'inherit'
+      element.style.colorScheme=value.theme
+    },
+    async call(name:string,args:Record<string,unknown> = {},canvasId?:string,signal:AbortSignal = new AbortController().signal) {
+      signal.throwIfAborted()
+      if (name === 'studio:flush') {await panel.value?.flushSave();await panel.value?.flushGroupEditor();return {saved:true}}
+      if (name === 'studio:reload') {if(!args.discardPending)await panel.value?.flushSave();return {reload:true,discardPending:Boolean(args.discardPending),canvasId:panel.value?.canvasId}}
+      if (!panel.value?.canvasReady) {
+        for (let tries=0;tries<200 && !panel.value?.canvasReady;tries++) {signal.throwIfAborted();await new Promise(resolve => setTimeout(resolve,50))}
+      }
+      if (canvasId && panel.value?.canvasId !== canvasId) await panel.value?.activateCanvas(canvasId,signal)
+      signal.throwIfAborted()
+      const context=panel.value?.getCanvasContext()
+      if (!context) throw new Error('画布尚未就绪。')
+      const boundCanvasId=panel.value?.canvasId
+      const assertCanvas=()=>{
+        signal.throwIfAborted()
+        if(!panel.value?.canvasReady || panel.value?.canvasId !== boundCanvasId || context.id !== boundCanvasId)throw new Error('CANVAS_CHANGED: 当前画布已切换，原操作未继续，请回到原画布后重试。')
+      }
+      if(name === 'studio:describe')return {tools:canvasOperations.filter(tool=>!Array.isArray(args.names) || args.names.includes(tool.name)).map(tool=>({name:tool.name,description:tool.description,parameters:z.toJSONSchema(tool.parameters,{io:'input',unrepresentable:'any'})}))}
+      if(name === 'studio:read') {await panel.value?.flushSave();assertCanvas();return (panel.value as any).studioRead()}
+      if(name === 'studio:prepare-generation') {
+        // Flush node editors first. Validate only this shot and its references,
+        // then invoke the same node action used by a manual generation.
+        await panel.value?.flushSave()
+        assertCanvas()
+        const graph=(panel.value as any).studioRead()
+        const nodeId=String(args.nodeId || '')
+        assertGenerationSource(graph,nodeId,args.source)
+        const node=graph.nodes.find((row:any)=>row.id === nodeId)
+        const tool=({'remote-imageGenerationNode':'node:generateImage','remote-videoGenerationNode':'node:generateVideo','remote-audioGenerationNode':'node:generateAudio'} as Record<string,string>)[node.type]
+        if(!tool)throw new Error('INVALID_NODE: 请选择媒体生成节点。')
+        if(typeof args.model !== 'string')throw new Error('MODEL_UNAVAILABLE: 请重新选择生成模型。')
+        if(node.data?.model !== args.model) {
+          await (panel.value as any).studioApply([{op:'update_node',nodeId,data:{model:args.model}}],graph.revision)
+          await panel.value?.flushSave()
+          assertCanvas()
+        }
+        const result=await context.call({name:'nodeTools',args:{nodeId,name:tool,args:{requestId:args.requestId}}} as never,signal)
+        await panel.value?.flushSave()
+        return result
+      }
+      if(name === 'studio:apply') {const result=await (panel.value as any).studioApply(args.ops,args.baseRevision);await panel.value?.flushSave();return {...result,graph:(panel.value as any).studioRead()}}
+      if(name === 'studio:checked') {
+        if(args.baseRevision !== (panel.value as any).studioRead().revision)throw new Error('REVISION_CONFLICT: 画布已被修改，请重新读取后重算本次改动。')
+        const result=await context.call({name:args.name,args:args.args || {}} as never,signal)
+        signal.throwIfAborted()
+        await panel.value?.flushSave();return {...result,revision:(panel.value as any).studioRead().revision}
+      }
+      if (name === 'studio:documents') {
+        const graph=(panel.value as any).studioRead(),bindings=[],compositionBindings=[],webBindings=[],ops=[]
+        for(const [index,doc] of ((args.documents || []) as any[]).entries()) {
+          if(doc.canvasId && doc.canvasId !== graph.canvasId)continue
+          const existing=graph.nodes.find((node:any) => node.type === 'studio-document' && (doc.nodeId ? node.id === doc.nodeId : node.data?.studioDocumentId === doc.id))
+          if(!existing && doc.nodeId)continue
+          const nodeId=existing?.id || 'studio-document-'+doc.id
+          const data={studioBoundNodeId:nodeId,studioDocumentId:doc.id,studioProjectId:options.projectId,studioPages:doc.pages,studioRevision:doc.revision}
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-document',x:100+index*400,y:100,label:doc.title,data})
+          else if(existing.data?.studioBoundNodeId !== nodeId || existing.data?.studioDocumentId !== doc.id || existing.data?.studioRevision !== doc.revision)ops.push({op:'update_node',nodeId,label:doc.title,data})
+          bindings.push({documentId:doc.id,nodeId,canvasId:graph.canvasId})
+        }
+        for(const [index,composition] of ((args.compositions || []) as any[]).entries()) {
+          if(composition.canvasId && composition.canvasId !== graph.canvasId)continue
+          const existing=graph.nodes.find((node:any)=>node.type === 'studio-composition' && node.data?.studioCompositionId === composition.id)
+          if(!existing && composition.nodeId)continue
+          const nodeId=existing?.id || 'studio-composition-'+composition.id
+          const data={studioCompositionId:composition.id,studioProjectId:options.projectId,studioKind:composition.kind,studioMembers:composition.members,studioRevision:composition.revision}
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-composition',x:100+index*420,y:700,label:composition.title,data})
+          else if(existing.data?.studioRevision !== composition.revision || JSON.stringify(existing.data?.studioMembers) !== JSON.stringify(composition.members))ops.push({op:'update_node',nodeId,label:composition.title,data})
+          compositionBindings.push({compositionId:composition.id,nodeId,canvasId:graph.canvasId})
+        }
+        for(const [index,doc] of ((args.webDocuments || []) as any[]).entries()) {
+          if(doc.canvasId && doc.canvasId !== graph.canvasId)continue
+          const existing=graph.nodes.find((node:any)=>node.type === 'studio-web' && (doc.nodeId ? node.id === doc.nodeId : node.data?.studioWebId === doc.id))
+          if(!existing && doc.nodeId)continue
+          const nodeId=existing?.id || 'studio-web-'+doc.id
+          const data={studioBoundNodeId:nodeId,studioWebId:doc.id,studioWebViewport:doc.viewport,studioProjectId:options.projectId,studioRevision:doc.revision}
+          if(!existing)ops.push({op:'add_node',id:nodeId,type:'studio-web',x:100+index*420,y:1100,label:doc.title,data})
+          else if(existing.data?.studioBoundNodeId !== nodeId || existing.data?.studioWebId !== doc.id || existing.data?.studioWebViewport?.width !== doc.viewport?.width || existing.data?.studioWebViewport?.height !== doc.viewport?.height || existing.data?.studioRevision !== doc.revision)ops.push({op:'update_node',nodeId,label:doc.title,data})
+          webBindings.push({documentId:doc.id,nodeId,canvasId:graph.canvasId})
+        }
+        if(ops.length)await (panel.value as any).studioApply(ops,graph.revision)
+        await panel.value?.flushSave()
+        return {bindings,compositionBindings,webBindings}
+      }
+      const result=await context.call({name,args} as never,signal)
+      if(isReadOnlyCanvasTool(name,args))return {...result,revision:(panel.value as any).studioRead().revision}
+      return result
+    },
+    async dispose(flush=true) {window.clearInterval(pulse);stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
+  }
+}

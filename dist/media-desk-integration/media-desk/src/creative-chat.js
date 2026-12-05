@@ -1,3 +1,4 @@
+import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
 import { prepareProjectAssets } from './project-assets.js'
 import { projectAssetRequest, visualDraftTerm, visualReferenceInquiry, visualReferenceTerm } from './project-asset-intent.js'
 import { imageReady } from './settings.js'
@@ -95,7 +96,7 @@ function storyboardParameters(direction) {
 }
 
 export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, message, shotReference, turn, workflow, turnId, canvasId, materialIds, mentionOffsets, signal, guidance, resumeFrom, inputTurn }, { harness, planStoryboard, loadCreativeSkill, createVideoNode, canvasAgent, readVideo = readVideoMaterial, readPage = harvestText, draftReference = referenceScript }) {
-  if (message.length > 12000) throw requestError('消息太长，请分成几条发送。')
+  if (message.length > MAX_PROJECT_MESSAGE) throw requestError(MESSAGE_LIMIT_ERROR)
   let state = await store.read()
   let storedItem = state.items.find(row => row.id === focusId)
   if (!storedItem) throw requestError('找不到当前项目。', 404)

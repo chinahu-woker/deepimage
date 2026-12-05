@@ -1,3 +1,4 @@
+import { clientAddress } from '../client-address.js'
 // Derived from liguobao/ds-harness-remote, MIT. See THIRD_PARTY_NOTICES.md.
 import { randomUUID } from 'node:crypto'
 import type { Server } from 'node:http'
@@ -22,6 +23,7 @@ import { normalizeGatewayOptions, type GatewayTimingOptions } from './config.js'
 import { RelayTelemetry } from './telemetry.js'
 
 export interface GatewayOptions extends GatewayTimingOptions {
+  trustedProxyIp?: string
   logLevel?: LogLevel
   authorize?: (owner: string) => Promise<void>
   logger?: Logger
@@ -35,7 +37,7 @@ export interface GatewayOptions extends GatewayTimingOptions {
  */
 type ConnectionState = 'awaiting_hello' | 'authenticating' | 'authenticated' | 'closing' | 'closed'
 
-type Peer = { ws: WebSocket; id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string; pingSentAt?: number; rttMs?: number }
+type Peer = { ip:string|null; connectedAt:number; ws: WebSocket; id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string; pingSentAt?: number; rttMs?: number }
 type Link = { id: string; host: string; client: string; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number> }
 
 function modernHost(version: string): boolean {
@@ -47,7 +49,6 @@ function modernHost(version: string): boolean {
 
 const SAFE_TEXT = /^[A-Za-z0-9_.:-]+$/
 const SAFE_PATH = /^[A-Za-z0-9/._~-]*$/
-const SAFE_ADDRESS = /^[0-9a-fA-F:.]{2,45}$/
 const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/
 const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,32}$/
 
@@ -62,15 +63,6 @@ function requestPath(rawUrl: string | undefined): string {
   const end = rawUrl.search(/[?#]/)
   const path = end === -1 ? rawUrl : rawUrl.slice(0, end)
   return SAFE_PATH.test(path) ? path.slice(0, 64) : '<invalid>'
-}
-
-function socketAddress(socket: unknown): string | undefined {
-  try {
-    const address = (socket as { remoteAddress?: unknown } | null)?.remoteAddress
-    return typeof address === 'string' && SAFE_ADDRESS.test(address) ? address : undefined
-  } catch {
-    return undefined
-  }
 }
 
 function errorName(error: unknown): string {
@@ -118,6 +110,7 @@ export class Gateway {
 
     store.onInvalidate = id => this.disconnect(id, 'AUTH_INVALID')
     server.on('upgrade', (req, socket, head) => {
+      const ip = clientAddress(req,options.trustedProxyIp)
       const path = requestPath(req.url)
       // The route still requires an exact match: a query string is rejected
       // (exactly as before) but only its parsed pathname is ever logged.
@@ -134,12 +127,12 @@ export class Gateway {
               : 'connection_limit_reached',
           clientCount: this.wss.clients.size,
           hasOrigin: Boolean(req.headers.origin),
-          remoteAddress: socketAddress(socket),
+          remoteAddress: ip, status:403,
         })
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
         return
       }
-      this.wss.handleUpgrade(req, socket, head, ws => this.accept(ws))
+      this.wss.handleUpgrade(req, socket, head, ws => this.accept(ws,ip))
     })
     this.heartbeat = setInterval(() => {
       if (this.closed) return
@@ -197,7 +190,7 @@ export class Gateway {
     timer.unref()
   }
 
-  private accept(ws: WebSocket): void {
+  private accept(ws: WebSocket, ip:string|null): void {
     let state: ConnectionState = 'awaiting_hello'
     let peer: Peer | undefined
     let deadline: ReturnType<typeof setTimeout> | undefined
@@ -305,12 +298,13 @@ export class Gateway {
           state = 'authenticated'
           clearDeadline()
           this.disconnect(device.deviceId, 'CONNECTION_REPLACED')
-          peer = { ws, id: device.deviceId, role: device.role, capabilities: p.capabilities, version: p.clientVersion ?? device.clientVersion, lastPong: Date.now() }
+          peer = { ws, ip, connectedAt:Date.now(), id: device.deviceId, role: device.role, capabilities: p.capabilities, version: p.clientVersion ?? device.clientVersion, lastPong: Date.now() }
           this.peers.set(peer.id, peer)
           this.metrics.authenticatedConnections++
           if (this.store.get(peer.id).lastSeenAt > 0) this.metrics.reconnects++
           this.store.touch(peer.id, p.clientVersion, p.harnessVersion)
           this.logger.info('ws_hello_authenticated', {
+            remoteAddress: ip, status:101,
             deviceId: safeText(peer.id),
             role: peer.role,
             clientVersion: safeText(peer.version),
@@ -338,6 +332,7 @@ export class Gateway {
         this.metrics.websocketErrors++
         const code = error instanceof ApiError ? error.code : 'INVALID_MESSAGE'
         this.logger.warn('ws_message_error', {
+          remoteAddress: ip, status: code==='RATE_LIMITED' ? 429 : ['AUTH_REQUIRED','AUTH_INVALID'].includes(code) ? 401 : error instanceof ApiError ? error.status : 400,
           code,
           peerId: peer?.id,
           // Never log error.message: JSON parse failures echo the payload.

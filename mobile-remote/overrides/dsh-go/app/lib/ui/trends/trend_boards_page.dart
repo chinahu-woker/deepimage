@@ -6,8 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/studio_account_state.dart';
 import '../../state/trend_boards_state.dart';
+import '../common/do_motion.dart';
 import '../common/empty_view.dart';
-import '../common/fade_in.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -69,7 +69,15 @@ class _TrendBoardsPageState extends ConsumerState<TrendBoardsPage> {
       children: [
         if (sources.isEmpty)
           if (loading)
-            const _BoardLoading()
+            Semantics(
+              label: l10n.studioTrendsLoading,
+              liveRegion: true,
+              excludeSemantics: true,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 32),
+                child: Center(child: DoLoadingMark(large: true)),
+              ),
+            )
           else
             EmptyView(
               icon: AppIcons.chart,
@@ -125,19 +133,10 @@ class _TrendBoardsPageState extends ConsumerState<TrendBoardsPage> {
               onAction: loading ? null : refresh,
             )
           else
-            FadeSlideIn(
-              duration: AppMotion.quick,
-              offset: 0,
-              child: _TrendGrid(
-                children: [
-                  for (final (index, item) in selected.items.indexed)
-                    _TrendCard(
-                      item: item,
-                      rank: index + 1,
-                      onTap: () => _openItem(selected, item, owner!),
-                    ),
-                ],
-              ),
+            _RankedResults(
+              key: ValueKey((owner, selected)),
+              board: selected,
+              onTap: (item) => _openItem(selected, item, owner!),
             ),
         ],
       ],
@@ -217,6 +216,99 @@ class _TrendGrid extends StatelessWidget {
   );
 }
 
+/// One timeline per returned board. Source updates outside this grid and
+/// ordinary rebuilds leave the current cards at their existing progress.
+class _RankedResults extends StatefulWidget {
+  const _RankedResults({super.key, required this.board, required this.onTap});
+
+  final TrendBoard board;
+  final ValueChanged<TrendItem> onTap;
+
+  @override
+  State<_RankedResults> createState() => _RankedResultsState();
+}
+
+class _RankedResultsState extends State<_RankedResults>
+    with SingleTickerProviderStateMixin {
+  static const _spacing = AppMotion.press;
+  static const _entrance = AppMotion.standard;
+  late final _duration = _spacing * (widget.board.items.length - 1) + _entrance;
+  late final _timeline = AnimationController(vsync: this, duration: _duration);
+  Animation<double>? _opening;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AppMotion.reduced(context)) {
+      _stopWaiting();
+      if (!_timeline.isCompleted) _timeline.value = 1;
+      return;
+    }
+    if (_timeline.isAnimating || _timeline.isCompleted) return;
+    final opening = ModalRoute.of(context)?.animation;
+    if (opening != null && opening.status == AnimationStatus.forward) {
+      if (!identical(_opening, opening)) {
+        _stopWaiting();
+        _opening = opening..addStatusListener(_onRouteStatus);
+      }
+    } else {
+      _stopWaiting();
+      _timeline.forward();
+    }
+  }
+
+  void _onRouteStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _stopWaiting();
+    _timeline.forward();
+  }
+
+  void _stopWaiting() {
+    _opening?.removeStatusListener(_onRouteStatus);
+    _opening = null;
+  }
+
+  @override
+  void dispose() {
+    _stopWaiting();
+    _timeline.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _TrendGrid(
+    children: [
+      for (final (index, item) in widget.board.items.indexed)
+        AnimatedBuilder(
+          animation: _timeline,
+          child: _TrendCard(
+            item: item,
+            rank: index + 1,
+            onTap: () => widget.onTap(item),
+          ),
+          builder: (context, card) {
+            final elapsed =
+                _timeline.value * _duration.inMilliseconds -
+                index * _spacing.inMilliseconds;
+            final t = AppMotion.enter.transform(
+              (elapsed / _entrance.inMilliseconds).clamp(0.0, 1.0),
+            );
+            return IgnorePointer(
+              ignoring: t == 0,
+              child: Opacity(
+                opacity: t,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - t) * AppMotion.rise),
+                  child: card,
+                ),
+              ),
+            );
+          },
+        ),
+    ],
+  );
+}
+
 class _TrendCard extends StatelessWidget {
   const _TrendCard({
     required this.item,
@@ -279,8 +371,8 @@ class _TrendCardFrame extends StatelessWidget {
     required this.action,
     required this.title,
     this.heat,
-    this.featured = false,
-    this.onTap,
+    required this.featured,
+    required this.onTap,
   });
 
   final Widget rank;
@@ -288,7 +380,7 @@ class _TrendCardFrame extends StatelessWidget {
   final Widget title;
   final Widget? heat;
   final bool featured;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -315,61 +407,7 @@ class _TrendCardFrame extends StatelessWidget {
         side: BorderSide(color: colors.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
-      child: onTap == null ? body : InkWell(onTap: onTap, child: body),
-    );
-  }
-}
-
-class _BoardLoading extends StatelessWidget {
-  const _BoardLoading();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final fill = theme.colorScheme.onSurface.withValues(alpha: .10);
-    final textScale = MediaQuery.textScalerOf(context);
-    final titleLine = textScale.scale(18);
-    Widget bar(double height, {double? width}) => Container(
-      width: width,
-      height: textScale.scale(height),
-      decoration: ShapeDecoration(color: fill, shape: const StadiumBorder()),
-    );
-    return Semantics(
-      key: const ValueKey('trend-board-skeleton'),
-      label: context.l10n.studioTrendsLoading,
-      liveRegion: true,
-      child: ExcludeSemantics(
-        child: _TrendGrid(
-          children: [
-            for (final widths in const [
-              [.90, .62],
-              [.96, .87, .49],
-              [.85, .54],
-              [.92, .71],
-            ])
-              _TrendCardFrame(
-                rank: bar(16, width: 16),
-                action: bar(12, width: 12),
-                title: Column(
-                  children: [
-                    for (final width in widths)
-                      SizedBox(
-                        height: titleLine,
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: FractionallySizedBox(
-                            widthFactor: width,
-                            child: bar(10),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                heat: bar(8, width: 36),
-              ),
-          ],
-        ),
-      ),
+      child: InkWell(onTap: onTap, child: body),
     );
   }
 }

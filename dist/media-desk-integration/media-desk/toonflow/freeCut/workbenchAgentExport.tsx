@@ -50,11 +50,16 @@ export function WorkbenchAgentExport() {
         ? {...request,sequenceName:sequence.name}
         : request
       accept()
-      void startExport({
+      // 启动失败时必须释放 pending，否则之后所有导出都会被拒绝。
+      void Promise.resolve().then(() => startExport({
         codec: 'h264', mode: 'video', videoContainer: 'mp4', quality: 'medium',
         resolution: scaledResolution(width, height, shortEdge ? shortEdge / Math.min(width, height) : 1),
         outputFps: request.options?.fps, subtitleMode: request.options?.subtitleMode ?? 'burn', renderWholeProject: !marked, smartCopy: true,
-      }, sequence)
+      }, sequence)).catch(cause => {
+        const active = pending.current
+        pending.current = undefined
+        active?.report({ status: 'failed', error: cause instanceof Error ? cause.message : '导出未能启动。' })
+      })
     }
     window.addEventListener('deepoperation:agent-export', start)
     return () => window.removeEventListener('deepoperation:agent-export', start)

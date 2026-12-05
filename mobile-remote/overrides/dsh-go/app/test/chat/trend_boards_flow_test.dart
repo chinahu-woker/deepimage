@@ -17,6 +17,7 @@ import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/studio/studio_model.dart';
 import 'package:dsh_app/ui/studio/studio_newapi.dart';
 import 'package:dsh_app/ui/trends/trend_boards_page.dart';
+import 'package:dsh_app/ui/common/do_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -123,6 +124,92 @@ void main() {
     },
   );
 
+  test('first board is usable while the next UTF-8 NDJSON record is pending', () async {
+    final stream = StreamController<List<int>>();
+    final container = ProviderContainer.test(overrides: [
+      studioAccountProvider.overrideWith(_SignedInAccount.new),
+      studioModelClientProvider.overrideWithValue(() => MockClient.streaming((request, _) async {
+        expect(request.headers['Accept'], 'application/x-ndjson');
+        return http.StreamedResponse(stream.stream, 200, headers: {'content-type': 'application/x-ndjson'});
+      })),
+    ]);
+    await container.read(studioAccountProvider.future);
+    final provider = trendBoardsProvider(_owner);
+    final complete = Completer<List<TrendBoard>>();
+    container.listen(provider, (_, next) {
+      if (next.value?.length == 2 && !complete.isCompleted) complete.complete(next.requireValue);
+    });
+    final rows = _payload['sources']!;
+    final first = container.read(provider.future);
+    final bytes = utf8.encode('${jsonEncode({'source': rows.first})}\n');
+    final split = bytes.indexWhere((b) => b >= 128) + 1;
+    stream.add(bytes.sublist(0, split));
+    stream.add(bytes.sublist(split));
+    expect((await first).single.items.first.title, _sourceTitle);
+    stream.add(utf8.encode('${jsonEncode({'source': rows.last})}\n{"done":true}\n'));
+    expect((await complete.future).map((b) => b.id), ['local', 'industry']);
+    await stream.close();
+  });
+
+  testWidgets('cards in one response enter in rank order, including the last row', (tester) async {
+    usePhoneView(tester);
+    final replies = StreamController<List<TrendBoard>>();
+    addTearDown(replies.close);
+    final board = TrendBoard(
+      id: 'first', label: '首榜', status: TrendBoardStatus.ready,
+      items: [for (var i = 1; i <= 12; i++) TrendItem(title: '热点第$i')],
+    );
+    final other = TrendBoard(
+      id: 'second', label: '次榜', status: TrendBoardStatus.ready,
+      items: [for (var i = 1; i <= 4; i++) TrendItem(title: '新榜第$i')],
+    );
+    await tester.pumpWidget(testApp(
+      TrendBoardsPage(onGenerate: (_, _, _) async => false),
+      overrides: [
+        studioAccountProvider.overrideWith(_SignedInAccount.new),
+        trendBoardsProvider(_owner).overrideWith((_) => replies.stream),
+      ],
+    ));
+    await pumpFrames(tester);
+    double opacity(String title) => tester.widget<Opacity>(
+      find.ancestor(of: find.text(title), matching: find.byType(Opacity)).first,
+    ).opacity;
+    replies.add([board]);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 55));
+    expect(opacity('热点第1'), inExclusiveRange(0, 1));
+    expect(opacity('热点第2'), 0);
+    expect(find.text('热点第2').hitTestable(), findsNothing);
+
+    // A second source arriving must not restart the first board.
+    replies.add([board, other]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 95));
+    expect(opacity('热点第1'), greaterThan(opacity('热点第2')));
+    expect(opacity('热点第2'), greaterThan(0));
+    expect(opacity('热点第3'), 0);
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(opacity('热点第11'), greaterThan(0));
+    expect(opacity('热点第12'), 0);
+    await tester.pumpAndSettle();
+    expect(opacity('热点第12'), 1);
+
+    await tester.tap(find.text('次榜'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 55));
+    expect(opacity('新榜第1'), greaterThan(0));
+    expect(opacity('新榜第2'), 0);
+    expect(find.text('热点第1'), findsNothing);
+
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    expect(opacity('新榜第4'), 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
   test('trend evidence sends the title with a scoped search grant and verifies source links', () async {
     final container = ProviderContainer.test(
       overrides: [
@@ -195,9 +282,9 @@ void main() {
             ...harness.overrides,
             workspacesProvider.overrideWith(_OfflineWorkspaces.new),
             studioAccountProvider.overrideWith(_SignedInAccount.new),
-            trendBoardsProvider(_owner).overrideWith((_) async {
+            trendBoardsProvider(_owner).overrideWith((_) async* {
               await (boardRequests++ == 0 ? boardsReady : refreshReady).future;
-              return _payload['sources']!.map(TrendBoard.parse).toList();
+              yield _payload['sources']!.map(TrendBoard.parse).toList();
             }),
             trendEvidenceProvider(_evidenceQuery).overrideWith(
               (_) async => [
@@ -223,12 +310,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('chat-trends')));
       await pumpFrames(tester);
       expect(find.byType(TrendBoardsPage), findsOneWidget);
-      final skeleton = find.byKey(const ValueKey('trend-board-skeleton'));
-      expect(skeleton, findsOneWidget);
+      final loadingMark = find.descendant(of: find.byType(TrendBoardsPage), matching: find.byType(DoLoadingMark));
+      expect(loadingMark, findsOneWidget);
       expect(find.text(_sourceTitle), findsNothing);
       boardsReady.complete();
       await pumpFrames(tester);
-      expect(skeleton, findsNothing);
+      expect(loadingMark, findsNothing);
       expect(find.text(_sourceTitle), findsOneWidget);
       expect(
         tester.getTopLeft(find.text(_longTitle)).dx,
@@ -242,7 +329,7 @@ void main() {
       await tester.tap(find.byTooltip(l10n.studioTrendsRefresh));
       await pumpFrames(tester);
       expect(find.text(_sourceTitle), findsOneWidget);
-      expect(skeleton, findsNothing);
+      expect(loadingMark, findsNothing);
       refreshReady.complete();
       await pumpFrames(tester);
 

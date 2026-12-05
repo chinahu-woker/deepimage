@@ -231,7 +231,7 @@ class _MediaVideoViewerPageState extends State<MediaVideoViewerPage> with Widget
       }
       await widget.files.open(widget.sessionId, _artifact);
     } catch (error) {
-      if (mounted) messenger.showSnackBar(SnackBar(content: Text(artifactErrorText(error))));
+      if (mounted) messenger.showTopNotice(artifactErrorText(error));
     } finally {
       if (mounted) setState(() => _external = false);
     }
@@ -249,15 +249,9 @@ class _MediaVideoViewerPageState extends State<MediaVideoViewerPage> with Widget
     } catch (error) {
       if (!mounted || saveWindowDismissed(error)) return;
       final permission = error is PlatformException && error.code == 'permission';
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(permission ? l10n.chatImageStorageDenied : l10n.mediaVideoSaveFailed),
-          persist: false,
-          action: permission
-              ? SnackBarAction(label: l10n.chatGoToSettings, onPressed: widget.gallery.openSettings)
-              : null,
-        ),
-      );
+      messenger.showTopNotice(permission ? l10n.chatImageStorageDenied : l10n.mediaVideoSaveFailed,
+        actionLabel: permission ? l10n.chatGoToSettings : null,
+        onAction: permission ? widget.gallery.openSettings : null);
     } finally {
       if (mounted) setState(() => _saving = false);
     }

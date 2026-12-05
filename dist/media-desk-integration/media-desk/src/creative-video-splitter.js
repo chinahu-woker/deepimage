@@ -1,47 +1,123 @@
 // Automatic reference-video inspection, storyboard-aligned splitting, and scene grouping.
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
-import { delimiter, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { rm, stat } from 'node:fs/promises'
+import { basename, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { creativeShotAsset, renderLocalClip } from './creative-quality.js'
+import { ffprobePath, openFilmEnv, prepareMediaTools } from './openfilm-runtime.js'
 
 const exec = promisify(execFile)
 export const VIDEO_REFERENCE_MAX_BYTES = 24 * 1024 * 1024
 export const VIDEO_REFERENCE_MAX_SECONDS = 15
 
-function mediaEnv() {
-  const env = { ...process.env }
-  if (process.platform === 'darwin') {
-    env.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin'].filter(Boolean).join(delimiter)
-  }
-  return env
-}
-
 function localFilePath(store, src) {
-  if (typeof src !== 'string') return null
+  if (typeof src !== 'string' || !store?.filesDir) return null
   const prefix = src.startsWith('/media-desk/files/') ? '/media-desk/files/'
     : src.startsWith('media-desk/files/') ? 'media-desk/files/' : null
   if (!prefix) return null
   const name = src.slice(prefix.length)
   if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) return null
   const full = resolve(store.filesDir, name)
-  return full.startsWith(resolve(store.filesDir) + '/') ? full : null
+  return full.startsWith(resolve(store.filesDir) + sep) ? full : null
+}
+
+function normalizeMediaToken(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^[「『“"'@]+|[」』”"']+$/g, '')
+    .trim()
+    .toLowerCase()
+}
+
+function stripMediaExt(value) {
+  return normalizeMediaToken(value).replace(/\.[a-z0-9]{1,8}$/i, '')
+}
+
+/**
+ * Resolve a local project media `src` from an exact `media-desk/files/...` path,
+ * `deepoperation/...` alias, material `id`, `@title`, filename (including spaces),
+ * or single-video fallback within the active project.
+ */
+export function resolveProjectMediaSrc(store, item, inputSrc) {
+  const raw = typeof inputSrc === 'string'
+    ? inputSrc.trim().replace(/^[「『“"']+|[」』”"']+$/g, '').trim()
+    : ''
+  const unmentioned = raw.replace(/^@+/, '').trim()
+  if (localFilePath(store, unmentioned)) {
+    return unmentioned.startsWith('/') ? unmentioned.slice(1) : unmentioned
+  }
+  const aliasMatch = /^(?:\/?deepoperation\/|\/?assets\/)([^/\\]+)$/i.exec(unmentioned)
+  if (aliasMatch) {
+    const candidate = 'media-desk/files/' + aliasMatch[1]
+    const full = localFilePath(store, candidate)
+    if (full && existsSync(full)) return candidate
+  }
+  if (unmentioned && !unmentioned.includes('/') && !unmentioned.includes('\\') && !unmentioned.startsWith('.')) {
+    const candidate = 'media-desk/files/' + unmentioned
+    const full = localFilePath(store, candidate)
+    if (full && existsSync(full)) return candidate
+  }
+
+  const rows = [
+    ...(Array.isArray(item?.materials) ? item.materials : []),
+    ...(Array.isArray(item?.creativeReferences) ? item.creativeReferences : []),
+    ...(item?.media?.src ? [item.media] : []),
+  ].filter(entry => entry?.src && localFilePath(store, entry.src))
+
+  const canonicalSrc = entry => entry.src.startsWith('/') ? entry.src.slice(1) : entry.src
+  const needle = normalizeMediaToken(unmentioned)
+  const needleStem = stripMediaExt(unmentioned)
+
+  if (needle) {
+    const exact = rows.find(entry =>
+      normalizeMediaToken(entry.id) === needle ||
+      normalizeMediaToken(entry.src) === needle ||
+      normalizeMediaToken(basename(entry.src)) === needle ||
+      normalizeMediaToken(entry.title) === needle ||
+      (needleStem && stripMediaExt(entry.title) === needleStem)
+    )
+    if (exact) return canonicalSrc(exact)
+
+    if (needle.length >= 2) {
+      const fuzzy = rows.filter(entry => {
+        const title = normalizeMediaToken(entry.title)
+        return title && (title.includes(needle) || needle.includes(title))
+      })
+      const uniqueSrcs = [...new Set(fuzzy.map(canonicalSrc))]
+      if (uniqueSrcs.length === 1) return uniqueSrcs[0]
+    }
+  }
+
+  // Fallback: if the project has exactly one local non-split video and input is generic/unmatched
+  const primaryVideos = rows.filter(entry =>
+    (entry.kind === 'video' || /\.(?:mp4|mov|mkv|webm|m4v)$/i.test(entry.src || entry.title || '')) &&
+    !entry.splitFrom
+  )
+  const uniqueVideos = [...new Set(primaryVideos.map(canonicalSrc))]
+  if (uniqueVideos.length === 1 && (!needle || !/^https?:\/\//i.test(unmentioned))) {
+    return uniqueVideos[0]
+  }
+
+  return typeof inputSrc === 'string' ? inputSrc : ''
 }
 
 /**
  * Probe a local project media file and evaluate whether it exceeds video-model reference limits.
  */
-export async function inspectMediaFile(store, src, signal) {
-  const path = localFilePath(store, src)
+export async function inspectMediaFile(store, src, signal, options = {}) {
+  const resolvedSrc = resolveProjectMediaSrc(store, options?.item, src)
+  const path = localFilePath(store, resolvedSrc)
   if (!path) throw Object.assign(new Error('仅支持检查本地项目媒体文件。'), { status: 400 })
   const info = await stat(path)
-  const { stdout } = await exec('ffprobe', [
+  await prepareMediaTools()
+  const { stdout } = await exec(ffprobePath, [
     '-v', 'error', '-protocol_whitelist', 'file',
     '-format_whitelist', 'mov,matroska,webm,mp3,wav,aac,ogg,flac,aiff,ac3,amr',
     '-show_entries', 'stream=codec_type,codec_name,width,height,duration,avg_frame_rate:format=duration,size,format_name',
     '-of', 'json', path,
-  ], { env: mediaEnv(), signal, timeout: 15_000, windowsHide: true })
+  ], { env: openFilmEnv(), signal, timeout: 15_000, windowsHide: true })
   const parsed = JSON.parse(stdout || '{}')
   const streams = Array.isArray(parsed.streams) ? parsed.streams : []
   const video = streams.find(s => s.codec_type === 'video')
@@ -53,7 +129,7 @@ export async function inspectMediaFile(store, src, signal) {
   const exceedsVideoBytes = Boolean(video && bytes > VIDEO_REFERENCE_MAX_BYTES)
   const exceedsVideoDuration = Boolean(video && duration > VIDEO_REFERENCE_MAX_SECONDS)
   return {
-    src,
+    src: resolvedSrc,
     kind: video ? 'video' : audio ? 'audio' : 'unknown',
     bytes,
     sizeMB: Math.round((bytes / (1024 * 1024)) * 100) / 100,
@@ -132,7 +208,8 @@ export function planSplitWindows(totalDuration, { shots = [], maxClipSeconds = 1
     for (let i = 0; i < shots.length && windows.length < capClips && cursor < safeTotal - 0.1; i++) {
       const shot = shots[i]
       const number = Number(shot?.no || shot?.number || i + 1)
-      const explicitFrom = Number.isFinite(Number(shot?.sourceFrom)) ? Number(shot.sourceFrom) : cursor
+      const hasExplicitFrom = shot?.sourceFrom != null && shot?.sourceFrom !== '' && Number.isFinite(Number(shot.sourceFrom))
+      const explicitFrom = hasExplicitFrom ? Number(shot.sourceFrom) : cursor
       const desired = Math.min(capSeconds, Math.max(1, Number(shot?.seconds || 5)))
       const from = Math.max(0, Math.min(safeTotal - 0.5, explicitFrom))
       const duration = Math.round(Math.min(desired, safeTotal - from) * 100) / 100
@@ -164,60 +241,93 @@ export async function splitReferenceVideo(store, itemId, {
   maxClips = 24,
   groupSize = 6,
   saveToProject = true,
+  storyboardRevision,
   extractClip = async (st, opts) => {
-    const asset = opts.asset || await creativeShotAsset(st, { src: opts.src })
-    return renderLocalClip(st, { src: opts.src, asset, from: opts.from, duration: opts.duration }, opts.requestId, opts.check)
+    const normalizedSrc = typeof opts.src === 'string' && opts.src.startsWith('/media-desk/files/') ? opts.src.slice(1) : opts.src
+    const asset = opts.asset || await creativeShotAsset(st, { src: normalizedSrc })
+    return renderLocalClip(st, { src: normalizedSrc, asset, from: opts.from, duration: opts.duration }, opts.requestId, opts.check, opts.signal)
   },
 } = {}, signal) {
-  const probed = await inspectMediaFile(store, src, signal)
+  const state = await store?.read?.().catch(() => null)
+  const item = state?.items?.find(row => row.id === itemId)
+  const resolvedSrc = resolveProjectMediaSrc(store, item, src)
+  const normalizedSrc = typeof resolvedSrc === 'string' && resolvedSrc.startsWith('/media-desk/files/') ? resolvedSrc.slice(1) : resolvedSrc
+  const probed = await inspectMediaFile(store, normalizedSrc, signal, { item })
   if (probed.kind !== 'video') throw Object.assign(new Error('仅支持对视频素材进行分镜切片。'), { status: 400 })
-  const state = await store.read()
-  const item = state.items.find(row => row.id === itemId)
   if (!item) throw Object.assign(new Error('找不到指定的项目。'), { status: 404 })
   const activeShots = Array.isArray(shots) && shots.length ? shots : (item.videoProject?.shots || [])
   const windows = planSplitWindows(probed.duration, { shots: activeShots, maxClipSeconds, maxClips })
   if (!windows.length) throw Object.assign(new Error('未能计算出可切分的视频片段。'), { status: 422 })
 
   const clips = []
-  for (const win of windows) {
-    signal?.throwIfAborted()
-    const requestId = randomUUID()
-    const cut = await extractClip(store, {
-      src,
-      from: win.from,
-      duration: win.duration,
-      requestId,
-      check: async () => { signal?.throwIfAborted() },
-    })
-    clips.push({
-      id: 'split-' + requestId.slice(0, 8),
-      shotNumber: win.shotNumber,
-      from: win.from,
-      duration: cut.duration ?? win.duration,
-      src: cut.src,
-      title: `原片切片 · 第 ${win.shotNumber} 镜 (${win.from}s-${Math.round((win.from + (cut.duration ?? win.duration)) * 10) / 10}s)`,
-      splitFrom: src,
-    })
-  }
+  let committed = false
+  try {
+    for (const win of windows) {
+      signal?.throwIfAborted()
+      const requestId = randomUUID()
+      const cut = await extractClip(store, {
+        src: normalizedSrc,
+        from: win.from,
+        duration: win.duration,
+        requestId,
+        signal,
+        check: async () => { signal?.throwIfAborted() },
+      })
+      clips.push({
+        id: 'split-' + requestId.slice(0, 8),
+        shotNumber: win.shotNumber,
+        from: win.from,
+        duration: cut.duration ?? win.duration,
+        src: cut.src,
+        title: `原片切片 · 第 ${win.shotNumber} 镜 (${win.from}s-${Math.round((win.from + (cut.duration ?? win.duration)) * 10) / 10}s)`,
+        splitFrom: normalizedSrc,
+      })
+    }
 
-  if (saveToProject && clips.length) {
-    await store.mutate('保存自动切片素材', draft => {
-      const target = draft.items.find(row => row.id === itemId)
-      if (!target) return
-      target.materials ||= []
-      for (const clip of clips) {
-        target.materials.push({
-          id: clip.id,
-          kind: 'video',
-          title: clip.title,
-          src: clip.src,
-          splitFrom: src,
-          shotNumber: clip.shotNumber,
-          duration: clip.duration,
-          createdAt: new Date().toISOString(),
+    if (saveToProject && clips.length) {
+      const staleFiles = []
+      await store.mutate('保存自动切片素材', draft => {
+        const target = draft.items.find(row => row.id === itemId)
+        if (!target) return
+        signal?.throwIfAborted()
+        if (storyboardRevision && target.dramaPipeline?.storyboardRevision !== storyboardRevision) {
+          throw Object.assign(new Error('分镜已更新，请重新切片。'),{status:409})
+        }
+        target.materials ||= []
+        target.materials = target.materials.filter(existing => {
+          const sameSource = existing?.splitFrom === normalizedSrc &&
+            (!storyboardRevision || !existing.storyboardRevision || existing.storyboardRevision === storyboardRevision)
+          if (sameSource && existing.src) staleFiles.push(localFilePath(store, existing.src))
+          return !sameSource
         })
+        for (const clip of clips) {
+          target.materials.push({
+            id: clip.id,
+            kind: 'video',
+            title: clip.title,
+            src: clip.src,
+            splitFrom: normalizedSrc,
+            ...(storyboardRevision && {storyboardRevision}),
+            shotNumber: clip.shotNumber,
+            duration: clip.duration,
+            createdAt: new Date().toISOString(),
+          })
+        }
+      }, { undoable: false })
+      committed = true
+      for (const stalePath of staleFiles.filter(Boolean)) {
+        await rm(stalePath, { force: true }).catch(() => {})
       }
-    }, { undoable: false })
+    } else {
+      committed = true
+    }
+  } finally {
+    if (!committed) {
+      for (const clip of clips) {
+        const orphan = localFilePath(store, clip.src)
+        if (orphan) await rm(orphan, { force: true }).catch(() => {})
+      }
+    }
   }
 
   const groups = groupStoryboardShots(

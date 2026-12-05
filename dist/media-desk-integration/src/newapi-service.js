@@ -1,3 +1,4 @@
+import { readTrendBoards } from './trend-stream.js'
 import { Service } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { syncWorkflowAccount } from './comfyui.js'
@@ -89,7 +90,7 @@ export class NewApiService extends Service {
     const stored = await this.sessionSecrets.resolve(credentialRef(`DEEPIMAGE_NEWAPI_SESSION_${userId}`))
     return Boolean(stored?.value || await this.rememberedLogin(userId))
   }
-  async editorialTrends(userId, principal) {
+  async editorialTrends(userId, principal, onBoard, signal) {
     if (principal?.kind !== 'owner') throw Object.assign(new Error('选题策划仅对本机所有者开放。'), { status: 403 })
     if (!Number.isSafeInteger(userId) || this.readAccount?.()?.id !== userId) throw Object.assign(new Error('请先登录模型服务账户。'), { status: 401 })
     const input = { path: '/api/user/auth/refresh', token: '', body: { userId } }
@@ -98,8 +99,8 @@ export class NewApiService extends Service {
         throw Object.assign(new Error('请重新登录模型服务账户。'), { status: 401 })
       }
       return this.fetchImpl(`${DISTANCE_ORIGIN}/api/v1/workbench/trends`, {
-        redirect: 'error', signal: AbortSignal.timeout(12000),
-        headers: { Accept: 'application/json', Authorization: `Bearer ${session.data.access_token}` },
+        redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
+        headers: { Accept: onBoard ? 'application/x-ndjson' : 'application/json', Authorization: `Bearer ${session.data.access_token}` },
       })
     }
     const session = await this[newApiRequestInternal](input, { reuseAccess: true })
@@ -113,9 +114,11 @@ export class NewApiService extends Service {
       await response.body?.cancel()
       throw Object.assign(new Error('中转热点暂时不可用。'), { status: response.status === 401 ? 401 : 502 })
     }
-    const data = await response.json()
-    if (this.readAccount?.()?.id !== userId) throw Object.assign(new Error('当前账户已更换。'), { status: 409 })
-    if (!Array.isArray(data?.sources)) throw new Error('中转热点返回无效数据。')
+    const assertOwner = () => {
+      if (this.readAccount?.()?.id !== userId) throw Object.assign(new Error('当前账户已更换。'), { status: 409 })
+    }
+    const data = await readTrendBoards(response, board => { assertOwner(); onBoard?.(board) })
+    assertOwner()
     return data
   }
   passwordRef(id) {
@@ -245,7 +248,10 @@ export class NewApiService extends Service {
       const id = input.body?.userId
       if (!input.token || !Number.isSafeInteger(id) || id < 1) throw new Error('请登录后同步工作流。')
       return this.withSessionLock(id, async () => {
-        const { bearer, ...catalog } = await syncWorkflowAccount(this, input.token, id, input.body.preferCurrent ? (await this.ctx.credentials.resolve(credentialRef('DEEPIMAGE_NEWAPI_' + id)))?.value : undefined)
+        const currentKey = input.body.preferCurrent
+          ? input.body.currentKey || (await this.ctx.credentials.resolve(credentialRef('DEEPIMAGE_NEWAPI_' + id)))?.value
+          : undefined
+        const { bearer, ...catalog } = await syncWorkflowAccount(this, input.token, id, currentKey)
         const ref = credentialRef('DEEPOPERATION_WORKFLOW_' + id)
         if (bearer) await this.ctx.credentials.set(ref, bearer)
         else await this.ctx.credentials.unset(ref)
@@ -291,10 +297,10 @@ export class NewApiService extends Service {
           return { success: true, reusedAccess: true, data: { user: { id }, access_token: access.token,
             access_expires_at: access.expiresAt / 1000, remember_password: rememberPassword } }
         }
-        const { recoveredLogin, ...result } = await this.refreshSession(input, id, stored?.value)
+        const result = await this.refreshSession(input, id, stored?.value)
         if (result?.success !== false && result?.data?.access_token && this.readAccount?.()?.id === id) {
           result.data.remember_password = Boolean((await this.ctx.credentials.resolve(this.passwordRef(id)))?.value)
-          try { await this.refreshModelToken(id, result.data.access_token, force, recoveredLogin) }
+          try { await this.refreshModelToken(id, result.data.access_token, force, result.recoveredLogin) }
           catch (error) { if (force) result.data.model_token_error = error.message || '模型令牌刷新失败。' }
         }
         return result

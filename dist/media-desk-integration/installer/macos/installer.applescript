@@ -10,15 +10,7 @@ on run
         do shell script "test -x " & quoted form of (homeApp & "/Contents/Resources/runtime/cli/bin/dsh")
         set appPath to homeApp
       on error
-        set choice to button returned of (display dialog "没有在常用目录找到 DeepSeek Harness。可以从 DeepSeek 官网下载安装桌面版，或选择一个已有的应用。" buttons {"取消", "选择应用", "安装官方桌面版"} default button "安装官方桌面版" cancel button "取消" with title "安装 deepOperation")
-        if choice is "安装官方桌面版" then
-          set progress description to "正在下载安装官方 DeepSeek Harness…"
-          do shell script "/bin/sh " & quoted form of (resourcesPath & "get-harness.sh")
-          set progress description to ""
-          set appPath to homeApp
-        else
-          set appPath to POSIX path of (choose file with prompt "选择 DeepSeek Harness.app" of type {"com.apple.application-bundle"})
-        end if
+        set appPath to POSIX path of (choose file with prompt "请先安装官方 DeepSeek Harness。如果已经安装，请选择 DeepSeek Harness.app。" of type {"com.apple.application-bundle"})
       end try
     end try
     set profileCheck to "test -f \"${DSH_HOME:-$HOME/.dsh}/profiles/desktop/package.json\""
@@ -43,7 +35,7 @@ on run
         exit repeat
       end try
     end repeat
-    display dialog "安装器将准备插件、浏览器、视频画布和媒体工具。首次安装需要联网，请预留 3 GB 磁盘空间。" buttons {"取消", "开始安装"} default button "开始安装" cancel button "取消" with title "安装 deepOperation"
+    display dialog "安装器将准备插件、浏览器、视频画布和媒体工具。所有安装组件均已随包提供，请预留 6 GB 磁盘空间。" buttons {"取消", "开始安装"} default button "开始安装" cancel button "取消" with title "安装 deepOperation"
     set progress description to "正在安装 deepOperation…"
     set progress additional description to "请不要关闭安装器。"
     set progress total steps to 0

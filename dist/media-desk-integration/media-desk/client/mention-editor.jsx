@@ -94,7 +94,7 @@ function chip(row) {
 
 // Keep the browser in charge of text selection, composition and native edits.
 // Redraw only for external changes (picking a reference, pasting a template or restoring a draft).
-export const MentionEditor = React.forwardRef(function MentionEditor({value,rows,disabled,placeholder,onEdit,onSend,onMention,label}, ref) {
+export const MentionEditor = React.forwardRef(function MentionEditor({value,rows,disabled,placeholder,onEdit,onSend,onMention,label,multiline}, ref) {
   const root = React.useRef(null)
   const last = React.useRef([0,0])
   const caret = React.useRef(null)
@@ -110,6 +110,7 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     selection:remember,
     setSelectionRange(start,end=start) { select(root.current,start,end); last.current = [start,end] },
     moveAfterRender(at) { caret.current = at },
+    insertText(text) { const [a,b]=remember();replace(a,b,text) },
   }))
   function replace(start,end,addition) {
     const current = contents(root.current)
@@ -146,7 +147,13 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     onBlur={remember} onKeyUp={remember} onPointerUp={remember}
     onCompositionStart={() => {composing.current=true}} onCompositionEnd={event => {composing.current=false;sync(event,event.data)}}
     onInput={event => { if (!composing.current) sync(event,event.nativeEvent.data) }}
-    onPaste={event => {event.preventDefault(); const [a,b]=remember(); replace(a,b,event.clipboardData.getData('text/plain').replace(/[\uFFF9\uFFFB]/g,''))}}
+    onPaste={event => {
+      if(event.defaultPrevented)return
+      event.preventDefault()
+      const pasted = event.clipboardData.getData('text/plain')
+      const [a,b] = remember()
+      replace(a,b,pasted.replace(/[\uFFF9\uFFFB]/g,''))
+    }}
     onDrop={event => event.preventDefault()}
     onClick={event => { const button = event.target.closest('button'); if (button && !disabled) { const token = mentionToken(button.parentElement.dataset.mention); const at=contents(root.current).indexOf(token); if(at>=0) replace(at,at+token.length,''); root.current.focus() } }}
     onKeyDown={event => {
@@ -165,7 +172,7 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
       }
       if (event.key !== 'Enter') return
       event.preventDefault()
-      if (event.shiftKey) { const [a,b] = remember(); replace(a,b,'\n') }
+      if (multiline || event.shiftKey) { const [a,b] = remember(); replace(a,b,'\n') }
       else onSend()
     }}/>
 })

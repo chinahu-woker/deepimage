@@ -8221,6 +8221,18 @@ class L10nEn extends L10n {
   String get studioLoginTitle => 'Sign in to your workspace';
 
   @override
+  String get studioPrivacyAgree => 'I have read and agree to the';
+
+  @override
+  String get studioPrivacyPolicy => 'Privacy Policy';
+
+  @override
+  String get studioPrivacyRequired => 'Please read and agree to the Privacy Policy first.';
+
+  @override
+  String get studioPrivacyOpenFailed => 'Could not open the Privacy Policy. Check your network or browser settings.';
+
+  @override
   String get deepOperationRemoteMode => 'Remote computer mode';
 
   @override

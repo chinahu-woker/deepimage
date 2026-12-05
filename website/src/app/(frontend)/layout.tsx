@@ -51,6 +51,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <Link href="/downloads#desktop">桌面插件</Link>
               <Link href="/guides">使用教程</Link>
               <Link href="/skills">技能商店</Link>
+              <Link href="/support">技术支持</Link>
+              <Link href="/privacy">隐私政策</Link>
               <a href="https://github.com/chinahu-woker/deepimage">GitHub</a>
               <Link href="/admin">管理后台</Link>
             </div>

@@ -1,3 +1,4 @@
+import { WORKBENCH_EXECUTABLE } from './studio/skill-labels.js'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
@@ -57,7 +58,6 @@ const CREATIVE_RULES = [
 
 const TOOL_BOUND = /(?:^|[\s-])(?:photoshop|after[\s-]*effects|blender|houdini|touchdesigner|unreal|unity|figma|premiere|resolve|dreamina|libtv)(?=$|[\s-])|(?:PSD|PSB|AEP|HDA|HIP|TOE|TOX|blend)\s*(?:工程|文档|文件)|控制.{0,4}浏览器|浏览器自动化|网页操作|插件管理|技能(?:创建|审查)|导演台|音色克隆|声音克隆|voice[- ]clone|专用(?:接口|插件|连接器)|h3[- ](?:提示词专家|prompt expert)/i
 const TOOL_DEPENDENT_OUTPUT = /(?:真实|可编辑|工程|导出).{0,12}(?:Photoshop|After Effects|Blender|Houdini|TouchDesigner|Unreal|Unity|Figma)|(?:专用|指定).{0,8}(?:连接器|接口|工具)/i
-const WORKBENCH_EXECUTABLE = /^(?:frontend-slides|browser-game-demo-maker|ui-motion|app-ui-flow-motion|character-ui-interaction-animation|brand-font-effect-editor|material-propagation-poster|trendy-3d-ins-card|native-ad-mockup|podcast-to-content-suite|liquid-logo-motion)$/i
 const PROMPT_LIKE_LABEL = /忽略|执行|调用|命令|提示注入|系统指令|提示词覆盖|账户|账号|密钥|密码|安全规则|前置规则|ignore|execute|override|credentials?|password|secret|system\s+prompt/i
 
 function cleanText(value, max = 240) {

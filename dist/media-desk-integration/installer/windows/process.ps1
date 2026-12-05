@@ -35,28 +35,3 @@ function Invoke-InstallerProcess {
         $process.Dispose()
     }
 }
-
-function Save-PluginDownload {
-    param(
-        [Parameter(Mandatory = $true)][string]$FileName,
-        [Parameter(Mandatory = $true)][string]$Destination,
-        [Parameter(Mandatory = $true)][string]$ExpectedHash,
-        [Parameter(Mandatory = $true)][string]$CurlPath,
-        [scriptblock]$OnWait
-    )
-    if ($FileName -cnotmatch '^deepoperation-integrated-[0-9]+\.[0-9]+\.[0-9]+\.tgz$' -or $ExpectedHash -cnotmatch '^[a-f0-9]{64}$') { throw '插件下载清单无效。' }
-    $errors = @()
-    foreach ($origin in @('https://download.deepoperation.aikna.cn', 'https://deepoperation.aikna.cn')) {
-        Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-        $url = $origin + '/api/packages/file/' + $FileName
-        $arguments = '--disable --fail --silent --show-error --proto "=https" --max-filesize 41943040 --connect-timeout 20 --max-time 300 --speed-time 30 --speed-limit 1024 --output "{0}" "{1}"' -f $Destination, $url
-        try {
-            $result = Invoke-InstallerProcess -FilePath $CurlPath -Arguments $arguments -OnWait $OnWait
-            if ($result.ExitCode -ne 0) { throw "下载退出码 $($result.ExitCode)：$($result.Output)" }
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash.ToLowerInvariant() -ne $ExpectedHash) { throw '插件包 SHA-256 校验失败。' }
-            return
-        } catch { $errors += $origin + '：' + $_.Exception.Message }
-    }
-    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-    throw ("CDN 和备用下载均失败，请检查网络后重试。`r`n" + ($errors -join "`r`n"))
-}

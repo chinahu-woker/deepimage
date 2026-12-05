@@ -46,11 +46,17 @@ export function defaultSelection(ctx) {
 
 export function currentTextRoute(ctx, selection) {
   const owner = /^deepimage-newapi-([1-9]\d*)-(?:chat|responses|anthropic|gemini)$/.exec(selection?.provider)?.[1]
-  if (!owner) return selection
+  if (!selection) return selection
   const forms = ctx.get('settings')?.describe?.({ redactSecrets: true }) || []
   const providers = forms.find(form => form.ns === 'llm-pi-ai')?.value?.providers || {}
   const hasModel = profile => profile?.models?.some(model => model.id === selection.model)
   if (hasModel(providers[selection.provider])) return selection
+  const account = forms.find(form => form.ns === 'tool-media-generation')?.value?.newApiAccount
+  if (account?.modelSyncId) {
+    const provider = account.modelDetails?.[selection.model]?.providerId
+    return owner === String(account.id) && provider && hasModel(providers[provider]) ? { ...selection, provider } : null
+  }
+  if (!owner) return selection
   const next = Object.entries(providers).find(([, profile]) => profile?.apiKeyEnv === 'DEEPIMAGE_NEWAPI_' + owner &&
     [RELAY_ORIGIN, `${RELAY_ORIGIN}/v1`, `${RELAY_ORIGIN}/v1beta`].includes(profile.baseURL) && hasModel(profile))
   return next ? { ...selection, provider: next[0] } : selection
@@ -108,7 +114,7 @@ export async function callModel(ctx, { system, user, maxTokens = 4000, signal, o
       referenceImageUsed = content.length > 1
     }
     let text = ''
-    if (beforeStream) await beforeStream()
+    if (beforeStream) await beforeStream({provider:call.config.provider,model:call.config.model})
     for await (const chunk of call.stream({
       ...call.config,
       system: currentLang() === 'en' ? `${system}\n${ENGLISH_DIRECTIVE}` : system,

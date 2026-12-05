@@ -133,6 +133,7 @@ void main() {
     expect(find.byType(Composer).hitTestable(), findsOneWidget);
     expect(tester.widget<Composer>(find.byType(Composer)).placeholder, isNull);
     expect(find.text(appL10n.studioStartupComposeHint), findsNothing);
+    expect(find.byKey(const ValueKey('chat-history-loading')), findsNothing);
     expect(find.text('Saved question'), findsOneWidget);
     expect(find.text('Previous conversation'), findsOneWidget);
     final container = ProviderScope.containerOf(tester.element(screen));
@@ -187,7 +188,9 @@ void main() {
         ),
       );
       await pumpFrames(tester);
-      expect(find.byKey(const ValueKey('chat-history-loading')), findsOneWidget);
+      final historyLoader = find.byKey(const ValueKey('chat-history-loading'));
+      expect(tester.widget(historyLoader), isA<DoPageLoading>());
+      expect(find.descendant(of: historyLoader, matching: find.byType(FractionallySizedBox)), findsNothing);
       final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
       switch (failure) {
         case 'stopped':

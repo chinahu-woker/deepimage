@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
 import { link, lstat, mkdir, open, readdir, realpath, rm } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join, sep } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { itemMaterials, projectMaterialFile, turnMaterials } from './creative-materials.js'
@@ -290,7 +290,16 @@ async function saveLibraryAssets(store,body,request,rows,signal,turnTags) {
   if (request.name && (rows.length !== 1 || !validPart(request.name) || request.name.length > 85)) {
     throw failure('请为单个素材指定有效的名称。')
   }
-  const root=await rootFor(store,true)
+  if (request.folderPath && !validPath(request.folderPath)) {
+    throw failure('素材库目标文件夹路径无效。')
+  }
+  const baseRoot=await rootFor(store,true)
+  const root=request.folderPath ? join(baseRoot,...request.folderPath.split('/')) : baseRoot
+  if (request.folderPath) {
+    await mkdir(root,{recursive:true,mode:0o700})
+    const canonical=await realpath(root)
+    if (!canonical.startsWith(baseRoot + sep)) throw failure('素材库目标文件夹不可用。')
+  }
   const saved=[], errors=[]
   for (const row of rows) {
     signal?.throwIfAborted()

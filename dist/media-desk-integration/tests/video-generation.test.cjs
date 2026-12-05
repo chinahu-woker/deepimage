@@ -108,3 +108,92 @@ test('Harness 使用配置的文字模型写 H3 提示词，视频渠道收到�
   assert.equal(result.terminal, 'success')
   assert.equal(writes, 1)
 })
+
+test('同一成片并发检查只直连 OSS 一次，缓存附件，删除附件后重新下载', async t => {
+  const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path')
+  const { apply } = await import('../src/index.js')
+  const { provider, tools, ctx, config } = fixture()
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'deepoperation-video-'))
+  const file = path.join(temp, 'video.mp4')
+  t.after(() => fs.rm(temp, { recursive: true, force: true }))
+  provider.protocol = 'newapi-video'
+  const service = ctx.get()
+  ctx.get = () => service
+  const save = service.saveFileStream
+  service.saveFileStream = async args => { const ref = await save(args); await fs.writeFile(file, 'mock-video'); return ref }
+  service.fileHostPath = () => file
+  apply(ctx, config)
+  const url = 'https://dashscope-test.oss-accelerate.aliyuncs.com/movie.mp4?signature=fixture'
+  let downloads = 0
+  t.mock.method(global, 'fetch', async (target, init) => {
+    if (target === url) {
+      downloads++
+      assert.equal(new Headers(init.headers).has('authorization'), false)
+      assert.equal(init.redirect, 'error')
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return new Response('mock-video', { headers: { 'content-type': 'video/mp4' } })
+    }
+    assert.equal(target, 'https://example.com/v1/videos/existing')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-key')
+    return json({ status: 'completed', metadata: { url } })
+  })
+  const check = () => tools.get('check_video_task').execute({ provider: 'test', taskId: 'existing', wait: false }, { signal: new AbortController().signal })
+  await Promise.all([check(), check()]); await check()
+  assert.equal(downloads, 1)
+  await fs.unlink(file); await check()
+  assert.equal(downloads, 2)
+})
+
+test('旧版任务摘要缺少 OSS 地址时按任务归属查询完整回执', async t => {
+  const { apply } = await import('../src/index.js')
+  const { provider, tools, ctx, config } = fixture()
+  const relay = 'https://token.aikna.cn'
+  provider.protocol = 'newapi-video'
+  provider.endpoint = relay + '/v1/videos'
+  provider.statusEndpointTemplate = provider.endpoint + '/{taskId}'
+  apply(ctx, config)
+  const url = 'https://dashscope-test.oss-accelerate.aliyuncs.com/test.mp4'
+  const calls = []
+  t.mock.method(global, 'fetch', async (target, init) => {
+    calls.push(target)
+    const token = new Headers(init.headers).get('authorization')
+    if (target === url) {
+      assert.equal(token, null)
+      return new Response('video', { headers: { 'content-type': 'video/mp4' } })
+    }
+    assert.equal(token, 'Bearer fixture-key')
+    if (target === relay + '/v1/videos/test') return json({ id: 'test', status: 'completed' })
+    assert.equal(target, relay + '/v1/video/generations/test')
+    return json({ code: 'success', data: { task_id: 'test', platform: 'alibaba', status: 'SUCCESS', result_url: url } })
+  })
+  await tools.get('check_video_task').execute({ provider: 'test', taskId: 'test', wait: false }, { signal: new AbortController().signal })
+  assert.equal(calls.length, 3)
+})
+
+test('过期成片仅查中转缓存，命中返回附件，未命中停止轮询', async t => {
+  const { waitForVideoTask } = await import('../src/index.js')
+  const { provider, ctx } = fixture()
+  provider.protocol = 'newapi-video'
+  provider.statusEndpointTemplate = 'https://token.aikna.cn/v1/videos/{taskId}'
+  const url = 'https://dashscope-test.oss-cn-beijing.aliyuncs.com/test?Expires=100'
+  let cached = false
+  const paths = []
+  t.mock.method(global, 'fetch', async (target, init) => {
+    const request = new URL(target)
+    assert.equal(request.origin, 'https://token.aikna.cn')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-key')
+    paths.push(request.pathname)
+    if (request.pathname.endsWith('/content')) {
+      return cached ? new Response('fixture', { headers: { 'content-type': 'video/mp4' } }) : new Response(null, { status: 410 })
+    }
+    return json({ status: 'completed', metadata: { url } })
+  })
+  const opts = { ctx, provider, taskId: 'saved', timeoutMs: 1000, pollIntervalMs: 2, maxResponseBytes: 10000 }
+  const expired = await waitForVideoTask(opts)
+  assert.equal(expired.needsAttention, true)
+  assert.equal(expired.nextAction, undefined)
+  assert.equal(expired.status, 'completed')
+  cached = true
+  assert.equal((await waitForVideoTask(opts)).videoAttachment.attachmentId, 'file-id')
+  assert.deepEqual(paths, ['/v1/videos/saved', '/v1/videos/saved/content', '/v1/videos/saved', '/v1/videos/saved/content'])
+})

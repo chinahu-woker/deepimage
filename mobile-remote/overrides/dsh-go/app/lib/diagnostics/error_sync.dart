@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -79,12 +80,18 @@ class AppErrorSync {
   final pending = <Map<String, Object?>>[];
   final observed = <String>{};
   Timer? timer;
+  AppLifecycleListener? lifecycle;
+  bool get foreground => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   final _abort = Completer<void>();
   Future<void> writes = Future.value();
   void start() {
     ref.listen(studioAccountProvider, (_, next) => unawaited(account(next.value?.identity)));
     appErrorLog.revision.addListener(changed);
-    timer = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(flush()));
+    lifecycle = AppLifecycleListener(onStateChange: (state) {
+      timer?.cancel();
+      timer = null;
+      if (state == AppLifecycleState.resumed) unawaited(flush());
+    });
     unawaited(account(ref.read(studioAccountProvider).value?.identity));
   }
 
@@ -142,6 +149,15 @@ class AppErrorSync {
     observed.removeWhere((id) => !visible.contains(id));
     if (pending.length > 40) pending.removeRange(0, pending.length - 40);
     persist();
+    scheduleFlush();
+  }
+
+  void scheduleFlush() {
+    if (!consented || !foreground || pending.isEmpty || timer != null) return;
+    timer = Timer(const Duration(seconds: 30), () {
+      timer = null;
+      unawaited(flush());
+    });
   }
 
   void persist() {
@@ -159,7 +175,7 @@ class AppErrorSync {
 
   Future<void> flush() async {
     final current = owner;
-    if (!consented || loading || busy || current == null || pending.isEmpty || installId == null) return;
+    if (!consented || !foreground || loading || busy || current == null || pending.isEmpty || installId == null) return;
     busy = true;
     final rows = pending.take(8).toList();
     try {
@@ -179,6 +195,7 @@ class AppErrorSync {
       /* Keep the bounded outbox; retry on the next interval. */
     } finally {
       busy = false;
+      scheduleFlush();
     }
   }
 
@@ -187,6 +204,7 @@ class AppErrorSync {
     if (!_abort.isCompleted) _abort.complete();
     pending.clear();
     timer?.cancel();
+    lifecycle?.dispose();
     appErrorLog.revision.removeListener(changed);
   }
 }

@@ -10,6 +10,8 @@ import { CreativeRuns } from '../media-desk/src/creativeRuns.js'
 import { createCreativeVideoTools } from '../media-desk/src/creativeVideoTools.js'
 import { matchWorkflowRoute } from '../media-desk/src/creative-video-route.js'
 import { Toonflow } from '../media-desk/src/toonflow.js'
+import { StudioCanvasRuntime } from '../media-desk/src/studio/canvas-runtime.js'
+import { StudioCanvasChannel } from '../media-desk/src/studio/canvas-channel.js'
 import { projectMedia } from '../media-desk/src/project-board.js'
 import { fetchWorkflowDetail, validateInputs, workflowQuote } from '../src/comfyui.js'
 
@@ -460,16 +462,13 @@ test('successful workflow responses wait for delayed files and report a terminal
 })
 
 test('a workflow targets the submitting page even when duplicate views of the canvas are open', async () => {
-  const canvas = new Toonflow(tmpdir())
+  const canvas = Object.create(StudioCanvasRuntime.prototype)
   canvas.ready = {}
   const directory = join(tmpdir(), 'workspaces', 'project')
   const canvasId = '画布1.json'
-  canvas.call = async () => ({ workspaceRoot:join(tmpdir(), 'workspaces'), connections:[
-    { id:'other-frame', state:{ directory, canvasId } },
-    { id:'origin-frame', state:{ directory, canvasId } },
-    { id:'other-canvas', state:{ directory, canvasId:'画布2.json' } },
-  ] })
-  assert.deepEqual(await canvas.canvasTarget('project', canvasId, undefined, 'origin-frame'), { connectionId:'origin-frame', directory, canvasId })
+  canvas.files={migrate:async()=>{},directory:()=>directory};canvas.channel=new StudioCanvasChannel({})
+  for(const [id,value] of [['other-frame',canvasId],['origin-frame',canvasId],['other-canvas','画布2.json']])canvas.channel.connect('project',id,{canvasId:value})
+  assert.deepEqual(await canvas.canvasTarget('project', canvasId, undefined, 'origin-frame'), {projectId:'project', connectionId:'origin-frame', directory, canvasId })
   assert.equal((await canvas.canvasTarget('project', '画布2.json')).connectionId,'other-canvas')
   await assert.rejects(canvas.canvasTarget('project', canvasId, undefined, 'other-canvas'), /画布已切换/)
 })

@@ -1,0 +1,5 @@
+Creative-method references derived from JarvisHub, https://github.com/LYL1015/JarvisHub
+Revision: 6c0f123119d9ffe1a6bae5140721f0b84ea3bbaa
+License: Apache-2.0 (see LICENSE.txt).
+Original skill bodies are retained as reference material in methods.json.
+The deepOperation adapter supplies its own Harness roles, project tools, billing approvals and editing workflows.

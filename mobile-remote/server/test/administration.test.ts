@@ -139,3 +139,14 @@ test('mobile search configuration is authenticated and grants cannot authorize m
   await s.repository.saveConfig(1,{searchEnabled:false})
   assert.equal((await s.request('/api/v1/mobile/web/search','POST',{query:'test'},{bearer:config.value.token})).response.status,503)
 })
+
+test('honeypot inspection requires a current administrator and starting requires same-origin CSRF',async t=>{
+  const s=await setup(t), path='/api/admin/v1/honeypot'
+  assert.equal((await s.request(path)).response.status,401)
+  assert.equal((await s.request(path+'/start','POST')).response.status,401)
+  await s.login()
+  assert.equal((await s.request(path+'/start','POST',undefined,{csrf:false})).response.status,403)
+  assert.equal((await s.request(path+'/start','POST',undefined,{origin:'https://example.invalid'})).response.status,403)
+  s.demote()
+  assert.equal((await s.request(path)).response.status,403)
+})

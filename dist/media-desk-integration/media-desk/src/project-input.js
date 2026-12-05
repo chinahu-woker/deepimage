@@ -126,12 +126,27 @@ const roughCutCommand = new RegExp([
   String.raw`(?:\s*[，,]?\s*(?:(?:并|然后)?\s*(?:用|在|打开|进)\s*FreeCut\s*(?:里|中)?\s*(?:打开|继续剪辑|剪辑)?|(?:不用|无需|不要)生成新视频))*$`,
 ].join(''),'i')
 
+const naturalCutModifier = '(?:产品|软件|应用|品牌|功能|操作|演示|介绍|宣传|开箱|教程|口播|实拍|桌面|这段|这条|这个|这份|当前|现有|上传|本地)'
+const naturalCutTarget = String.raw`(?:这[段条个份些]?|该|本|我的)?(?:${naturalCutModifier}的?\s*){0,3}(?:视频|录屏|短片|成片|素材|片段)`
+const naturalCutCommand = new RegExp([
+  String.raw`^(?:直接\s*)?(?:粗剪|剪辑)(?:一下|一版|成片)?(?:\s*(?:(?<selection>${cutSelection})|${naturalCutTarget}))?$`,
+  String.raw`|^(?:直接\s*)?(?:对|给|为)\s*(?:(?<targetSelection>${cutSelection})|${naturalCutTarget})\s*(?:做|进行)?(?:一下|一版|一份|个)?(?:粗剪|剪辑)$`,
+].join(''), 'i')
+
 export function roughCutIntent(message) {
-  const command = message.trim().replace(/^@[\s\S]{1,800}?(?=\s*(?:把|将|用|给|直接))/,'').trim()
-    .replace(REQUEST_PREFIX,'').replace(/[。！!]+$/,'').trim()
+  const trimmed = message.trim()
+  if (trimmed.startsWith('/')) return
+  const strippedLeadingMention = trimmed.replace(
+    /^@[\s\S]{1,800}?(?=\s*(?:(?:请|麻烦)?(?:帮我|给我)|请|麻烦|我想(?:要)?|我要|把|将|用|使用|给|为|对|直接|粗剪|剪辑|剪成|拼接|合并))/i,
+    ''
+  ).trim()
+  const command = strippedLeadingMention.replace(REQUEST_PREFIX,'').replace(/[。！!]+$/,'').trim()
   if (QUESTION.test(command) || /[？?]|^先别|^先不要|^取消|(?:别|暂不|不要|无需|不用|请勿)\s*(?:直接)?(?:粗剪|剪辑|剪成|拼接|合并|合成)/.test(command)) return
-  const request = roughCutCommand.exec(command) || roughCutCommand.exec(command.replace(/@[\s\S]{1,800}$/,'').trim())
+  const strippedTrailingMention = command.replace(/@[\s\S]{1,800}$/,'').trim()
+  const request = roughCutCommand.exec(command) || roughCutCommand.exec(strippedTrailingMention)
   if (request) return request.groups.selection ? 'selection' : 'materials'
+  const natural = naturalCutCommand.exec(command) || naturalCutCommand.exec(strippedTrailingMention)
+  if (natural) return (natural.groups.selection || natural.groups.targetSelection) ? 'selection' : 'materials'
   const english = /^(?:cut|assemble|join|combine|stitch)\s+(?:the\s+)?(selected|these|attached|referenced)\s+(?:video(?:\s+clip)?|clip)s?\s+into\s+(?:a|one)\s+(?:rough cut|timeline|video)(?:\s+in\s+FreeCut)?\.?$/i.exec(command)
   if (english) return english[1].toLowerCase() === 'selected' ? 'selection' : 'materials'
 }
@@ -177,10 +192,11 @@ export function creativeTaskProgressIntent(message) {
   }
 }
 
-export function resolveProjectInput(value, { skill, catalog = [], materials = [], models } = {}) {
+export function resolveProjectInput(value, { skill, catalog = [], materials = [], models, beatDesign = false } = {}) {
   let body = value.trim()
-  if (creativeQuestionEnding(body) || creativeTaskProgressIntent(body) || creativeSkillDraftIntent(body) || roughCutIntent(body)) return {mode:'assistant',body,skill:null}
-  if (creativeBatchIntent(body)) return {mode:'assistant',body,skill}
+  if (creativeQuestionEnding(body) || creativeTaskProgressIntent(body) || creativeSkillDraftIntent(body)) return {mode:'assistant',body,skill:null}
+  if (roughCutIntent(body)) return {mode:beatDesign ? 'brief' : 'assistant',body,skill:null}
+  if (creativeBatchIntent(beatDesign ? body.replace(/^(?:(?:请|帮我|给我)\s*)*批量\s*/, '') : body)) return {mode:beatDesign ? 'brief' : 'assistant',body,skill}
   const instruction = body.replace(REQUEST_PREFIX, '')
   const slash = /^\/([^\s:：，,]+)(?:[\s:：，,]+|$)/.exec(instruction)
   const invocationPrefix = /^(?:使用|调用|用)\s*/
@@ -236,15 +252,15 @@ export function resolveProjectInput(value, { skill, catalog = [], materials = []
   const sameStyleVideo = !command && skill?.kind !== 'workflow' && referenceVideo && !QUESTION.test(requestText) &&
     !requestsVideoScript(requestText) && requestText.split(/[，,。！？；;\n]/).some(part => !/(?:不要|不用|暂不|先别|不必|don't|do not)/i.test(part) && REMAKE_RESULT.test(part))
   const workflowRequest = /comfyui|工作流/i.test(requestText)
-  if (skill?.kind !== 'workflow' && !workflowRequest && (audioProductionIntent(body) || !command && (imageVideoIntent(requestText) || imageSetIntent(requestText)))) return {mode:'assistant',body,skill}
+  if (skill?.kind !== 'workflow' && !workflowRequest && (audioProductionIntent(body) || !command && (imageVideoIntent(requestText) || imageSetIntent(requestText)))) return {mode:beatDesign ? 'brief' : 'assistant',body,skill}
   const analysisRequest = workflowRequest || analysisPurpose(requestText)
   const directMedia = !/分镜|脚本|初稿|图文/i.test(named) && /(?:生成|渲染|制作|合成|绘制|来一张|画|配音|朗读).{0,24}(?:图片|参考图|海报|视频|音频|配音|语音|封面)|(?:generate|render|create).{0,24}(?:image|video|audio)/i.test(named)
   if ((!sameStyleVideo || workflowRequest) && !command && skill?.kind !== 'workflow' && body && (analysisRequest || directMedia && (models?.image || models?.video || models?.audio || /直接|用.{1,60}(?:生成|渲染|制作|合成|绘制)|(?:生成|制作).{0,20}(?:图片|参考图|音频|配音)/.test(named)))) {
-    return { mode:'assistant', body, skill }
+    return { mode:beatDesign && !workflowRequest && (directMedia || materials.length) ? 'brief' : 'assistant', body, skill }
   }
   let mode = skill?.kind === 'workflow' ? skill.id : 'assistant'
   if (sameStyleVideo && !workflowRequest) mode = 'reference'
-  else if ((linkOnly || shared || (douyin && attached && !QUESTION.test(instruction))) && (!skill || skill.id === 'deepoperation-douyin')) mode = 'reference'
+  else if ((linkOnly || shared || (douyin && attached && !QUESTION.test(instruction))) && !skill) mode = 'reference'
   if (!sameStyleVideo && !skill && (videoScriptLink(body) || (hasReference && requestsVideoScript(body)))) mode = 'assistant'
   else if (!skill && !QUESTION.test(instruction)) {
     const request = link && !link.start ? body.slice(link.end).replace(/^[\s:：，,]+/, '').replace(REQUEST_PREFIX, '') : (shared ? direction : named)

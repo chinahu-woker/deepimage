@@ -1,3 +1,4 @@
+import { syncDramaAssets } from './drama-assets.js'
 // 首次打开时的示例数据。全部带 sample 标记，界面上有一键清空入口。
 import { currentLang, normalizeLang } from './i18n.js'
 import { linkProjectTurn } from './project-chat.js'
@@ -117,6 +118,14 @@ export function migrateState(state) {
   // 加入英文之前的数据都是中文示例
   if (state.sampleLang === undefined) state.sampleLang = 'zh'
   if (state.sampleLang === 'en') stashChineseLeftovers(state)
+  for (const item of state.items) if (item.dramaPipeline && item.videoProject && !item.dramaPipeline.assetsMigrated) {
+    syncDramaAssets(item)
+    const drama = item.dramaPipeline
+    if (drama.script) drama.scriptRevision ||= 'legacy-script-' + item.id
+    if (drama.bible) drama.bibleRevision ||= 'legacy-bible-' + item.id
+    if (item.videoProject.shots?.length && drama.script && drama.bible) drama.storyboardRevision ||= 'legacy-storyboard-' + item.id
+    item.dramaPipeline.assetsMigrated = true
+  }
   linkLegacyReviewPosts(state)
   return migratePresets(state)
 }

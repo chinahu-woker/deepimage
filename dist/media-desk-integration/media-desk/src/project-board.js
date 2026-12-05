@@ -1,4 +1,29 @@
 // Project items own the content. The canvas owns the positions and connections.
+import { formatDramaScriptText } from './drama-script-text.js'
+
+export function shotLayoutPosition(index, totalShots, groups) {
+  if (Array.isArray(groups) && groups.length) {
+    const groupIdx = groups.findIndex(g => Array.isArray(g?.shotNumbers) && g.shotNumbers.includes(index + 1))
+    if (groupIdx >= 0) {
+      const group = groups[groupIdx]
+      const inGroup = Math.max(0, group.shotNumbers.indexOf(index + 1))
+      const col = inGroup % 3
+      const row = Math.floor(inGroup / 3)
+      const maxRowsInPrevPair = Math.max(2, Math.ceil((groups[groupIdx - (groupIdx % 2)]?.shotNumbers?.length || 6) / 3))
+      return {
+        x: 440 + col * 420 + (groupIdx % 2) * 1460,
+        y: Math.floor(groupIdx / 2) * (maxRowsInPrevPair * 420 + 180) + row * 400,
+      }
+    }
+  }
+  if (totalShots <= 6) return { x: 440, y: index * 380 }
+  const groupIdx = Math.floor(index / 6)
+  const inGroup = index % 6
+  const col = inGroup % 3
+  const row = Math.floor(inGroup / 3)
+  return { x: 440 + col * 420 + (groupIdx % 2) * 1420, y: Math.floor(groupIdx / 2) * 900 + row * 400 }
+}
+
 export function productionArtwork(item) {
   const p = item.production
   return [
@@ -82,9 +107,23 @@ export function projectBoard(item, graph) {
       voice: asset.voice, meta: ({ running: '正在生图', pending: '等待生图', failed: '生图失败' })[asset.status] || '待生图', action: 'art:' + asset.target })
   }
   const docs = [{ key: 'brief', legacy: { x: 0, y: 0 }, native: graph.textNode, title: '创作简报', kind: 'document', body: item.body, action: 'materials' }]
-  const script = item.drafts?.script?.text
+  const drama = item.dramaPipeline
+  const script = item.drafts?.script?.text || formatDramaScriptText(drama?.script) || drama?.script?.logline
+  const kindLabel = kind => kind === 'character' ? '角色' : kind === 'prop' ? '道具' : '场景'
+  for (const asset of project.visualDesign?.assets || []) {
+    const assetNode = graph.assetNodes?.[asset.id]
+    docs.push({
+      key: 'visual-asset-' + asset.id,
+      ...(assetNode && { native: assetNode }),
+      title: `${kindLabel(asset.kind)} · ${asset.name}`,
+      kind: assetNode ? 'image' : 'document',
+      body: asset.description,
+      action: 'assets',
+      meta: asset.versions?.length ? `${asset.versions.length} 个定妆版本` : '项目资产文件夹',
+    })
+  }
   const article = item.production?.article
-  if (script) docs.push({ key: 'script', title: '视频脚本', kind: 'document', body: script, action: 'script' })
+  if (script) docs.push({ key: 'script', ...(graph.scriptNode && { native: graph.scriptNode }), title: '视频脚本', kind: 'document', body: script, action: 'script' })
   if (item.drafts?.article?.text) docs.push({ key: 'articleDraft', title: '文章草稿', kind: 'document', body: item.drafts.article.text, action: 'articleDraft' })
   if (article || item.production?.status === 'running') docs.push({ key: 'article', title: item.production.format === 'post' ? '图文稿' : '创作稿件', kind: 'document', body: article || '正在撰写…', action: 'article' })
   if (project.characters) docs.push({ key: 'characters', title: '角色设定', kind: 'document', body: project.characters, action: 'characters' })
@@ -95,7 +134,7 @@ export function projectBoard(item, graph) {
       if (section === refs) targets.materials ||= id
       if (card.materialTarget) targets[card.materialTarget] = id
       if (section === docs) targets.documents ||= id
-      if (card.action !== 'materials') targets[card.action] = id
+      if (card.action !== 'materials') targets[card.action] ||= id
     })
     top += Math.ceil(section.length / 2) * 360 + (section.length ? 60 : 0)
   }
@@ -106,8 +145,9 @@ export function projectBoard(item, graph) {
     const start = cards.length
     const title = `第 ${index + 1} 镜`
     const action = 'shot:' + index
-    const x = Math.floor(index / 6) % 2 * 1520
-    const y = (Math.floor(index / 12) * 6 + index % 6) * 400
+    const pos = shotLayoutPosition(index, shots.length, drama?.groups)
+    const x = pos.x
+    const y = pos.y
     const description = [
       [shot.shot, shot.seconds && shot.seconds + ' 秒'].filter(Boolean).join(' · '),
       shot.visual || shot.prompt, shot.voice && '口播：' + shot.voice,
@@ -127,17 +167,25 @@ export function projectBoard(item, graph) {
       legacyVideoOutputs[oldOutput] = source
       targets[oldOutput] = source
     }
-    if (project.storyboardGrouping && source) {
+    if (!drama?.groups?.length && project.storyboardGrouping && source) {
       const members = cards.slice(start).map(card => card.id)
       if (project.storyboardGrouping === 'together' && groups.length) groups[0].members.push(...members)
       else groups.push({ label: project.storyboardGrouping === 'together' ? '分镜' : title, members })
     }
   })
+  if (drama?.groups?.length) {
+    for (const group of drama.groups) {
+      const members = group.shotNumbers.flatMap(number => [targets['shot:' + (number - 1)],targets['shot-video:' + (number - 1)]].filter(Boolean))
+      if (members.length) groups.push({label:group.scene + ' · ' + group.range,members})
+    }
+  }
   targets.materials ||= targets.documents
+  targets.assets ||= targets.characters || targets.documents
   targets.draft = targets.script || targets.article || targets.documents
   targets.article ||= targets.documents
   targets.script ||= targets.documents
   targets.video = targets['shot:0'] || targets.documents
+  targets.deliveries ||= graph.deliveryNode || targets['shot-video:' + Math.max(0, shots.length - 1)] || targets.video
   return { directory: graph.directory, canvasId: graph.canvasId, itemId: item.id, cards, targets, groups, legacyVideoOutputs }
 
 }

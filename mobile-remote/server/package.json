@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@dsh-remote/protocol": "file:../upstream/ds-harness-remote/packages/protocol",
+    "ip2region": "4.0.1",
     "pg": "^8.16.0",
     "saxes": "6.0.0",
     "ws": "^8.21.3",

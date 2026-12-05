@@ -1,5 +1,6 @@
-import { projectAssetRequest } from '../src/project-asset-intent.js'
+import { mergeProjectActivity } from './project-activity.js'
 import { librarySaveIntent } from '../src/asset-library-intent.js'
+import { rememberProjectOpen } from './project-open-time.js'
 import { workflowTemplateIntent } from '../src/workflow-template-intent.js'
 import { workflowChainFollowupIntent, workflowChainIntent } from '../src/workflow-chain-intent.js'
 import { workflowComposeIntent } from '../src/workflow-compose-intent.js'
@@ -17,7 +18,7 @@ const BASE = 'media-desk/'
 
 let snapshot = {
   state: null, model: null, modelOk: null, modelError: null, canUndo: false, error: null,
-  view: 'home', contentPost: null, mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null, insightsSection: 'metrics', planningDestination: null,
+  view: 'home', contentPost: null, mode: 'scatter', focusId: null, sheetOrigin: null, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null, insightsSection: 'metrics', planningDestination: null,
   live: {}, projectChats: {}, videoDrafts: {}, creativeDrafts: {}, settings: null, settingsOpen: false, gatewayRequest: null, loginReturn: null, thinking: false, thinkingItemId: null, toast: null, capture: null, dialog: null,
   retainedProjectEditors: {},
 }
@@ -41,12 +42,13 @@ export function useDesk(selector) {
   return React.useSyncExternalStore(subscribe, () => selector(snapshot))
 }
 
-export async function request(path, body) {
-  const res = await fetch(BASE + path, body === undefined ? { headers: { 'x-media-desk-lang': lang() } } : {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-media-desk-lang': lang() }, body: JSON.stringify(body),
+export async function request(path, body, { signal } = {}) {
+  const res = await fetch(BASE + path, body === undefined ? { signal, headers: { 'x-media-desk-lang': lang() } } : {
+    signal, method: 'POST', headers: { 'content-type': 'application/json', 'x-media-desk-lang': lang() }, body: JSON.stringify(body),
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw Object.assign(new Error(data.error || t('请求失败（{status}）', { status: res.status })), { status: res.status })
+  signal?.throwIfAborted()
+  if (!res.ok) throw Object.assign(new Error(data?.error || t('请求失败（{status}）', { status: res.status })), { status: res.status })
   return data
 }
 
@@ -70,15 +72,29 @@ export function report(err) {
   toast(err.message || String(err), { error: true })
 }
 
-export async function loadDesk() {
+let deskLoad
+
+export function loadDesk() {
+  deskLoad ??= readDesk().finally(() => { deskLoad = undefined })
+  return deskLoad
+}
+
+async function readDesk() {
+  setDesk({ error: null })
+  const signal = AbortSignal.timeout(10_000)
   try {
     // 先读设置拿到语言偏好，示例数据按这个语言返回
-    const settings = await request('settings')
+    const settings = await request('settings', undefined, { signal })
+    if (typeof settings?.language !== 'string') throw new Error(t('未能读取工作台设置。'))
     setLanguagePreference(settings.language)
-    const data = await request('state')
+    const data = await request('state', undefined, { signal })
+    if (!Array.isArray(data?.state?.items)) throw new Error(t('未能读取创作项目。'))
     setDesk({ settings, state: data.state, model: data.model, modelOk: data.modelOk, modelError: data.modelError, canUndo: data.canUndo, error: null })
   } catch (err) {
-    setDesk({ error: err.message })
+    const error = signal.aborted ? t('读取工作台数据超时。')
+      : err.status === 401 ? t('工作台登录已失效，请使用调试启动地址重新打开。')
+        : err.message
+    setDesk({ error })
   }
 }
 
@@ -115,9 +131,10 @@ export async function undo() {
 }
 
 export function openItem(id, origin = null) {
+  if(id && snapshot.focusId !== id)rememberProjectOpen(id)
   setDesk(current => ({
     focusId: id, sheetOrigin: origin, projectChatDestination:null,projectChatPin:null,projectCanvasDestination:null,
-    ...(current.focusId !== id ? { chatQuote: null, studioDock: false } : {}),
+    ...(current.focusId !== id ? { chatQuote: null, studioDock: true } : {}),
   }))
 }
 
@@ -205,7 +222,8 @@ export async function saveSettings(payload) {
 }
 
 export async function openToonflowView(view) {
-  const { url: address } = await request('toonflow/start', {})
+  const { url: address, embedded } = await request('toonflow/start', {})
+  if (embedded) return window.location.href
   const url = new URL(address, window.location.href)
   url.searchParams.set('parentOrigin', window.location.origin)
   url.searchParams.set('theme', document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light')
@@ -216,6 +234,7 @@ export async function openToonflowView(view) {
 export async function fetchModels() {
   return request('models')
 }
+
 
 export async function testImage(payload) {
   try {
@@ -289,7 +308,17 @@ function activitySignature(activity) {
 function pollProjectChat(id, threadId, key, observers) {
   let stopped = false
   let timer
+  let polling = false
+  let refreshPending = false
+  function refresh() {
+    clearTimeout(timer)
+    if (polling) refreshPending = true
+    else void poll()
+  }
   async function poll() {
+    if (stopped) return
+    polling = true
+    refreshPending = false
     const observing = [...observers]
     const before = snapshot
     const cursor = data=>conversationCursor(data.state?.chat.filter(row=>inConversation(row,id,threadId)) || [])
@@ -312,11 +341,12 @@ function pollProjectChat(id, threadId, key, observers) {
       if (stopped) return
       const current = snapshot
       const latest = cursor(current)
-      if (previous === current.projectChats[key] && latest.after === after && latest.count === count &&
-          before.projectChatPin === current.projectChatPin) {
+      if (latest.after === after && latest.count === count && before.projectChatPin === current.projectChatPin) {
         const patch = {}
-        if (activitySignature(data.activity) !== activitySignature(previous) || JSON.stringify(data.activity) !== JSON.stringify(previous)) {
-          patch.projectChats = { ...current.projectChats, [key]: data.activity }
+        const currentActivity = current.projectChats[key]
+        const merged = mergeProjectActivity(currentActivity, data.activity, previous, true)
+        if (activitySignature(merged) !== activitySignature(currentActivity) || JSON.stringify(merged) !== JSON.stringify(currentActivity)) {
+          patch.projectChats = { ...current.projectChats, [key]: merged }
         }
         const item = state => state?.items.find(row => row.id === id)
         if ((data.chat || data.item) && current.state && item(current.state) === item(before.state)) {
@@ -325,27 +355,44 @@ function pollProjectChat(id, threadId, key, observers) {
         }
         if (Object.keys(patch).length) setDesk(patch)
       }
-      const chat = data.chat || before.state?.chat || []
+      const chat = snapshot.state?.chat || []
       for (const observer of observing) {
-        if (observers.has(observer)) observer.onPoll?.(data.activity, chat)
+        if (observers.has(observer)) observer.onPoll?.(snapshot.projectChats[key] || data.activity, chat)
       }
     } catch { /* A transient disconnect leaves the host in charge of the queue. */ }
-    if (!stopped) timer = setTimeout(poll, snapshot.projectChats[key]?.active || snapshot.thinkingItemId === id ? 600 : 2000)
+    finally {
+      polling = false
+      if (!stopped) timer = setTimeout(poll, refreshPending ? 0
+        : snapshot.projectChats[key]?.opening || snapshot.projectChats[key]?.active || snapshot.projectChats[key]?.studioRun || snapshot.thinkingItemId === id ? 600 : source?.readyState === 1 ? 15000 : 2000)
+    }
   }
   let source
   if (typeof EventSource === 'function' && id) {
     try {
       const streamParams = new URLSearchParams({ id, threadId: threadId || 'main' })
       source = new EventSource('/media-desk/chat/stream?' + streamParams)
+      source.addEventListener('reply', event => {
+        if (stopped) return
+        try {
+          const frame = JSON.parse(event.data)
+          const current = snapshot.projectChats[key]
+          if (typeof frame.text !== 'string' || !current?.active || frame.id !== current.active.id ||
+              frame.epoch !== current.epoch || !Number.isSafeInteger(frame.revision) || frame.revision <= current.revision) return
+          const activity = {...current,revision:frame.revision,active:{...current.active,replyText:frame.text}}
+          setDesk({projectChats:{...snapshot.projectChats,[key]:activity}})
+        } catch { /* Polling reconciles missed stream frames. */ }
+      })
       source.addEventListener('activity', event => {
         if (stopped) return
         try {
           const live = JSON.parse(event.data)
           const current = snapshot
-          const prev = current.projectChats[key] || {}
-          const merged = { ...prev, active: live.active, waiting: live.waiting, steering: live.steering }
+          if (!Array.isArray(live.waiting) || !Number.isSafeInteger(live.revision)) return
+          const prev = current.projectChats[key]
+          const merged = mergeProjectActivity(prev, live)
           if (JSON.stringify(merged) !== JSON.stringify(prev)) {
             setDesk({ projectChats: { ...current.projectChats, [key]: merged } })
+            refresh()
           }
         } catch { /* Ignore malformed stream frame; polling remains active. */ }
       })
@@ -413,13 +460,11 @@ export async function updateQueuedChat(focusId, command) {
   const key = chatKey(focusId, command.threadId)
   const previous = snapshot.projectChats[key]
   const activity = await request('chat/queue', { focusId, ...command })
-  if (previous === snapshot.projectChats[key]) {
-    setDesk(s => ({ projectChats: { ...s.projectChats, [key]: { ...previous, ...activity } } }))
-  }
+  setDesk(s => ({ projectChats: { ...s.projectChats, [key]: mergeProjectActivity(s.projectChats[key], activity, previous) } }))
 }
 
 export async function sendChat(text, { creative = false, turn, tags, workflow, references, mentionOffsets, materials, projectId, threadId, delivery, steerOf,
-  source, resumeFrom, briefReplyTo, editorial, workbench = false, onDispatch } = {}) {
+  source, resumeFrom, briefReplyTo, editorial, workbench = false, onDispatch, onRejected } = {}) {
   if (snapshot.thinking && !delivery) return false
   const { view } = snapshot
   const focusId = workbench ? undefined : projectId ?? snapshot.focusId
@@ -434,13 +479,21 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
   const offsets = Object.fromEntries(Object.entries(mentionOffsets || {}).map(([id, offset]) => [id, offset + shift]))
   const turnTags = [...(tags || []), ...(references || []).map(row => materialTag(row, echoed, offsets))]
   const body = { message, focusId: focusId ?? undefined, threadId, creative, shotReference, turn, workflow, editorial, workbench }
+  if (source?.replayMessageId) {
+    body.replayMessageId=source.replayMessageId
+    if(source.regenerateOf)body.regenerateOf=source.regenerateOf
+  }
   if (briefReplyTo) body.briefReplyTo = briefReplyTo
   if (creative && !progressQuery && references) {
     body.materialIds = references.map(row => row.id)
     if (mentionOffsets) body.mentionOffsets = Object.fromEntries(Object.entries(offsets).map(([id, offset]) => [id, offset - (echoed.length - message.length)]))
   }
   const canvas = snapshot.activeProjectCanvas
-  const editor = creative && !progressQuery && !source && !workflow && !resumeFrom && canvas?.itemId === focusId && canvas.editor
+  const editor = creative && !progressQuery && (!source || source.timeline) && !workflow && !resumeFrom && canvas?.itemId === focusId && canvas.editor
+  if (source?.timeline && (!editor || editor.editorId!==source.timeline.editorId || canvas.canvasId!==source.canvasId)) {
+    toast(t('请回到原剪辑页后重新发送。'),{error:true})
+    return false
+  }
   if (editor && (!canvas.connectionId || !editor.revision)) {
     toast(t('当前剪辑页正在连接，请稍后重新发送。'), { error:true })
     return false
@@ -448,9 +501,8 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
   const imageOutputs = source?.selectedMediaOutputs ?? canvas?.selectedMediaOutputs
   const composition = !editor && creative && !workflow && !resumeFrom && workflowComposeIntent(message)
   const photoTurn = !composition && !editor && creative && !workflow && !resumeFrom && canvasPhotoIntent(message,
-    canvas?.selectedNodeIds?.length === 1 && imageOutputs?.some(row=>row.outputs.some(output=>output.dataType === 'IMAGE')))
+    (source ? source.selectedNodeIds : canvas?.selectedNodeIds)?.length === 1 && imageOutputs?.some(row=>row.outputs.some(output=>output.dataType === 'IMAGE')))
   const librarySave = !editor && creative && !workflow && !resumeFrom && librarySaveIntent(message)
-  const assetTurn = !composition && !librarySave && !photoTurn && !editor && creative && !workflow && !resumeFrom && projectAssetRequest(text)
   if (creative && focusId && canvas?.itemId === focusId) body.canvasId = canvas.canvasId
   if (source?.canvasId) body.canvasId = source.canvasId
   if (body.canvasId && canvas?.itemId === focusId && canvas.canvasId === body.canvasId && canvas.connectionId) {
@@ -459,15 +511,14 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
       editorId:editor.editorId, sessionId:editor.sessionId, revision:editor.revision,
     }
     const cutSelected = roughCutIntent(message) === 'selection'
-    const selected = progressQuery ? undefined : source ? source.selectedNodeIds ?? (cutSelected ? canvas.selectedNodeIds : undefined) : canvas.selectedNodeIds
-    if (!assetTurn && Array.isArray(selected)) body.selectedNodeIds = selected
-    if (!editor && !assetTurn && selected?.length === 1) {
+    const selected = progressQuery ? undefined : source ? source.selectedNodeIds ?? (cutSelected && !source.replayMessageId ? canvas.selectedNodeIds : undefined) : canvas.selectedNodeIds
+    if (Array.isArray(selected)) body.selectedNodeIds = selected
+    if (!editor && selected?.length === 1) {
       const versionId = source ? source.selectedVersionId : canvas.selectedMediaOutputs?.find(row=>row.nodeId === selected[0])?.versionId
       if (typeof versionId === 'string' && /^[\w.-]{1,128}$/.test(versionId)) body.selectedVersionId = versionId
     }
-    const canvasReference = !editor && storyboardCanvasSource(message)
-    const savedSelection = source?.selectedNodeIds && (cutSelected || photoTurn || composition || canvasReference && source.selectedMediaOutputs)
-    const mediaOutputs = savedSelection ? source.selectedMediaOutputs : canvas.selectedMediaOutputs
+    const canvasReference = !editor && (storyboardCanvasSource(message) || /@画布选区/.test(message))
+    const mediaOutputs = source?.selectedMediaOutputs ?? canvas.selectedMediaOutputs
     if (!editor && Array.isArray(selected) && Array.isArray(mediaOutputs) &&
         (composition?.selection || librarySave || canvasReference || cutSelected || photoTurn)) {
       const selectedIds = new Set(selected)
@@ -475,7 +526,11 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
       if (observed.length === selectedIds.size) body.selectedMediaOutputs = observed
     }
   }
-  if (source?.selectedNodeIds?.length && !body.connectionId) {
+  if (/@画布选区/.test(message) && !body.selectedNodeIds?.length) {
+    toast('请先在画布框选素材。',{error:true})
+    return false
+  }
+  if ((source?.selectedNodeIds?.length || source?.replayMessageId && source.canvasId) && !body.connectionId) {
     toast(t('请回到原画布后重新发送。'),{error:true})
     return false
   }
@@ -514,9 +569,9 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
   if (delivery) {
     const previous = snapshot.projectChats[key]
     const edit = body.timeline && holdProjectEditor(focusId,threadId,body.timeline.sessionId)
-    const accepted = (activity,full = false) => {
+    const accepted = activity => {
       undelivered.delete(key)
-      setDesk(s => ({ ...(previous === s.projectChats[key] && { projectChats: { ...s.projectChats, [key]: full ? activity : { ...previous, ...activity } } }),
+      setDesk(s => ({ projectChats: { ...s.projectChats, [key]: mergeProjectActivity(s.projectChats[key], activity, previous) },
         ...(quote && s.chatQuote === quote && { chatQuote: null }) }))
       edit?.follow({turnId:body.turnId})
       return true
@@ -530,10 +585,10 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
         const recovered = await request('chat/activity?id=' + encodeURIComponent(focusId) + '&threadId=' + encodeURIComponent(threadId || 'main')).catch(() => null)
         if (recovered && (recovered.activity.active?.id === body.turnId ||
             recovered.activity.waiting.some(row => row.id === body.turnId) || findTurnAnswer(recovered.chat, focusId, body.turnId, threadId))) {
-          return accepted(recovered.activity,true)
+          return accepted(recovered.activity)
         }
         edit?.follow({turnId:body.turnId,uncertain:true})
-      } else edit?.release()
+      } else { edit?.release(); onRejected?.() }
       report(error)
       return false
     }
@@ -566,7 +621,7 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
           runActions(answer.actions || [])
           if (answer.roughCut?.fromHome || answer.fromImageSetHome || answer.fromWorkbench && answer.creativeAudioProductionId) {
             openItem(answer.itemId)
-            setDesk({studioDock:true})
+            setDesk({ studioDock:true })
           }
         }
         return { state: snapshot.state, answer }

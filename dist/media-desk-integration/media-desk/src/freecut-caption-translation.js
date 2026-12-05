@@ -20,19 +20,31 @@ function toLanguage(value) {
 
 export function captionTranslationRequest(message,command) {
   if (!captionsWord.test(command) || !translationWord.test(command) && !bilingualWord.test(command)) return
-  if (/^(?:(?:请|帮我|只|仅|先)\s*)*(?:看看|看一下|查看|如何|怎么|说明|解释|评估|检查|列出|建议|哪些|先别|暂不)|[？?]|(?:不要|不用|无需|不需要|不想|别|暂时不|取消)[^。；;，,]{0,18}(?:翻译|翻成|字幕|双语)|\b(?:how|do not|don't|explain|review)\b|等我确认再(?:翻译|生成)|确认后再(?:翻译|生成)/i.test(command)) return
+  const polite = /(?:能不能|可不可以|可以|能否|能|麻烦|请)[^。；;，,？?]{0,6}(?:帮我|帮忙|给我|替我)/.test(command)
+  const noBilingual = /(?:不要|不用|无需|不需要|不想|别|不)[^。；;，,]{0,4}双语/.test(command)
+  if (noBilingual && !translationWord.test(command)) return
+  if (/^(?:(?:请|帮我|只|仅|先)\s*)*(?:看看|看一下|查看|如何|怎么|说明|解释|评估|检查|列出|建议|哪些|先别|暂不)|(?:不要|不用|无需|不需要|不想|别|暂时不|取消)[^。；;，,]{0,18}(?:翻译|翻成|字幕)|\b(?:how|do not|don't|explain|review)\b|等我确认再(?:翻译|生成)|确认后再(?:翻译|生成)/i.test(command) || !polite && /[？?]/.test(command)) return
   if (!translationWord.test(command) && !/(?:加|生成|添加|制作|转换|做|出|输出|改(?:为|成)|\b(?:generate|create|make|add)\b)[^。；;，,]{0,25}(?:双语|字幕|bilingual|captions?|subtitles?)/i.test(command)) return
   const clipped = /^(?:给|为|把|将)\s*[「“『"][^」”』"]+[」”』"]/u.exec(message)
   const instruction = clipped ? message.slice(clipped[0].length) : message
-  const bilingual = bilingualWord.test(command) || /保留原文|原文一起|字幕.{0,8}上下两行|\bkeep the original\b/i.test(command)
+  const bilingual = !noBilingual && (bilingualWord.test(command) || /保留原文|原文一起|字幕.{0,8}上下两行|\bkeep the original\b/i.test(command))
   const abbreviated = /([中英日韩法德西葡俄泰越])\s*(?:文|语)?\s*(?:[和与、/+–-]\s*)?([中英日韩法德西葡俄泰越])\s*(?:文|语)?\s*(?:的)?双语/.exec(instruction)
   const targets = [...instruction.matchAll(/(?:翻译(?:成|为|到)|[翻译](?:成|为)|目标(?:语言)?(?:是|为|用|[:：])|\b(?:into|to)\s+)\s*[「“『"]?([a-z]{2,24}(?:-[a-z0-9]{2,8})*|[\p{Script=Han}]{1,12})/giu)]
-  const targetCodes = new Set(targets.map(([,target])=>toLanguage(target?.replace(/(?:的?字幕|双语|(?:并|加上|保留|和).*?)$/,''))))
+  const targetCodes = new Set()
+  for (const [,target] of targets) {
+    const resolved = (target ?? '').replace(/(?:的?字幕|双语|[吗么呢吧啊呀]|(?:并|加上|保留).*)$/,'').split(/[和与及跟、/+]/).map(toLanguage).filter(Boolean)
+    if (resolved.length) for (const code of resolved) targetCodes.add(code)
+    else targetCodes.add(undefined)
+  }
   if (targetCodes.size > 1) return {reply:'请分别发送不同译文语言的字幕任务。'}
   const [targetCode] = targetCodes
-  const mentions = Object.entries(captionLanguages).map(([label,code])=>({code,
+  const negated = /(?:不要|不用|无需|不需要|不想|别|不翻|不含|不带|除了|除去)[^。；;，,]{0,6}$/
+  // 被否定的语言、以及“把/从 X 翻译”中的源语言都不算目标。
+  const mentions = Object.entries(captionLanguages).map(([label,code])=>({code,label,
     at:/^[a-z]/.test(label) ? command.search(new RegExp(`\\b${label}\\b`,'i')) : command.indexOf(label),
-  })).filter(({at})=>at >= 0).sort((a,b)=>a.at - b.at)
+  })).filter(({at,label})=>at >= 0 && !negated.test(command.slice(Math.max(0,at - 8),at)) &&
+    !(/^(?:的?(?:字幕|台词|原声|对白)?)(?:翻译|翻成|译成|翻为|译为)/.test(command.slice(at + label.length)) || /从\s*$/.test(command.slice(Math.max(0,at - 3),at))))
+    .sort((a,b)=>a.at - b.at)
   const explicitPair = [...new Set(mentions.map(({code})=>code))]
   const pair = bilingual && (abbreviated ? [languagePairs[abbreviated[1]],languagePairs[abbreviated[2]]]
     : !targets.length && explicitPair.length === 2 ? explicitPair : undefined)

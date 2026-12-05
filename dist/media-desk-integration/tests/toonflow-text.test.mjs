@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Settings } from '../media-desk/src/settings.js'
+import { modelInfo } from '../media-desk/src/ai.js'
 import { streamChat, textCatalog, translateChat } from '../media-desk/src/toonflow-text.js'
 
 function response() {
@@ -25,6 +27,35 @@ test('uses configured model metadata and reports unavailable catalogs', async ()
   assert.equal(model.maxOutputTokens, 2048)
   await assert.rejects(textCatalog({ get: () => null }, settings), /不可用/)
   await assert.rejects(textCatalog({ get: () => ({ ...llm, listModels: async () => { throw new Error('offline') } }) }, settings), /无法读取任何文字模型服务商/)
+})
+
+test('a full sync clears stale workspace defaults and excludes host-only routes from the canvas and Agent', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'full-model-sync-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'settings.json')
+  await writeFile(file, JSON.stringify({ shotCount: 12, modelDefaults: { text: { provider: 'direct', model: 'retired' }, video: 'ark-seedance', image: 'newapi:7:image:cover' } }))
+  const providerId = 'deepimage-newapi-7-chat'
+  const account = { id: 7, modelSyncId: 'first', modelDetails: { chat: { providerId }, cover: { endpoints: ['image-generation'] } } }
+  const store = new Settings(root, null, () => account)
+  const providers = { [providerId]: { models: [{ id: 'chat' }] } }
+  const services = {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers } }, { ns: 'tool-media-generation', value: { newApiAccount: account } }] },
+    llm: { listProviders: async () => [{ id: providerId }, { id: 'direct' }], listModels: async () => [{ id: 'chat' }, { id: 'retired' }] },
+    agentDefaultModel: { currentSelection: () => ({ provider: providerId, model: 'chat' }) },
+  }
+  const ctx = { get: name => services[name] }
+  assert.deepEqual((await textCatalog(ctx, store, account)).map(row => row.model), ['chat'])
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual(saved.modelDefaults, { text: null, image: 'newapi:7:image:cover', audio: '', video: '' })
+  assert.equal(saved.shotCount, 12)
+  assert.equal(modelInfo(ctx, { provider: 'direct', model: 'retired' }), null)
+  assert.equal(modelInfo(ctx).provider, providerId)
+  delete providers[providerId]
+  account.modelSyncId = 'empty'
+  account.modelDetails = {}
+  assert.deepEqual((await textCatalog(ctx, store, account)).map(row => row.provider).filter(Boolean), [])
+  assert.equal((await store.readRaw()).modelDefaults.image, '')
+  assert.equal(modelInfo(ctx), null)
 })
 
 test('an unavailable provider does not hide models from other providers', async () => {

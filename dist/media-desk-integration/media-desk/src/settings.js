@@ -1,9 +1,10 @@
 // 工作台设置。密钥和内容数据分开存放，文件权限 600，也不会返回给浏览器。
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { tr } from './i18n.js'
 
-export const MAX_STORYBOARD_SHOTS = 60
+export const MAX_STORYBOARD_SHOTS = 120
 
 const DEFAULTS = {
   image: { baseUrl: '', model: '', apiKey: '', size: '1536x1024', quality: '', extra: '' },
@@ -23,21 +24,57 @@ function clamp(value, min, max, fallback) {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback
 }
 
+// Both the generation adapter and workspace settings edit the same file.
+const pendingSettings = new Map()
+function withSettingsFile(file, fn) {
+  const task = (pendingSettings.get(file) || Promise.resolve()).catch(() => {}).then(fn)
+  pendingSettings.set(file, task)
+  return task.finally(() => { if (pendingSettings.get(file) === task) pendingSettings.delete(file) })
+}
+
+function syncedPreferences(value, account) {
+  const details = account.modelDetails
+  const textRoute = choice => {
+    const provider = details[choice?.model]?.providerId
+    return provider ? { provider, model: choice.model } : null
+  }
+  value.modelDefaults.text = textRoute(value.modelDefaults.text)
+  value.assistant = textRoute(value.assistant) || { provider: '', model: '' }
+  for (const [kind, endpoint] of Object.entries({ image: 'image-generation', video: 'openai-video', audio: 'audio-speech' })) {
+    const prefix = `newapi:${account.id}:${kind}:`
+    const id = value.modelDefaults[kind]
+    if (!id?.startsWith(prefix) || !details[id.slice(prefix.length)]?.endpoints?.includes(endpoint)) value.modelDefaults[kind] = ''
+  }
+  value.modelSyncId = account.modelSyncId
+}
+
 export class Settings {
-  constructor(root, imageAdapter) {
+  constructor(root, imageAdapter, activeCatalog) {
+    this.activeCatalog = activeCatalog
     this.imageAdapter = imageAdapter
     this.file = join(root, 'settings.json')
     this.value = null
   }
 
-  async readRaw() {
+  readRaw() {
+    return withSettingsFile(this.file, () => this.load())
+  }
+
+  async load() {
     // 每次都读文件：桌面版和 Web 版可能同时运行
+    let exists = true
     try {
       const saved = JSON.parse(await readFile(this.file, 'utf8'))
       this.value = { ...DEFAULTS, ...saved, image: { ...DEFAULTS.image, ...saved.image }, assistant: { ...DEFAULTS.assistant, ...(saved.assistant ?? {}) }, modelDefaults: { ...DEFAULTS.modelDefaults, ...(saved.modelDefaults ?? {}) } }
     } catch (err) {
       if (err.code !== 'ENOENT') throw err
+      exists = false
       this.value = structuredClone(DEFAULTS)
+    }
+    const account = this.activeCatalog?.()
+    if (account?.modelSyncId && account.modelDetails && this.value.modelSyncId !== account.modelSyncId) {
+      syncedPreferences(this.value, account)
+      if (exists) await this.save(this.value)
     }
     return this.value
   }
@@ -50,7 +87,12 @@ export class Settings {
 
   /** 空密钥表示不修改，clearKey 才会删除。 */
   async update(patch) {
-    const current = await this.readRaw()
+    await withSettingsFile(this.file, () => this.applyPatch(patch))
+    return this.read()
+  }
+
+  async applyPatch(patch) {
+    const current = await this.load()
     const next = structuredClone(current)
     const image = patch.image ?? {}
     for (const key of ['model', 'size', 'quality']) {
@@ -102,12 +144,15 @@ export class Settings {
     if (['auto', 'zh', 'en'].includes(patch.language)) next.language = patch.language
     if (patch.shotCount !== undefined) next.shotCount = clamp(patch.shotCount, 0, MAX_STORYBOARD_SHOTS, current.shotCount)
     if (['auto', 'fixed'].includes(patch.shotCountMode)) next.shotCountMode = patch.shotCountMode
-    const tmp = `${this.file}.${process.pid}.tmp`
+    await this.save(next)
+  }
+
+  async save(next) {
+    const tmp = `${this.file}.${randomUUID()}.tmp`
     await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
     await chmod(tmp, 0o600)
     await rename(tmp, this.file)
     this.value = next
-    return this.read()
   }
 }
 
@@ -118,5 +163,6 @@ export function imageReady(settings) {
 /** 发给浏览器的版本：只告诉它有没有密钥和末四位。 */
 export function publicSettings(settings) {
   const { apiKey, ...image } = settings.image
-  return { ...settings, image: { ...image, hasKey: Boolean(apiKey), keyHint: apiKey ? apiKey.slice(-4) : '' }, imageReady: imageReady(settings) }
+  const { modelSyncId, ...visible } = settings
+  return { ...visible, image: { ...image, hasKey: Boolean(apiKey), keyHint: apiKey ? apiKey.slice(-4) : '' }, imageReady: imageReady(settings) }
 }

@@ -14442,6 +14442,30 @@ abstract class L10n {
   /// **'登录工作台'**
   String get studioLoginTitle;
 
+  /// No description provided for @studioPrivacyAgree.
+  ///
+  /// In zh, this message translates to:
+  /// **'我已阅读并同意'**
+  String get studioPrivacyAgree;
+
+  /// No description provided for @studioPrivacyPolicy.
+  ///
+  /// In zh, this message translates to:
+  /// **'《隐私政策》'**
+  String get studioPrivacyPolicy;
+
+  /// No description provided for @studioPrivacyRequired.
+  ///
+  /// In zh, this message translates to:
+  /// **'请先阅读并同意隐私政策。'**
+  String get studioPrivacyRequired;
+
+  /// No description provided for @studioPrivacyOpenFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法打开隐私政策，请检查网络或浏览器设置。'**
+  String get studioPrivacyOpenFailed;
+
   /// No description provided for @deepOperationRemoteMode.
   ///
   /// In zh, this message translates to:

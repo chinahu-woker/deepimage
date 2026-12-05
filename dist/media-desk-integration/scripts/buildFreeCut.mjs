@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync,rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -333,6 +333,9 @@ patch('src/features/timeline/stores/timeline-settings-store.ts', [
     '    markDirty: () => set(state => ({ isDirty: true, dirtyRevision: state.dirtyRevision + 1 })),'],
 ])
 patch('src/features/editor/components/toolbar.tsx', [
+  ["import { useNavigate } from '@tanstack/react-router'", "import { useNavigate } from '@tanstack/react-router'\nimport { useProjectStore } from '@/features/timeline/deps/projects'"],
+  ['  project,\n  onSave,', '  project: originalProject,\n  onSave,'],
+  ['  const navigate = useNavigate()', '  const currentMetadata = useProjectStore(state => state.currentProject?.id === projectId ? state.currentProject.metadata : undefined)\n  const project = { ...originalProject, ...currentMetadata }\n  const navigate = useNavigate()'],
   ["import { useTranslation } from 'react-i18next'", "import { useTranslation } from 'react-i18next'\nimport { i18n } from '@/i18n'\nimport { workbenchEmbedded } from '@/workbenchMode'"],
   ['function formatProjectDuration(seconds: number): string {', `function formatProjectDuration(seconds: number): string {
   if (i18n.language === 'zh') {
@@ -934,7 +937,7 @@ patch('src/features/timeline/components/timeline-content.tsx', [
   ["import { useTranslation } from 'react-i18next'", "import { useTranslation } from 'react-i18next'\nimport { i18n } from '@/i18n'"],
 ])
 patch('vite.config.ts', [
-  ['  lint: {', "  base: '/freeCut/',\n  lint: {"],
+  ['  lint: {', "  base: '/media-desk/freeCut/',\n  lint: {"],
   ["import { fileURLToPath } from 'node:url'", "import { fileURLToPath } from 'node:url'\nimport { localizeFreeCut } from './localizeFreeCut.mjs'"],
   ['[react(), tailwindcss(), serviceWorkerVersionPlugin()]', '[localizeFreeCut(), react(), tailwindcss(), serviceWorkerVersionPlugin()]'],
   ['    sourcemap: true,', '    sourcemap: false,'],
@@ -967,4 +970,11 @@ if (existsSync(target)) {
 }
 mkdirSync(dirname(target), { recursive: true })
 renameSync(candidate, target)
+const integrated=resolve(plugin,'media-desk/toonflow/freeCutDist')
+const integratedCandidate=integrated+'.pending'
+rmSync(integratedCandidate,{recursive:true,force:true})
+cpSync(built,integratedCandidate,{recursive:true})
+rmSync(integrated+'.previous',{recursive:true,force:true})
+if(existsSync(integrated))renameSync(integrated,integrated+'.previous')
+renameSync(integratedCandidate,integrated)
 console.log('FreeCut bundled in ' + target)

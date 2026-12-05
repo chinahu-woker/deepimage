@@ -1,3 +1,22 @@
+import { fingerprint } from './studio/repository.js'
+import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
+import {canvasTaskRows,abandonCanvasTask} from './studio/canvas-task-queue.js'
+import { styleCover } from './style-cover-catalog.js'
+import { studioSkillExamples, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
+import { WorkspaceStore } from './db/workspace-store.js'
+import { CanvasEngine } from './engine/canvas-engine.js'
+import { routeUnifiedV2 } from './v2-routes.js'
+import { StudioService } from './studio/service.js'
+import { StudioCanvasRuntime } from './studio/canvas-runtime.js'
+import { registerStudioTools } from './studio/tools.js'
+import { isPaidDeskAction, isCardConfirmedPaidAction } from './studio/paid-actions.js'
+import { dramaLipSync } from './drama-lip-sync.js'
+import { renderDramaPackaging } from './drama-packaging.js'
+import { captureDirectorReference, openShotDirector, readDramaWorkspace, updateDramaAsset, updateDramaMemory } from './drama-workspace.js'
+import { listLibraryProjectAssetFolders, syncCanvasProjectFolders } from './canvas-project-folders.js'
+import { runDramaAutopilot } from './drama-autopilot.js'
+import { approveDramaStage, invalidateDramaShots } from './creative-drama-pipeline.js'
+import { authorizeDramaBudget, autoRetryDrama, runDramaRender } from './drama-render.js'
 import { CreativeRuns, creativeDeliveryOptions, creativeShotRevisionIntent, creativeShotTake, creativeSoundtrackRequest, creativeSourceRevision, creativeVideoIntent, soundtrackMentioned, videoBriefOptions } from './creativeRuns.js'
 import { chatVideoGeneration, creativeTaskOverview, recoverWorkflowGeneration, replyToCreativeTaskProgress, savedWorkflowGeneration } from './creative-task-overview.js'
 import { creativePlanFollowup, failedShotCorrection, failedShotPlanTarget, maskMentions, planHistoryIntent, readPlanMentions, replyToCreativePlan, replyToPlanHistory, shotGenerationRequest, shotGenerationSelection } from './creative-plan-chat.js'
@@ -52,6 +71,7 @@ import { FreeCutDeliveryExports } from './freecut-delivery-exports.js'
 import { namedShots, projectStoryboard } from './storyboard-editor.js'
 import { usesAuxiliaryCanvas } from './storyboard-structure.js'
 import { planningProfile, currentTopicRecommendation } from './editorial-profile.js'
+import { originalQuestion, replayMessage } from './project-message-replay.js'
 import { materialTag } from './material-mention.js'
 import { creativeQuestionEnding, creativeSkillDraftIntent, creativeTaskProgressIntent, findReferenceLink, roughCutIntent, storyboardCanvasSource } from './project-input.js'
 import { projectAssetRequest } from './project-asset-intent.js'
@@ -59,7 +79,9 @@ import { isAnalysisModel } from './relay-models.js'
 import { randomUUID } from 'node:crypto'
 import { ProjectTurnQueue } from './project-turn-queue.js'
 import { deliveryImagePreview, indexCanvasPreviews, indexLibraryPreviews, materialPreview } from './material-preview.js'
-import { createHarnessDelegate, explicitHarness } from './harness-delegate.js'
+import { createStudioAgent } from './studio/creative-agent.js'
+import { createHarnessSessions } from './harness-sessions.js'
+import { explicitHarness } from './harness-delegate.js'
 import { bindHarnessTurn } from './harness-sessions.js'
 import { canvasMaterials, pinSelectedCanvasMedia, visibleMaterial, workflowFileLimit, workflowMimes } from './workflow-materials.js'
 import { REFERENCE_LIMITS } from '../../src/reference-limits.js'
@@ -90,7 +112,7 @@ import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
 import { publicSettings, Settings, imageReady, MAX_STORYBOARD_SHOTS } from './settings.js'
 import { activeStyle, activeWritingRules, normalizeStyle, stylePrompts } from './style.js'
 import { StyleSamples } from './style-samples.js'
-import { canvasMediaOutput, canvasMediaProgress, Toonflow } from './toonflow.js'
+import { canvasMediaOutput, canvasMediaProgress } from './toonflow.js'
 import { createVideoStoryboard } from './video-storyboard.js'
 import { generationInstructions, planSoundEffectChanges, soundEffectShots } from './creative-effect-plan.js'
 import { wantsSoundEffects } from './creative-effect-cues.js'
@@ -101,7 +123,7 @@ import { creativeMaterialContext, isGenerationMaterial, itemMaterials, listCreat
 import { chooseImageProvider, creativeChatTurn } from './creative-chat.js'
 import { createChatTurnRouter } from './creative-router.js'
 import { failedVideoRequest, runCanvasAgent, selectedNodeRun } from './canvas-agent.js'
-import { loadProjectCreativeSkill, setProjectCreativeSkill } from './creative-skills.js'
+import { getProjectCreativeSkill, loadProjectCreativeSkill, resolveProjectSkillChoice, setProjectCreativeSkill } from './creative-skills.js'
 import { creativeSkillFromRun, draftCreativeSkill, saveCreativeSkill } from './creative-skill-author.js'
 import { isVideoMaterialUrl, readVideoMaterial } from './video-material.js'
 import { extractDocumentText } from './document-text.js'
@@ -148,6 +170,8 @@ async function readJson(req) {
     throw Object.assign(new Error(tr('请求不是有效的 JSON')), { status: 400 })
   }
 }
+
+Object.assign(MIME,{'.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation','.svg':'image/svg+xml','.zip':'application/zip'})
 
 /** 支持 Range，视频才能正常拖动和循环。 */
 async function sendFile(req, res, file, staticType) {
@@ -243,20 +267,8 @@ async function resolveTurn(ctx, store, desk, input, loadCreativeSkill) {
     models[kind] = id
     tags.push({ key:kind, text:id })
   }
-  let creativeSkill, styleId
-  if (input.skill != null) {
-    const { kind, id } = input.skill
-    if (typeof id !== 'string' || !id || id.length > 250) throw invalid('所选技能无效。')
-    if (kind === 'skill') {
-      creativeSkill = await loadCreativeSkill({ creativeSkillName: id })
-      tags.push({ key: 'skill', text: creativeSkill.label || '/' + creativeSkill.name })
-    } else if (kind === 'style') {
-      const style = (await store.read()).styles?.find(row => row.id === id && row.sourceSkill?.mode !== 'catalog')
-      if (!style) throw invalid('所选技能或风格不可用，请重新选择。')
-      styleId = style.id
-      tags.push({ key: 'skill', text: style.name })
-    } else throw invalid('所选技能无效。')
-  }
+  const {creativeSkill, styleId, tag} = await resolveProjectSkillChoice(input.skill, store, loadCreativeSkill)
+  if (tag) tags.push({key:'skill', text:tag})
   return { models, tags, creativeSkill, styleId }
 }
 
@@ -282,14 +294,19 @@ async function captureChatSelection(canvas, id, canvasId, connectionId, selected
       if (reference.photo && !reference.outputs?.[0]?.outputs?.some(row=>row.id === 'image' && row.dataType === 'IMAGE')) {
         throw new Error('原图版本尚未同步，请重新选中这张图片后发送。')
       }
-      const mediaIds = ids.filter(nodeId=>!reference.shotIds?.has(nodeId))
+      // Support mixed or non-media canvas selections (e.g. textNode, unrendered shot/asset nodes, director3dNode) under @画布选区:
+      const pinnedOutputNodeIds = new Set((reference.outputs || []).map(row => row.nodeId))
+      const mediaIds = reference.pinned
+        ? ids.filter(nodeId => pinnedOutputNodeIds.has(nodeId))
+        : ids.filter(nodeId=>!reference.shotIds?.has(nodeId))
+      const nonMediaSelectedIds = reference.pinned ? ids.filter(nodeId => !pinnedOutputNodeIds.has(nodeId)) : []
       if (reference.editing && mediaIds.length && !reference.outputs) throw new Error('所选视频的版本尚未同步，请重新选中后发送。')
       if (reference.library && !reference.outputs) throw new Error('所选素材的版本尚未同步，请重新选中后发送。')
       if (reference.kinds && mediaIds.length && !reference.outputs) throw new Error(`所选${reference.kinds.includes('audio') ? '音频' : '画布素材'}的版本尚未同步，请重新选中后发送。`)
       if (!reference.editing && mediaIds.length > REFERENCE_LIMITS.media) throw new Error('选中的参考素材最多 12 个节点，请缩小选区。')
       const savedOutputs = reference.outputs && new Map(reference.outputs.map(node=>[node.nodeId,node.outputs]))
       const fields = reference.library ? ['type','label','outputs','data']
-        : savedOutputs && !reference.photo ? ['type','label'] : ['type','label','outputs']
+        : savedOutputs && !reference.photo && !reference.pinned ? ['type','label'] : ['type','label','outputs']
       const dataKeys = reference.library ? ['workflowHistoryActiveId','workflowOutputId','videoHistoryActiveId'] : undefined
       const outputs = new Map()
       for (let start=0; start<mediaIds.length; start+=20) {
@@ -302,6 +319,10 @@ async function captureChatSelection(canvas, id, canvasId, connectionId, selected
         } while (cursor)
       }
       if (mediaIds.some(nodeId=>!outputs.has(nodeId))) throw new Error('发送时选中的素材节点已变化，请重新选择。')
+      if (reference.pinned && mediaIds.length && (reference.outputs || []).some(row => mediaIds.includes(row.nodeId) && row.outputs.some(output =>
+          outputs.get(row.nodeId)?.outputs?.[output.id]?.value?.url !== output.path))) {
+        throw new Error('发送前所选素材版本已变化，请重新框选。')
+      }
       const imageNode = reference.photo && outputs.get(ids[0])
       if (reference.photo && !['remote-imageNode','remote-imageGenerationNode'].includes(imageNode?.type)) {
         throw new Error('请选择图片或图片生成节点。')
@@ -314,10 +335,42 @@ async function captureChatSelection(canvas, id, canvasId, connectionId, selected
       const mediaNodes = mediaIds.map(nodeId=>savedOutputs ? {...outputs.get(nodeId),outputs:Object.fromEntries(savedOutputs.get(nodeId).map(
         ({id,dataType,path})=>[id,{dataType,value:{url:path}}]))} : outputs.get(nodeId))
       if (mediaNodes.some(node=>node.truncated?.some(field=>field.path?.[0] === 'outputs'))) throw new Error('选中节点的素材输出太多，请选用具体的图片或视频节点。')
-      const storyboardMaterials = await pinSelectedCanvasMedia(reference.store,reference.item,target,mediaNodes,reference.kind,
-        {editing:reference.editing,library:reference.library,keepBinding:reference.keepBinding,
-          selectedKinds:reference.kinds,includeVisuals:reference.includeVisuals})
-      return {canvasId:target.canvasId,connectionId:target.connectionId,nodes:ids.map(id=>({id})),storyboardMaterials,...(imageNode && {imageNode}),
+      const storyboardMaterials = mediaNodes.length
+        ? await pinSelectedCanvasMedia(reference.store,reference.item,target,mediaNodes,reference.kind,
+          {editing:reference.editing,library:reference.library,keepBinding:reference.keepBinding,analysis:reference.pinned,
+            selectedKinds:reference.kinds,includeVisuals:reference.includeVisuals})
+        : []
+      const spatialNodes = []
+      if (nonMediaSelectedIds.length) {
+        for (let start = 0; start < nonMediaSelectedIds.length; start += 20) {
+          const {details} = await canvas.call('getCanvasNodes',{
+            nodeIds:nonMediaSelectedIds.slice(start,start+20),
+            fields:['type','label','data'],
+            dataKeys:['prompt','deskPrompt'],
+          },target).catch(() => ({}))
+          for (const node of details?.nodes || []) {
+            let textSnippet
+            if (node.type === 'remote-textNode') {
+              const content = await canvas.call('nodeTools',{nodeId:node.id,name:'node:getText',args:{offset:0,limit:3000}},target).catch(() => null)
+              textSnippet = content?.details?.text?.slice(0,3000)
+            }
+            spatialNodes.push({
+              id:node.id,
+              type:node.type,
+              label:node.label || '',
+              ...(node.data?.prompt && {prompt:String(node.data.prompt).slice(0,1500)}),
+              ...(textSnippet && {text:textSnippet}),
+            })
+          }
+        }
+        if (spatialNodes.length + mediaNodes.length === 0) throw new Error('发送时选中的画布节点已变化，请重新框选。')
+      }
+      const bySummaryId = new Map([
+        ...mediaNodes.map(n => [n.id, { id: n.id, type: n.type, label: n.label }]),
+        ...spatialNodes.map(n => [n.id, n]),
+      ])
+      return {canvasId:target.canvasId,connectionId:target.connectionId,nodes:ids.map(id => bySummaryId.get(id) || {id}),
+        storyboardMaterials,...(spatialNodes.length && {spatialNodes}),...(imageNode && {imageNode}),
         ...(reference.library && {libraryScope:{purpose:'save-library',kind:reference.kind}}),
         storyboardScope:{kind:reference.kind,kinds:reference.kinds,includeVisuals:reference.includeVisuals,
           audioRole:reference.audioRole,selectedShots:Boolean(reference.shotIds)}}
@@ -456,6 +509,7 @@ async function chatGenerations(state, item, chat, canvas) {
 function readCreativeTasks(desk,state,scope) {
   return creativeTaskOverview(state,{
     ...scope,
+    listCanvasTasks:desk.studio?.canvasApi ? item=>canvasTaskRows(desk.studio,item.id) : undefined,
     readGenerations:(item,rows)=>chatGenerations(state,item,rows,desk.toonflow),
     listExports:(item,messages)=>desk.freeCutDeliveryExports?.list(item,messages),
     photoEditStatus:edit=>desk.canvasPhotoEdits.publicStatus(edit),
@@ -479,12 +533,54 @@ function guidedRequest(body, parent, job) {
   return request
 }
 
+function startsStudioProject(body) {
+  return !body.focusId && (body.creative === true ||
+    body.workbench === true && /创作|生成|制作|广告|短剧|海报|PPT|宣传视频|剪辑|分镜|脚本/i.test(body.message || ''))
+}
+
 async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, harness, workflowRunner, submit = false, nativeCaller) {
+  if (body.creative && body.message?.length > MAX_PROJECT_MESSAGE) throw Object.assign(new Error(MESSAGE_LIMIT_ERROR), {status:400})
+  if (body.turn?.skill != null) await resolveProjectSkillChoice(body.turn.skill, store, loadCreativeSkill)
+  if (desk.studio && !nativeCaller && startsStudioProject(body)) {
+    const turnId = body.turnId ?? randomUUID()
+    if (typeof body.message !== 'string' || !body.message.trim() || !/^[a-f0-9-]{36}$/i.test(turnId)) {
+      throw Object.assign(new Error('项目消息无效。'), {status:400})
+    }
+    const creationRequestId = 'studio-home:' + turnId
+    const start = body.projectStart || {}
+    const title = start.title || body.message.trim().slice(0,54)
+    const materials = body.materials || []
+    const requestHash = fingerprint([body.message,title,start.url,materials,body.workflow,body.turn])
+    const repository = desk.studio.repository
+    const {project} = await store.mutate('新建统一创作项目', state => {
+      const existing = state.items.find(item => item.creationRequestId === creationRequestId)
+      if (existing) {
+        if (existing.creationRequestHash && existing.creationRequestHash !== requestHash)
+          throw Object.assign(new Error('这条发送请求的内容已经改变。'), {status:409})
+        return {project:existing}
+      }
+      const result = applyOps(state,[{op:'add_item',kind:'video',title,body:body.message,materials,url:start.url,videoIntent:body.workflow}])
+      if (!result.receipts[0]) throw Object.assign(new Error(result.errors?.[0] || '创建项目失败。'), {status:400})
+      const project = state.items.find(item => item.id === result.receipts[0].target)
+      project.creationRequestId = creationRequestId
+      project.creationRequestHash = requestHash
+      const sources = new Set([project.url,...(project.materials || []).map(asset => asset.src)].filter(Boolean))
+      const attachments = itemMaterials(project).filter(row => sources.has(row.src))
+      const opening = {focusId:project.id,creative:true,threadId:'main',turnId,message:body.message,
+        turn:body.turn,workflow:body.workflow,selectedNodeIds:[],materialIds:attachments.map(row => row.id)}
+      return {project,opening}
+    }, {undoable:false,onWorkspaceCommit:({project,opening}) => {
+      if (opening) repository.enqueueOpening(project.id,opening)
+    }})
+    const activity = desk.projectTurns.status(project.id,'main')
+    activity.opening = repository.openingMessage(project.id,turnId) || null
+    return {state:await store.read(),openProjectId:project.id,activity,status:'queued'}
+  }
   if (body.creative === true && typeof body.focusId === 'string') {
     if (!submit && body.turnId === undefined) body = { ...body, turnId: randomUUID() }
     const { focusId, turnId, steerOf } = body
     const validId = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)
-    if (!validId(turnId) || (steerOf != null && !validId(steerOf)) || typeof body.message !== 'string' || !body.message.trim() || body.message.length > 12000) throw Object.assign(new Error('项目消息无效。'), { status: 400 })
+    if (!validId(turnId) || (steerOf != null && !validId(steerOf)) || typeof body.message !== 'string' || !body.message.trim()) throw Object.assign(new Error('项目消息无效。'), { status: 400 })
     if (steerOf && creativeTaskProgressIntent(body.message)) throw Object.assign(new Error('任务进度查询请作为独立消息发送。'),{status:400})
     const composition = !body.timeline && !body.workflow && !body.resumeFrom && workflowComposeIntent(body.message)
     const chainFollowup = !body.timeline && !body.workflow && !body.resumeFrom && workflowChainFollowupIntent(body.message)
@@ -523,16 +619,18 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     const state = await store.read()
     const item = state.items.find(row => row.id === focusId)
     if (!item) throw Object.assign(new Error('找不到当前项目。'), { status:404 })
-    const ownerThread = desk.projectTurns.projects.get(focusId)?.active?.body.threadId
+    const nativeOwner = nativeCaller && desk.projectTurns.findJob(focusId, nativeCaller.requestId, true)
+    const ownerThread = nativeOwner && (nativeOwner.body.threadId || 'main')
     if (nativeCaller && ownerThread && state.harnessSessions?.['project/' + chatKey(focusId, ownerThread)] === nativeCaller.sessionId) body = { ...body, threadId:ownerThread }
     if (body.threadId && body.threadId !== 'main' && !item.chatThreads?.some(thread => thread.id === body.threadId)) throw Object.assign(new Error('找不到这条对话。'), { status:404 })
     const answer = findTurnAnswer(state.chat, focusId, turnId, body.threadId)
     if (answer) return submit ? desk.projectTurns.status(focusId, body.threadId) : { state, answer, model: engineLabel(ctx) }
-    const statusQuery = !nativeCaller && taskProgressTurn(body)
+    const original=body.replayMessageId && originalQuestion(state,focusId,body.threadId,body.replayMessageId)
+    if (body.regenerateOf && body.regenerateOf!==original?.id)throw Object.assign(new Error('原回复与当前对话不匹配。'),{status:400})
+    const statusQuery = !nativeCaller && item.creationRequestId !== 'studio-home:' + turnId && taskProgressTurn(body)
     if (statusQuery) {
       if (!localCanvas || !workflowRunner) throw Object.assign(new Error('请在本机创作工作台查看任务进度。'),{status:403})
-      const line = desk.projectTurns.projects.get(focusId)
-      const existing = line && [line.active,...line.waiting].find(job=>job?.id === turnId)
+      const existing = desk.projectTurns.findJob(focusId, turnId)
       if (existing) {
         if (submit && (existing.body.threadId || 'main') === (body.threadId || 'main')) return desk.projectTurns.status(focusId,body.threadId)
         throw Object.assign(new Error('这条消息已进入项目队列。'),{status:409})
@@ -552,7 +650,7 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     }
     // A delegated Harness tool can call back into its own project. It shares
     // the owning slot. HTTP clients cannot supply this native call context.
-    const owner = desk.projectTurns.projects.get(focusId)?.active
+    const owner = desk.projectTurns.line(focusId,body.threadId)?.active
     if (nativeCaller && owner && owner.id === nativeCaller.requestId && state.harnessSessions?.['project/' + chatKey(focusId, body.threadId)] === nativeCaller.sessionId) {
       owner.controller.signal.throwIfAborted()
       return performChatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, harness, workflowRunner, owner.controller.signal,
@@ -581,13 +679,22 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     const audioText = localCanvas && workflowRunner && !body.timeline && !body.workflow && !body.resumeFrom &&
       audioProductionIntent(audioDirection) && audioCanvasTextIntent(audioDirection)
     const selectionAtSend = body.briefReplyTo || briefDeliveryIntent(direction) || projectDeliveryLookupIntent(direction) ? undefined : ((localCanvas && workflowRunner && freezeWorkflowTurn(store,desk,state,routingBody)) ||
-      (localCanvas && (submit || cutSelection || photo || saveLibrary || audioText || trialSelection || canvasSource) && !body.timeline && (photo || cutSelection || saveLibrary || audioText || trialSelection || canvasSource || !projectAssetRequest(direction))
+      (localCanvas && (submit || cutSelection || photo || saveLibrary || audioText || trialSelection || canvasSource) && !body.timeline && (desk.studio || photo || cutSelection || saveLibrary || audioText || trialSelection || canvasSource || !projectAssetRequest(direction))
       ? captureChatSelection(desk.toonflow, focusId, body.canvasId, body.connectionId, body.selectedNodeIds,
         saveLibrary ? {store,item,kind:saveLibrary.kind,library:true,outputs:body.selectedMediaOutputs}
           : cutSelection ? {store,item,kind:'video',editing:true,outputs:body.selectedMediaOutputs}
           : photo ? {store,item,kind:'image',photo:true,outputs:body.selectedMediaOutputs}
             : audioText ? {audioText:true}
-              : canvasSource && {store,item,...canvasSource,shotIds,outputs:body.selectedMediaOutputs},body.selectedVersionId) : undefined))
+              : canvasSource ? {store,item,...canvasSource,shotIds,outputs:body.selectedMediaOutputs}
+                : /@画布选区/.test(direction) ? {store,item,pinned:true,outputs:body.selectedMediaOutputs}
+                  : undefined,body.selectedVersionId) : undefined))
+    if(desk.studio && !nativeCaller) {
+      // Capture before joining the queue. A later edit or selection change must
+      // not silently change the input of an already admitted user instruction.
+      const saved=desk.studio.repository.queuedTurns(focusId).find(row=>row.id === turnId)?.body.resourceReferences || desk.studio.repository.getRun(turnId)?.input.resourceReferences
+      const adopted=original?.resourceReferences ?? (original?.turnId ? desk.studio.repository.turnBody(focusId,original.turnId)?.resourceReferences : undefined)
+      body={...body,resourceReferences:saved || adopted || await desk.studio.objects.selection(focusId,body)}
+    }
     const done = desk.projectTurns.submit(focusId, body, async (signal, parent, job) => {
       const request = { ...guidedRequest(job.body, parent, job), workflowTurn: parent?.body.workflowTurn || job.body.turnId }
       const timelineAudio = job.selectionOverride && 'timelineAudio' in job.selectionOverride ? job.selectionOverride.timelineAudio : initialAudio
@@ -611,14 +718,23 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
           job.context.generated, nativeCaller, audio)
       }
       catch (error) {
-        if (!submit) throw error
+        if (!submit || desk.studio?.runtime.closed) throw error
+        const aborted = signal.aborted && (error === signal.reason || error?.name === 'AbortError')
+        const cancelled = aborted && job.abortMode === 'cancel'
+        const steered = aborted && !cancelled
         return store.mutate('创作对话', draft => {
           if (!draft.items.some(item => item.id === focusId)) return
           if (findTurnAnswer(draft.chat, focusId, turnId, body.threadId)) return
           const at = new Date().toISOString()
-          const answer = { id: newId('c'), role: 'assistant', at, itemId: focusId, threadId:body.threadId, turnId, text: '这次操作没有完成。', errors: [error.message],
-            ...(error.creativeRunId && {creativeRunId:error.creativeRunId,creativePlanFollowup:true,creativeTaskShots:error.creativeTaskShots}) }
+          const answer = {
+            id: newId('c'), role: 'assistant', at, itemId: focusId, threadId: body.threadId, turnId,
+            text: cancelled ? '已停止本轮任务。' : steered ? '已按新的引导结束本轮。' : '这次操作没有完成。',
+            ...(!aborted && { errors: [error.message] }),
+            ...(steered && { interrupted: true }),
+            ...(error.creativeRunId && { creativeRunId: error.creativeRunId, creativePlanFollowup: true, creativeTaskShots: error.creativeTaskShots }),
+          }
           draft.chat.push({ id: newId('c'), role: 'user', at, itemId: focusId, threadId:body.threadId, turnId, text: request.message,
+            ...(body.regenerateOf && {regenerateOf:body.regenerateOf}),
             ...(body.briefReplyTo && {briefReplyTo:body.briefReplyTo}),
             ...((error.turnTags || audio?.tags) && {turnTags:error.turnTags || audio.tags}),
             ...(audioText && request.canvasId && {resend:{canvasId:request.canvasId,selectedNodeIds:request.selectedNodeIds}}),
@@ -727,7 +843,7 @@ async function creativeBatchTurn(ctx,store,desk,body,count,turn,selection,signal
   const [route,shotRoutes,skill] = await Promise.all([
     frozen ? frozen.route : requestedVideoRoute(desk,{...body,message:tools.remainder},turn),
     frozen ? frozen.shotRoutes : resolveShotRoutes(desk,tools.directives,undefined,tools.catalog),
-    frozen ? frozen.skill : turn?.creativeSkill || loadCreativeSkill?.(source),
+    frozen ? frozen.skill : turn?.creativeSkill || loadCreativeSkill?.(source, {allowUnavailable:true}),
   ])
   const accountId = desk.activeCatalog?.()?.id
   const styleId = frozen?.styleId || turn?.styleId || source.styleId
@@ -804,7 +920,7 @@ async function creativeRunTurn(ctx, store, desk, body, turn, intent, signal, sel
   const current = !auxiliary || reuseStoryboard ? priorCanvasPlan || primary
     : primary && {ratio:primary.ratio,seconds:primary.seconds,style:primary.style}
   const frozen = briefResponse?.context
-  const skill = frozen ? frozen.skill : turn ? turn.creativeSkill : await loadCreativeSkill?.(item)
+  const skill = frozen ? frozen.skill : turn ? turn.creativeSkill : await loadCreativeSkill?.(item, {allowUnavailable:true})
   const {directives,remainder,catalog,spans,continuity = []} = toolRequest
   const mixed = imageVideoIntent(sourceRequest ? sourceDirection(sourceRequest) : remainder)
   const campaignSpec = campaignIntent(remainder)
@@ -1459,6 +1575,11 @@ async function route(ctx, store, desk, req, res) {
   if ((method === 'GET' || method === 'HEAD') && path.startsWith('files/')) {
     const name = path.slice('files/'.length)
     if (!/^[\w.-]+$/.test(name)) return json(res, 400, { error: tr('路径无效') })
+    if(/^studio-web-[a-f\d-]+\.html$/.test(name)) {
+      res.setHeader('content-disposition','attachment')
+      res.setHeader('content-security-policy',"sandbox; default-src 'none'")
+      return sendFile(req,res,join(store.filesDir,name),'application/octet-stream')
+    }
     if (name.endsWith('.srt')) {
       const principal = ctx.get('connection')?.admit?.({headers:req.headers})?.peer?.principal
       if (principal?.kind !== 'owner') return json(res,403,{error:'字幕仅对工作区所有者开放。'})
@@ -1476,7 +1597,19 @@ async function route(ctx, store, desk, req, res) {
     return sendFile(req, res, join(store.filesDir, name))
   }
   const { modelDefaults } = await desk.settings.readRaw()
-  return withDeskModel(modelDefaults?.text, () => routeAction(ctx, store, desk, req, res, url, path, method))
+  return withDeskModel(modelDefaults?.text, async () => {
+    const handledV2 = await routeUnifiedV2(ctx, desk, req, res, url, path, method, {
+      sendFile,
+      readEditorialContext: async input => creativeEditorialContext(await store.read(), input),
+    })
+    if (handledV2) return
+    return routeAction(ctx, store, desk, req, res, url, path, method)
+  })
+}
+
+function trendFailure(reply, error) {
+  if (error.retryAt > Date.now()) return reply(429, { error: tr('账号验证过于频繁，请在 {seconds} 秒后重试。', { seconds: Math.ceil((error.retryAt - Date.now()) / 1000) }) })
+  return reply(error.status === 401 ? 401 : 502, { error: tr(error.status === 401 ? '请先登录模型服务账户。' : '中转热点暂时不可用，请稍后重试。') })
 }
 
 async function routeAction(ctx, store, desk, req, res, url, path, method) {
@@ -1485,7 +1618,33 @@ async function routeAction(ctx, store, desk, req, res, url, path, method) {
     if (principal?.kind !== 'owner') throw Object.assign(new Error(message), { status: 403 })
     return principal
   }
-  const localCanvas = isLoopbackRequest(req)
+  if (method === 'GET' && path === 'planning/trends' && req.headers.accept?.includes('application/x-ndjson')) {
+    const owner = requireOwner(tr('选题策划仅对本机所有者开放。'))
+    const controller = new AbortController()
+    const disconnect = () => controller.abort()
+    res.once('close', disconnect)
+    const begin = () => {
+      if (!res.headersSent) res.writeHead(200, {'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+    }
+    try {
+      let emitted = false
+      const emit = source => {
+        if (res.destroyed) return
+        emitted = true
+        begin()
+        res.write(JSON.stringify({source}) + '\n')
+      }
+      const result = await desk.editorialTrends?.(owner, emit, controller.signal)
+      if (!emitted) for (const board of result?.sources || []) emit(board)
+      if (!res.destroyed) { begin(); res.end('{"done":true}\n') }
+    } catch (error) {
+      if (res.destroyed) return
+      if (res.headersSent) res.end('{"error":true}\n')
+      else trendFailure((status, value) => json(res, status, value), error)
+    } finally { res.off('close', disconnect) }
+    return
+  }
+  const localCanvas = isLoopbackRequest(req) || principal?.kind === 'owner'
   if ((method === 'GET' || method === 'HEAD') && path === 'chat/timeline/project-handoff') {
     requireOwner('剪辑工程包仅对本机所有者开放。')
     if (!localCanvas) return json(res,403,{error:'请在本机创作工作台操作。'})
@@ -1581,6 +1740,39 @@ async function routeAction(ctx, store, desk, req, res, url, path, method) {
     }
     if (path === 'upload') return handleUpload(req, store, res)
   }
+  if (method === 'GET' && path === 'chat/stream') {
+    const id = url.searchParams.get('id') || ''
+    const threadId = url.searchParams.get('threadId') || 'main'
+    if (!id) return json(res,400, { error: '缺少项目标识。' })
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    })
+    let lastPayload = ''
+    const push = reply => {
+      if (res.writableEnded || res.destroyed) return
+      if (reply) {
+        if (!res.writableNeedDrain) res.write(`event: reply\ndata: ${JSON.stringify({...reply,epoch:desk.projectTurns.epoch,revision:desk.projectTurns.revision})}\n\n`)
+        return
+      }
+      const payload = JSON.stringify(desk.projectTurns.status(id, threadId))
+      if (payload === lastPayload) return
+      lastPayload = payload
+      res.write(`event: activity\ndata: ${payload}\n\n`)
+    }
+    push()
+    const unsubscribe = desk.projectTurns.subscribe(id, push, threadId)
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n')
+    }, 15_000)
+    keepalive.unref?.()
+    res.on('close', () => {
+      clearInterval(keepalive)
+      unsubscribe()
+    })
+    return
+  }
   const body = method === 'POST' ? await readJson(req) : {}
   const mayReadLocalSources = localCanvas && principal?.kind === 'owner'
   const harness = mayReadLocalSources ? desk.harness : null
@@ -1588,15 +1780,145 @@ async function routeAction(ctx, store, desk, req, res, url, path, method) {
     (status,value)=>json(res,status,value,mayReadLocalSources ? undefined : hideLocalSourceDetails))
 }
 
-async function performDeskAction(ctx, store, desk, { path, method, body, url, requireOwner, localCanvas, harness, nativeCaller }, reply) {
+async function performDeskAction(ctx, store, desk, options, reply) {
+  const { path, method, body, nativeCaller, approved, requireOwner } = options
+  const projectId = body?.itemId || body?.id || body?.focusId
+  if (!desk.studio || nativeCaller || approved || typeof projectId !== 'string' || !isCardConfirmedPaidAction(path, method, body)) {
+    return performDeskActionInner(ctx, store, desk, options, reply)
+  }
+  requireOwner()
+  const repository = desk.studio.repository
+  const binding = await desk.studio.toolBinding(projectId, path, body).then(value => ({ ...value, type: 'desk-action', path, method, body }), () => null)
+  // 找不到项目等情况由原处理逻辑返回它自己的错误。
+  if (!binding) return performDeskActionInner(ctx, store, desk, options, reply)
+  // 同一确认正在执行时不允许重复点击再次提交。
+  const inFlight = repository.approvals(projectId).some(row => row.status === 'submitting' && JSON.stringify(row.binding) === JSON.stringify(binding))
+  if (inFlight) return reply(409, { error: '这次确认正在执行，请等待结果。', code: 'APPROVAL_IN_PROGRESS' })
+  const pending = repository.requestApproval(projectId, { binding, reason: '卡片确认的收费操作。', quote: { known: false, label: '以当前服务商实际报价为准' } })
+  repository.decideApproval(projectId, pending.id, true)
+  repository.claimApproval(projectId, pending.id, binding)
+  let settled = false
+  const settle = (receipt, status) => { if (!settled) { settled = true; repository.settleApproval(projectId, pending.id, receipt, status) } }
+  try {
+    return await performDeskActionInner(ctx, store, desk, options, (status, value) => {
+      if (status < 400) settle({ status }, 'completed')
+      else settle({ error: value?.error, status }, status < 500 ? 'rejected' : 'unknown')
+      return reply(status, value)
+    })
+  } catch (error) {
+    settle({ error: error.message }, error.status < 500 ? 'rejected' : 'unknown')
+    throw error
+  } finally {
+    // 没有任何回执就退出时，结果未知。
+    settle({ error: '操作没有返回结果。' }, 'unknown')
+  }
+}
+
+async function performDeskActionInner(ctx, store, desk, { path, method, body, url, requireOwner, localCanvas, harness, nativeCaller, signal, approved }, reply) {
+  if(desk.studio && method === 'POST' && /^(?:chat\/(?:runs\/action|image-sets\/action|audio-production\/action|creative-batch\/(?:action|review))|drama\/autopilot)$/.test(path) && !['stop','cancel','recheck','version','selectVersion','output'].includes(body.action))return reply(409,{error:'创作执行已合并到 Harness，请在当前项目助手中继续；原任务、素材和版本已保留。',code:'HARNESS_REQUIRED'})
+  if(desk.studio && !nativeCaller && isPaidDeskAction(path,method,body)) {
+    requireOwner()
+    const projectId=body.id || body.itemId || body.focusId
+    if(!projectId)return reply(409,{error:'请从创作项目发起这次收费操作，以便确认账号、模型和输入版本。',code:'PROJECT_REQUIRED'})
+    if(['produce','produce/regen','style/sample'].includes(path))return reply(409,{error:'此批量入口已合并到统一创作工作台，请由项目助手规划作品并逐项确认生成。',code:'PER_OPERATION_REQUIRED'})
+    if(projectId) {
+      const binding={...await desk.studio.toolBinding(projectId,path,body),type:'desk-action',path,method,body}
+      if(!approved) {
+        const old=desk.studio.repository.approvals(projectId).find(row => row.status === 'pending' && JSON.stringify(row.binding) === JSON.stringify(binding))
+        const approval=old || desk.studio.repository.requestApproval(projectId,{binding,reason:'该操作将新增模型或生成费用，请确认本次操作。',quote:{known:false,label:'以当前服务商实际报价为准'}})
+        return reply(409,{error:'请在当前项目确认本次收费操作后继续。',code:'APPROVAL_REQUIRED',approval})
+      }
+      desk.studio.repository.claimApproval(projectId,approved,binding)
+    }
+  }
   const loadCreativeSkill = async (item, { allowUnavailable = false, automatic = false } = {}) => {
     if (item.creativeSkillName == null) return undefined
     requireOwner()
     try {
       return await loadProjectCreativeSkill(ctx.get('skills'), item.creativeSkillName, automatic)
     } catch (error) {
-      if (allowUnavailable && error.status === 409) return undefined
+      if ((allowUnavailable && error.status === 409) || (item.id && error.code === 'CREATIVE_SKILL_REQUIRED')) return undefined
       throw error
+    }
+  }
+  if (path === 'chat/tasks' || path === 'chat/tasks/abandon') {
+    requireOwner('创作任务仅对本机所有者开放。')
+    if (!localCanvas || nativeCaller) return reply(403,{error:'请在本机创作工作台操作。'})
+    if (path === 'chat/tasks') {
+      if (method !== 'GET') return reply(405,{error:tr('不支持的方法')})
+      const tasks=await readCreativeTasks(desk,await store.read(),{itemId:url.searchParams.get('itemId') || undefined})
+      return reply(200,{tasks})
+    }
+    if (method !== 'POST') return reply(405,{error:'请从任务队列确认放弃。'})
+    const state=await store.read()
+    if (!state.items.some(item=>item.id===body.itemId && !item.archived)) return reply(404,{error:'当前项目不存在。'})
+    return reply(200,await abandonCanvasTask(desk.studio.canvasApi,body.itemId,body.taskId,{fromQueue:true}))
+  }
+  if (method === 'GET' && path === 'drama/workspace') {
+    requireOwner()
+    if (!localCanvas) return reply(403,{error:'请在本机创作工作台操作。'})
+    const targetId = url.searchParams.get('id')
+    let state = await store.read()
+    const item = state.items.find(row => row.id === targetId)
+    if (item && desk.freeCutExports?.refresh) {
+      await desk.freeCutExports.refresh(item).catch(() => {})
+      state = await store.read()
+    }
+    const workspace = readDramaWorkspace(state, targetId)
+    workspace.libraryFolders = await listLibraryProjectAssetFolders(store).catch(() => [])
+    return reply(200, workspace)
+  }
+  if (method === 'POST' && path.startsWith('drama/')) {
+    requireOwner()
+    if (!localCanvas) return reply(403,{error:'请在本机创作工作台操作。'})
+    if (nativeCaller && !['drama/director','drama/folders','drama/memory'].includes(path) && (path !== 'drama/render' || !['render','prepare_render'].includes(body.action))) {
+      return reply(403,{error:'请在画布确认内容和授权额度。'})
+    }
+    if (path === 'drama/approve') return reply(200,{drama:await approveDramaStage(store,body.id,body.stage,body.revision)})
+    if (path === 'drama/lip-sync') return reply(200,await dramaLipSync(store,desk.workflows,body,signal))
+    if (path === 'drama/package') return reply(200,await renderDramaPackaging(store,body,signal))
+    if (path === 'drama/director-reference') return reply(200,await captureDirectorReference(store,desk.toonflow,body,signal))
+    if (path === 'drama/director') return reply(200,await openShotDirector(store,desk.toonflow,body,signal))
+    if (path === 'drama/memory') return reply(200,{memory:await updateDramaMemory(store,body)})
+    if (path === 'drama/asset') return reply(200,await updateDramaAsset(store,body,signal))
+    if (path === 'drama/folders') {
+      if (body.action === 'list_assets') return reply(200, { folders: await listLibraryProjectAssetFolders(store) })
+      const state = await store.read()
+      const item = state.items.find(row => row.id === body.id)
+      if (!item) return reply(404, { error: '找不到创作项目。' })
+      return reply(200, { folder: await syncCanvasProjectFolders(store, state, item) })
+    }
+    if (path === 'drama/autopilot') {
+      const turnId = body.turnId || randomUUID()
+      const threadId = body.threadId || 'main'
+      const result = await desk.projectTurns.submit(body.id, {
+        focusId: body.id,
+        threadId,
+        turnId,
+        message: body.idea || '一键画布全自动短剧成片',
+        creative: true,
+      }, async (turnSignal) => {
+        const execSignal = signal ? AbortSignal.any([turnSignal, signal]) : turnSignal
+        return runDramaAutopilot({
+          ctx,
+          store,
+          desk,
+          id: body.id,
+          idea: body.idea,
+          limits: body.limits,
+          options: { ...(body.options || {}), canvasId: body.canvasId, connectionId: body.connectionId, threadId },
+          onProgress: step => desk.projectTurns.recordProgress(body.id, turnId, step),
+          signal: execSignal,
+        })
+      })
+      return reply(200, result)
+    }
+    if (path === 'drama/budget') return reply(200,{budget:await authorizeDramaBudget(store,desk,body)})
+    if (path === 'drama/render') {
+      const active = nativeCaller && desk.projectTurns.findJob(body.id,nativeCaller.requestId,true)
+      const bound = active?.id && active.id === nativeCaller.requestId
+      const execution = bound && signal ? AbortSignal.any([active.controller.signal,signal]) : bound ? active.controller.signal : signal
+      return reply(200,await runDramaRender(store,desk,body,execution))
     }
   }
   if (path.startsWith('workflows/')) {
@@ -1656,7 +1978,8 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
       if (!localCanvas && typeof body.workflowId === 'string' && body.workflowId.startsWith('local-comfyui-')) {
         return reply(403,{error:'请在本机工作台运行本机 ComfyUI。'})
       }
-      const run = scoped ? await desk.workflows.startCanvas(body, desk.toonflow) : await desk.workflows.start(body)
+      const guard=approved && desk.studio?.workflowGuard(body.id,approved)
+      const run = scoped ? await desk.workflows.startCanvas(body, desk.toonflow,signal,guard) : await desk.workflows.start(body,[],undefined,signal,guard)
       return reply(200, { run })
     }
     return reply(404, { error: '工作流操作不存在。' })
@@ -1669,11 +1992,16 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     if (path === 'planning/trends') {
       const principal = requireOwner(tr('选题策划仅对本机所有者开放。'))
       if (!desk.editorialTrends) return reply(200, { sources: [] })
-      try { return reply(200, await desk.editorialTrends(principal)) }
-      catch (error) {
-        if (error.retryAt > Date.now()) return reply(429, { error: tr('账号验证过于频繁，请在 {seconds} 秒后重试。', { seconds: Math.ceil((error.retryAt - Date.now()) / 1000) }) })
-        return reply(error.status === 401 ? 401 : 502, { error: tr(error.status === 401 ? '请先登录模型服务账户。' : '中转热点暂时不可用，请稍后重试。') })
+      try {
+        return reply(200, await desk.editorialTrends(principal))
+      } catch (error) {
+        return trendFailure(reply, error)
       }
+    }
+    if (path === 'chat/owned-sessions') {
+      requireOwner()
+      const state = await store.read()
+      return reply(200,{ids:[...new Set([...Object.keys(state.harnessSessionOwners || {}),...Object.values(state.harnessSessions || {})])]})
     }
     if (path === 'state') {
       if (!desk.settled) { desk.settled = true; await desk.producer.settleAll().catch(() => {}) }
@@ -1717,25 +2045,31 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
       await Promise.allSettled(scope.map(({item})=>desk.freeCutExports?.refresh(item)))
       return reply(200,{items:await projectDeliveries(store,id)})
     }
-    if (path === 'chat/tasks') {
-      requireOwner('创作任务仅对本机所有者开放。')
-      if (!localCanvas || nativeCaller) return reply(403,{error:'请在本机创作工作台操作。'})
-      const state = await store.read()
-      const tasks = await readCreativeTasks(desk,state)
-      return reply(200,{tasks})
-    }
     if (path === 'style/sample') {
       return reply(200, await desk.styleSamples.status(url.searchParams.get('id')))
     }
+    if (path === 'project/creative-skill-preview') {
+      requireOwner()
+      const {skill} = await getProjectCreativeSkill(ctx.get('skills'), url.searchParams.get('id'), {maxLength:256 * 1024})
+      const body = skill.content.replace(/^---[\s\S]*?\n---(?:\n|$)/,'').replace(/```[\s\S]*?```/g,'')
+      const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const shots = lines.filter(line => /^- 第\s*\d+\s*镜/.test(line))
+      const sections = lines.filter(line => /^#{2,4}\s+/.test(line))
+      const sample = shots.length ? shots : sections.length ? sections : lines.filter(line => !line.startsWith('#'))
+      return reply(200,{ steps:sample.slice(0,4).map(line => line.replace(/^(?:#{1,4}|[-*])\s+/,'').slice(0,120)) })
+    }
     if (path === 'project/creative-skills') {
       requireOwner()
-      const entries = await listUserInvocableSkills(ctx.get('skills'))
+      const entries = (await listUserInvocableSkills(ctx.get('skills'))).filter(isProjectCreativeSkill)
       const state = await store.read()
       const skills = entries.map(({ name, description, label }) => ({ name, description, ...(label && {label}) }))
       const choices = [
-        ...skills.map(({ name, description, label }) => ({ kind: 'skill', id: name, label: label || name, description })),
-        ...(state.styles || []).filter(style => style.sourceSkill?.mode !== 'catalog').map(style => ({
-          kind: 'style', id: style.id, label: style.name, description: [style.category, style.summary].filter(Boolean).join(' · '),
+        ...entries.map(({ name, description, label, coverUrl, preview }) => {
+          const cover = preview || (coverUrl ? {kind:'image',src:coverUrl} : styleCover({id:studioSkillExamples[name] || name}))
+          return {kind:'skill',id:name,label:label || name,description,...(cover && {cover})}
+        }),
+        ...(state.styles || []).filter(isCreativeStyleSkill).map(style => ({
+          kind: 'style', id: style.id, label: style.name, description: [style.category, style.summary].filter(Boolean).join(' · '), cover: styleCover(style),
         })),
       ]
       return reply(200, { skills, choices })
@@ -1750,39 +2084,21 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
         runId:params.get('runId'),canvasId:params.get('canvasId'),planVersion})
       return reply(200,{revision})
     }
-    if (path === 'chat/stream') {
-      const id = url.searchParams.get('id') || ''
-      const threadId = url.searchParams.get('threadId') || 'main'
-      if (!id) return reply(400, { error: '缺少项目标识。' })
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-      })
-      let lastPayload = ''
-      const push = () => {
-        if (res.writableEnded || res.destroyed) return
-        const payload = JSON.stringify(desk.projectTurns.status(id, threadId))
-        if (payload === lastPayload) return
-        lastPayload = payload
-        res.write(`event: activity\ndata: ${payload}\n\n`)
-      }
-      push()
-      const unsubscribe = desk.projectTurns.subscribe(id, push)
-      const keepalive = setInterval(() => {
-        if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n')
-      }, 15_000)
-      keepalive.unref?.()
-      req.on('close', () => {
-        clearInterval(keepalive)
-        unsubscribe()
-      })
-      return
+
+    if (path === 'chat/replay') {
+      requireOwner()
+      const state=await store.read(),params=url.searchParams
+      const question=originalQuestion(state,params.get('itemId'),params.get('threadId'),params.get('messageId'))
+      const item=state.items.find(row=>row.id===question.itemId)
+      if(!item)return reply(404,{error:'找不到当前项目。'})
+      return reply(200,replayMessage(desk.studio,item,question))
     }
     if (path === 'chat/activity') {
       const id = url.searchParams.get('id')
-      const state = await store.read()
       const threadId = url.searchParams.get('threadId') || 'main'
+      const activity = desk.projectTurns.status(id, threadId)
+      activity.studioRun=desk.studio?.runtime.activity(id,threadId) || null
+      const state = await store.read()
       const chat = state.chat.filter(row => inConversation(row, id, threadId))
       const cursor = conversationCursor(chat)
       const pinned = url.searchParams.has('loadTaskRecord') && {
@@ -1792,7 +2108,12 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
         url.searchParams.has('count') && String(cursor.count) !== url.searchParams.get('count') ||
         pinned && chat.some(row=>row.taskRecord && matchesTaskDestination(row,pinned))
       const item = state.items.find(row => row.id === id)
-      const activity = desk.projectTurns.status(id, threadId)
+      if (threadId === 'main' && item?.creationRequestId?.startsWith('studio-home:') && !activity.active) {
+        const firstTurn = item.creationRequestId.slice('studio-home:'.length)
+        if (!chat.some(row => row.turnId === firstTurn) && !activity.waiting.some(row => row.id === firstTurn)) {
+          activity.opening = desk.studio.repository.openingMessage(id,firstTurn) || null
+        }
+      }
       const mediaDraftVersions = []
       if (item?.creativeBriefBatches?.length && localCanvas) {
         try {
@@ -1891,6 +2212,12 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
           return details ? { ...model, icon: details.icon, iconUrl: details.iconUrl, description: details.description, inputs: details.inputs || [] } : model
         }),
       })))
+      const media = {
+        video: await desk.video.adapter?.list?.() || [],
+        image: await desk.imageAdapter?.list?.() || [],
+        audio: await desk.audioAdapter?.list?.() || [],
+      }
+      if (desk.activeCatalog?.()?.id !== account?.id) return reply(409, { error: tr('New API 账户已切换，请重试读取模型。') })
       return reply(200, {
         providers,
         default: defaultSelection(ctx),
@@ -1898,11 +2225,7 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
         analysis: Object.entries(account?.modelDetails || {}).filter(([,model]) => isAnalysisModel(model.category)).map(([id, model]) => ({
           id, category:model.category, description:model.description, inputs:model.inputs, iconUrl:model.iconUrl,
         })),
-        media: {
-          video: await desk.video.adapter?.list?.() || [],
-          image: await desk.imageAdapter?.list?.() || [],
-          audio: await desk.audioAdapter?.list?.() || [],
-        },
+        media,
       })
     }
     if (path === 'insights') {
@@ -1918,11 +2241,6 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     case 'toonflow/start': {
       if (!localCanvas) return reply(403, { error: '视频画布仅支持本机访问。' })
       return reply(200, await desk.toonflow.start())
-    }
-    case 'toonflow/clone-explore': {
-      requireOwner()
-      if (!localCanvas) return reply(403, { error: tr('视频画布仅支持本机访问。') })
-      return reply(200, { item: await desk.toonflow.cloneExplore(body?.projectId), canUndo: store.undo.length > 0 })
     }
     case 'toonflow/import': {
       if (!localCanvas) return reply(403, { error: '视频画布仅支持本机访问。' })
@@ -1945,16 +2263,25 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
       return reply(200, imported)
     }
     case 'toonflow/generate': {
+      if (nativeCaller && (await store.read()).items.find(row => row.id === body.id)?.dramaPipeline?.scriptRevision) {
+        return reply(409,{error:'请使用短剧工作台已授权的渲染工具。'})
+      }
       if (!localCanvas) return reply(403, { error: '视频画布仅支持本机访问。' })
       await desk.toonflow.generateVideo(String(body.id || ''), body.index)
       return reply(200, { state: await store.read() })
     }
     case 'video/generate': {
+      if (nativeCaller && (await store.read()).items.find(row => row.id === body.id)?.dramaPipeline?.scriptRevision) {
+        return reply(409,{error:'请使用短剧工作台已授权的渲染工具。'})
+      }
       const provider = typeof body.provider === 'string' ? body.provider.slice(0, 250) : undefined
       await desk.video.start(String(body.id || ''), body.index, undefined, undefined, undefined, provider)
       return reply(200, { state: await store.read() })
     }
     case 'video/regenerate': {
+      if (nativeCaller && (await store.read()).items.find(row => row.id === body.id)?.dramaPipeline?.scriptRevision) {
+        return reply(409,{error:'请使用短剧工作台已授权的渲染工具。'})
+      }
       const provider = typeof body.provider === 'string' ? body.provider.slice(0, 250) : undefined
       await desk.video.regenerate(String(body.id || ''), body.index, { instruction: body.instruction, referenceVersionId: body.referenceVersionId, provider })
       return reply(200, { state: await store.read() })
@@ -1975,10 +2302,12 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     }
     case 'video/storyboard/save': {
       if (!Array.isArray(body.shots) || !body.shots.length || body.shots.length > MAX_STORYBOARD_SHOTS) return reply(400, { error: '分镜内容无效。' })
-      if (!['9:16', '16:9'].includes(body.ratio) || !Number.isInteger(body.seconds) || body.seconds < 1 || body.seconds > 60 || typeof body.style !== 'string' || body.style.length > 300) return reply(400, { error: '视频比例、时长或风格无效。' })
+      if (!body.expectedShot && (!['9:16', '16:9'].includes(body.ratio) || !Number.isInteger(body.seconds) || body.seconds < 1 ||
+          body.seconds > 60 || typeof body.style !== 'string' || body.style.length > 300)) return reply(400, { error: '视频比例、时长或风格无效。' })
       if (body.shots.some(shot => typeof shot?.prompt === 'string' && shot.prompt.trim().length > VIDEO_PROMPT_LIMIT)) return reply(400, { error: `视频提示词最多 ${VIDEO_PROMPT_LIMIT} 字。` })
       const next = await store.mutate('编辑视频分镜', draft => {
-        const project = draft.items.find(row => row.id === body.id)?.videoProject
+        const item = draft.items.find(row => row.id === body.id)
+        const project = item?.videoProject
         if (!project || project.shots.length !== body.shots.length) throw Object.assign(new Error('分镜已变化，请重新打开后再编辑。'), { status: 409 })
         if (!body.expectedShot && project.shots.some(shot => shot.video && shot.video.status !== 'failed') && (project.ratio !== body.ratio || project.seconds !== body.seconds || project.style !== body.style.trim())) throw Object.assign(new Error('已有视频或任务进行中，不能修改视频参数。'), { status: 409 })
         const fields = ['visual', 'voice', 'prompt']
@@ -1991,6 +2320,13 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
           const shot = project.shots[index]
           if (index !== body.expectedShot?.index && typeof input?.[key] === 'string' && shot.video && shot.video.status !== 'failed' && input[key].trim().slice(0, key === 'prompt' ? VIDEO_PROMPT_LIMIT : 1200) !== (shot[key] || '')) throw Object.assign(new Error('已有视频或任务进行中的分镜请逐镜编辑。'), { status: 409 })
         }
+        if (item.dramaPipeline?.storyboardRevision) {
+          const parametersChanged = !body.expectedShot && (project.ratio !== body.ratio || project.seconds !== body.seconds || project.style !== body.style.trim())
+          const affected = project.shots.flatMap((shot,index) => parametersChanged || body.shots[index] &&
+            (!body.expectedShot || index === body.expectedShot.index) && fields.some(key => typeof body.shots[index][key] === 'string' &&
+              body.shots[index][key].trim().slice(0,key === 'prompt' ? VIDEO_PROMPT_LIMIT : 1200) !== (shot[key] || '')) ? [index] : [])
+          invalidateDramaShots(item,affected)
+        }
         for (const [index, input] of body.shots.entries()) {
           if (body.expectedShot && index !== body.expectedShot.index) continue
           for (const key of fields) if (typeof input?.[key] === 'string') project.shots[index][key] = input[key].trim().slice(0, key === 'prompt' ? VIDEO_PROMPT_LIMIT : 1200)
@@ -1999,6 +2335,7 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
           if (project.seconds !== body.seconds) for (const shot of project.shots) if (!shot.video || shot.video.status === 'failed') shot.seconds = body.seconds
           Object.assign(project, { ratio: body.ratio, seconds: body.seconds, style: body.style.trim() })
         }
+        if (item.dramaPipeline?.storyboardRevision) project.seconds = project.shots.reduce((sum,shot) => sum + shot.seconds,0)
         return draft
       }, { undoable: false })
       return reply(200, { state: next })
@@ -2162,10 +2499,20 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     case 'chat/queue': {
       requireOwner('只有工作区所有者可以管理待处理消息。')
       if (body.action === 'cancel') {
-        if (!desk.projectTurns.cancel(body.focusId, body.turnId, body.threadId)) {
+        const savedRun=typeof body.turnId === 'string' && desk.studio?.repository.getRun(body.turnId)
+        const ownsRun=savedRun && savedRun.projectId === body.focusId && (savedRun.threadId || 'main') === (body.threadId || 'main')
+        if (typeof body.turnId !== 'string' || !/^[a-f0-9-]{36}$/.test(body.turnId) && !savedRun) return reply(400, { error:'请选择要停止的对话任务。' })
+        if(savedRun && !ownsRun)return reply(409,{error:'当前对话没有可取消的这项任务。'})
+        let cancelled=desk.projectTurns.cancel(body.focusId, body.turnId, body.threadId)
+        const run=desk.studio?.repository.getRun(body.turnId)
+        if(run?.projectId === body.focusId && (run.threadId || 'main') === (body.threadId || 'main')) {
+          desk.studio.runtime.cancel(body.focusId,body.turnId)
+          cancelled=true
+        }
+        if (!cancelled) {
           return reply(409, { error: '当前没有可取消的对话任务。' })
         }
-        return reply(200, desk.projectTurns.status(body.focusId, body.threadId))
+        return reply(200, {...desk.projectTurns.status(body.focusId, body.threadId),studioRun:desk.studio?.runtime.activity(body.focusId,body.threadId || 'main') || null})
       }
       const activity = await desk.projectTurns.update(body.focusId, body, async (pending, action) => {
         if (action === 'steer' && creativeTaskProgressIntent(pending.message)) {
@@ -2189,6 +2536,7 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
     }
     case 'chat/submit':
     case 'chat': {
+      if (desk.studio && !nativeCaller && startsStudioProject(body)) requireOwner()
       let workflowRunner
       if (body.briefReplyTo !== undefined) {
         requireOwner(tr('只有工作区所有者可以补充创作方向。'))
@@ -2374,7 +2722,7 @@ async function performDeskAction(ctx, store, desk, { path, method, body, url, re
       const run = runId && state.items.find(row => row.id === itemId)?.creativeRuns?.find(row => row.id === runId && row.threadId === (threadId || 'main'))
       const source = messageId ? state.chat.find(isProposal)?.creativeSkillDraft : run?.plan?.shots?.length && creativeSkillFromRun(run)
       if (!source || source.id !== proposal?.id) return reply(409,{error:'技能草稿已更新，请重新打开原任务或对话草稿。'})
-      const skill = await saveCreativeSkill(dshHome(),{...proposal,defaults:proposal.defaults ? source.defaults : undefined})
+      const skill = await saveCreativeSkill(dshHome(),{...proposal,preview:source.preview,defaults:proposal.defaults ? source.defaults : undefined})
       if (messageId) await store.mutate('记录已保存的创作技能',draft => {
         const row = draft.chat.find(isProposal)
         if (row) row.savedCreativeSkill = skill
@@ -2425,19 +2773,114 @@ export default {
   inject: ['tools'],
   apply(ctx, config = {}) {
     const store = new Store()
-    const settings = new Settings(store.root, config.imageAdapter)
+    const settings = new Settings(store.root, config.imageAdapter, config.activeCatalog)
     const producer = new Producer({ store, settings, callText: options => callModel(ctx, options), generate: config.imageAdapter?.generate ?? generateImage })
     const monid = createMonidRunner()
-    const video = new VideoRunner({ store, settings, adapter: config.videoAdapter })
+    const projectVideoAdapter=config.videoAdapter && {...config.videoAdapter,generate:(args,...rest) => config.videoAdapter.generate({...args,allowFallback:false,skipPromptAuthoring:true},...rest)}
+    const video = new VideoRunner({ store, settings, adapter: projectVideoAdapter })
     const styleSamples = new StyleSamples({ store, settings, imageAdapter: config.imageAdapter, videoAdapter: config.videoAdapter })
-    const toonflow = new Toonflow(store.root, { store, video, ctx, settings, activeCatalog: config.activeCatalog, imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, relayRequest: config.relayRequest, workflowKey:config.workflowKey })
-    const desk = { activeCatalog: config.activeCatalog, settings, producer, monid, toonflow, video, styleSamples, planning: new Map(), chatTurns: new Map(), projectTurns: new ProjectTurnQueue(), videoRecovered: new Set(), imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, vocalAdapter:config.vocalAdapter }
+    const toonflow = new StudioCanvasRuntime(store.root, { store, video, ctx, settings, activeCatalog: config.activeCatalog, imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, relayRequest: config.relayRequest, workflowKey:config.workflowKey })
+    const workspaceStore = new WorkspaceStore(store.root, { filesDir: store.filesDir })
+    store.useWorkspace(workspaceStore)
+    const desk = { activeCatalog: config.activeCatalog, settings, producer, monid, toonflow, workspaceStore, video, styleSamples, planning: new Map(), chatTurns: new Map(), projectTurns: new ProjectTurnQueue(), videoRecovered: new Set(), imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, vocalAdapter:config.vocalAdapter }
+    desk.canvasEngine = new CanvasEngine(workspaceStore, desk, store)
+    desk.studio = new StudioService(ctx,store,desk)
+    desk.projectTurns.persistence={
+      save:(id,line) => desk.studio.repository.saveQueue(id,line),
+      assertOwner:(id,thread,turn) => desk.studio.repository.assertTurnOwner(id,thread,turn),
+    }
+    toonflow.attachStudio(desk.studio)
+    registerStudioTools(ctx,desk.studio,{publish:false})
+    const recoveringQueue=new Set()
+    desk.resumeQueued=projectId => {
+      if(recoveringQueue.has(projectId) || !desk.harness)return
+      recoveringQueue.add(projectId)
+      void (async () => {
+        const queueRecovered = (run, body, client) => {
+          const input = {...run.input,projectId,turnId:run.id,connectionId:client.id,canvasId:run.input.canvasId || client.state.canvasId}
+          const recoveredBody = {...body,threadId:run.threadId,turnId:run.id,message:body.message || input.displayMessage || input.message}
+          const done = desk.projectTurns.submit(projectId,recoveredBody,signal => desk.harness({...input,signal}))
+          void done.catch(error => console.error('恢复创作对话失败：',error.message))
+        }
+        const queued=desk.studio.repository.queuedTurns(projectId)
+        const conversations = Map.groupBy(queued,row => row.body.threadId || 'main')
+        const resumed = await Promise.allSettled([...conversations.values()].map(async rows => {
+          for(const row of rows) {
+            if(desk.projectTurns.findJob(projectId,row.id))continue
+            const client=toonflow.channel.client(projectId)
+            const run=desk.studio.repository.getRun(row.id)
+            if(run && ['completed','needs_attention','cancelled','awaiting_approval','awaiting_generation'].includes(run.status)) {
+              if (run.result?.reply) await desk.harness.saveAnswer({...run.input,projectId,threadId:run.threadId},run.id,run.result)
+              desk.studio.repository.settleQueuedTurn(projectId,row.id)
+              continue
+            }
+            if(run?.status === 'queued' && run.checkpoint?.recovered) {
+              queueRecovered(run,row.body,client)
+              continue
+            }
+            const body={...row.body,connectionId:client.id,canvasId:row.body.canvasId || client.state.canvasId}
+            if (body.kind === 'studio-continuation') {
+              void desk.harness({...body,projectId}).catch(error=>console.error('恢复创作请求失败：',error.message))
+              continue
+            }
+            const loadSkill=item => item.creativeSkillName ? loadProjectCreativeSkill(ctx.get('skills'),item.creativeSkillName) : undefined
+            try {
+              await chatTurn(ctx,store,desk,body,loadSkill,true,desk.harness,desk.workflows,true)
+            } catch (error) {
+              const state = await store.read()
+              const opening = state.items.some(item => item.id === projectId && item.creationRequestId === 'studio-home:' + row.id)
+              if (desk.studio.runtime.closed) throw error
+              if (!opening && error.code !== 'CREATIVE_SKILL_REQUIRED' && !(error.status >= 400 && error.status < 500)) {
+                console.error('恢复待处理消息失败：',error.message)
+                continue
+              }
+              if (opening) {
+                await store.mutate('首条创作请求需要处理',draft => {
+                  if (findTurnAnswer(draft.chat,projectId,row.id,'main')) return
+                  const binding = {itemId:projectId,threadId:'main',turnId:row.id,at:new Date().toISOString()}
+                  draft.chat.push({...binding,id:newId('c'),role:'user',text:body.message},
+                    {...binding,id:newId('c'),role:'assistant',text:'这次操作没有完成。',errors:[error.message]})
+                },{undoable:false})
+              }
+              const repo = desk.studio.repository
+              const task = run || repo.createRun(projectId,body)
+              repo.updateRun(task.id,{status:'needs_attention',error:{code:error.code || 'TURN_FAILED',message:error.message}})
+              repo.settleQueuedTurn(projectId,row.id)
+            }
+          }
+        }))
+        for (const result of resumed) {
+          if (result.status === 'rejected') console.error('恢复项目对话失败：',result.reason?.message)
+        }
+        for(const run of desk.studio.repository.recoverableRuns().filter(run=>run.projectId === projectId && run.status === 'queued')) {
+          if(desk.studio.runtime.active.has(run.id) || queued.some(row=>row.id === run.id))continue
+          if(!desk.projectTurns.findJob(projectId,run.id))queueRecovered(run,run.input,toonflow.channel.client(projectId))
+        }
+      })().catch(error => console.error('恢复创作队列失败：',error.message)).finally(() => recoveringQueue.delete(projectId))
+    }
+    desk.studio.dispatchApproved=async (projectId,approval) => {
+      const {path,method,body}=approval.binding
+      try {
+        const result=await performDeskAction(ctx,store,desk,{path,method,body,url:new URL('http://localhost/'),requireOwner:() => {},localCanvas:true,harness:desk.harness,approved:approval.id},(status,value) => {
+          if(status>=400)throw Object.assign(new Error(value.error || '操作未完成。'),{status})
+          return value
+        })
+        desk.studio.repository.settleApproval(projectId,approval.id,{result})
+        return result
+      } catch(error) {
+        desk.studio.repository.settleApproval(projectId,approval.id,{error:error.message},'unknown')
+        throw error
+      }
+    }
     desk.creativeImageSets = new CreativeImageSets(store,desk)
     desk.creativeAudioProductions = new CreativeAudioProductions(store,desk)
     desk.canvasPhotoEdits = createCanvasPhotoEdits(store,desk)
     desk.relayRequest = config.relayRequest
+    desk.generationConfigurationRevision=config.generationConfigurationRevision
+    desk.bindMediaTool=config.bindMediaTool
     desk.editorialTrends = config.editorialTrends
     desk.workflows = new WorkflowRunner({ store, catalog: config.activeCatalog || (() => null), key: config.workflowKey,
+      onUpdated:(id,run)=>desk.studio.workflowUpdated(id,run),
       onSaved: async (id, run, connectionId) => {
         const canvasId = run.nodeId ? run.canvasId : undefined
         const original = connectionId && await toonflow.canvasTarget(id, canvasId, AbortSignal.timeout(2000), connectionId).catch(() => null)
@@ -2473,15 +2916,14 @@ export default {
         await beforeModel()
       }),
     })
+    desk.creativeRuns.retryDrama = autoRetryDrama(store,desk)
     desk.freeCutExports = new FreeCutExports(store)
     desk.creativeBriefRenders = new CreativeBriefRenders(store,toonflow,desk.freeCutExports)
     desk.creativeBatchCanvas = new CreativeBatchCanvas(store,toonflow,desk.creativeRuns,desk.creativeBriefRenders)
     desk.freeCutDeliveryExports = new FreeCutDeliveryExports(store,toonflow)
     desk.freeCutDeliveryExports.watch()
     desk.creativeBriefRenders.watch()
-    desk.creativeRuns.watch()
     void desk.workflows.recover().catch(error => console.error('恢复工作流查询失败：', error.message))
-      .then(()=>{ if (!desk.workflowChains.closed) desk.workflowChains.watch() })
     if (typeof ctx.inject === 'function') {
       ctx.inject(['xiaohongshuPublisher', 'profileContext'], child => {
         const review = new PublishingInsights(store, child.get('xiaohongshuPublisher'), child.get('profileContext').dir)
@@ -2491,31 +2933,60 @@ export default {
           return () => { stop(); if (desk.review === review) desk.review = undefined }
         }, 'deepOperation: sync publishing insights')
       })
-      ctx.inject(['sessionController', 'agents', 'workspaceRegistry'], child => {
-        const delegate = createHarnessDelegate(child, store)
-        desk.harness = delegate
-        child.effect(() => () => { delegate.dispose(); if (desk.harness === delegate) desk.harness = undefined }, 'deepOperation: detach Harness')
+      ctx.inject(['workspaceRegistry'], child => {
+        const legacy = createHarnessSessions(child,store,{archiveLinked:true})
+        legacy.ready.catch(error=>console.error('迁移旧创作会话失败：',error.message))
+        child.effect(() => () => legacy.dispose(),'deepOperation: legacy canvas sessions')
       })
-      ctx.inject(['tools'], child => registerWorkbenchTools(child, store, async ({ path, method, body, params, requireOwner, nativeCaller }) => {
+      ctx.inject(['llm'], child => {
+        const delegate = createStudioAgent(child,store,desk.studio,desk.projectTurns)
+        desk.harness = delegate
+        void desk.studio.runtime.recover(delegate).then(async () => {
+          if (desk.harness !== delegate) return
+          await desk.studio.recoverApproved()
+          for (const client of toonflow.channel.clients.values()) {
+            if (client.state.ready && client.state.active !== false) desk.resumeQueued(client.projectId)
+          }
+        }).catch(error => console.error('恢复创作任务失败：',error.message))
+        child.effect(() => () => { if (desk.harness === delegate) desk.harness = undefined }, 'deepOperation: detach studio agent')
+      })
+      ctx.inject(['tools'], child => {
+        desk.studio.runtime.attach(child)
+        desk.studio.team.attach(child)
+        registerWorkbenchTools(child, store, async ({ path, method, body, params, requireOwner, nativeCaller, signal }) => {
         const url = new URL('http://localhost/')
         url.search = new URLSearchParams(params).toString()
         const defaults = (await desk.settings.readRaw()).modelDefaults
         return withDeskModel(defaults?.text, () => performDeskAction(ctx, store, desk, {
-          path, method, body, url, requireOwner, nativeCaller, localCanvas: true,
+          path, method, body, url, requireOwner, nativeCaller, signal, localCanvas: true,
         }, (status, value) => {
           if (status >= 400) throw new Error(value.error || '工作台操作失败。')
           try { requireOwner() }
           catch { return JSON.parse(JSON.stringify(value,hideLocalSourceDetails)) }
           return value
         }))
-      }, (stream, ref, size) => saveUploadedFile(store, stream, ref.mediaType || MIME[extname(ref.name || '').toLowerCase()], size)))
+      }, (stream, ref, size) => saveUploadedFile(store, stream, ref.mediaType || MIME[extname(ref.name || '').toLowerCase()], size),
+      ({id,requestId,tool,action}) => desk.projectTurns.recordProgress(id,requestId,{type:'tool',tool,
+        label:({save_script:'保存剧本',save_bible:'保存人物与场景',save_storyboard:'保存分镜',prepare_render:'预检渲染',render:'提交已授权镜头'})[action] || tool}))
+      })
     }
     void video.recoverAll().catch(error => { console.error('恢复视频任务失败：', error.message); video.scheduleRecovery() })
+    void desk.studio.recoverGenerations().catch(error => console.error('恢复项目生成任务失败：',error.message))
+    desk.studio.motion.recover()
+    desk.studio.editorMedia.recover()
+    void desk.studio.recoverApproved().catch(error=>console.error('恢复已确认的创作操作失败：',error.message))
     void styleSamples.video.recoverAll().catch(() => styleSamples.video.scheduleRecovery())
     if (toonflow.canvasVideo) void toonflow.canvasVideo.recoverAll().catch(() => toonflow.canvasVideo.scheduleRecovery())
-    void desk.creativeImageSets.restore().catch(error=>console.error('恢复组图任务失败',error.message))
-    void desk.creativeAudioProductions.restore().catch(error=>console.error('恢复音频任务失败',error.message))
-    ctx.effect(() => () => { desk.creativeImageSets.stop(); desk.creativeAudioProductions.stop(); desk.creativeRuns.stop(); desk.freeCutDeliveryExports.stop(); desk.creativeBriefRenders.stop(); desk.workflowChains.close(); desk.workflows.stop(); toonflow.stop(); toonflow.canvasVideo?.stop(); video.stop(); styleSamples.video.stop() }, 'dsh-media-desk: stop media tasks')
+    // Historical batches stay readable. Only the unified Harness runtime may
+    // start new work; accepted provider IDs are reconciled above.
+    ctx.effect(() => async () => {
+      desk.creativeImageSets.stop();desk.creativeAudioProductions.stop();desk.freeCutDeliveryExports.stop();desk.creativeBriefRenders.stop()
+      desk.workflowChains.close();toonflow.stop()
+      await Promise.allSettled([desk.creativeRuns.stop(),desk.studio.stop(),desk.projectTurns.stop(),desk.workflows.stop(),video.stop(),toonflow.canvasVideo?.stop(),styleSamples.video.stop()])
+      await Promise.allSettled([...desk.creativeImageSets.workers.values(),...desk.creativeAudioProductions.workers?.values?.() || []])
+      await store.queue
+      desk.workspaceStore?.close()
+    }, 'dsh-media-desk: stop media tasks')
     // 启动时恢复用户在工作台里选过的助手模型
     setAssistantModel(null)
     const registerRoutes = web => web.effect(() => web.webServer.register({

@@ -61,7 +61,8 @@ class RuntimePlugin :
             controller.detachManagedSkillOwner(owner)
         }
         managedSkillOwner = null
-        protection.setTurnRunning(false)
+        // The service can outlive Flutter while a local turn is running. A new
+        // observer reconciles the session snapshot; service teardown clears the lock.
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)
         sink?.let { controller.removeSink(it) }

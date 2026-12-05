@@ -1,8 +1,9 @@
+import { CINEMATIC_DIRECTION_GUIDE } from '../media-desk/src/cinematic-direction.js'
 // Six-section format from the mirror's /html/tutorial.html#h3 guide.
 export const H3_SECTIONS = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music']
 export const VIDEO_PROMPT_LIMIT = 8000
 
-export const SHOT_WRITING_GUIDE = '为视频写每镜提示词时，按播放顺序交代场景、主体、可见动作、镜头运动和最后停住的画面。按成片时长安排动作与剪切。分清角色对白、现场声和配乐。'
+export const SHOT_WRITING_GUIDE = '为视频写每镜提示词时，按播放顺序交代场景、主体、可见动作、镜头运动和最后停住的画面。按成片时长安排动作与剪切。分清角色对白、现场声和配乐。\n'+CINEMATIC_DIRECTION_GUIDE
 
 export const H3_WRITING_GUIDE = `${SHOT_WRITING_GUIDE}
 为 MiniMax H3 编写成片提示词时，按以下顺序输出六段，每个英文段名单独一行并跟半角冒号：

@@ -114,6 +114,52 @@ void main() {
     expect(await fresh.currentUser(), isNull);
   });
 
+  test('an updated app recovers the same phone after losing only session credentials', () async {
+    final host = await FakeRemoteHost.start(server);
+    addTearDown(host.close);
+    final store = _ReadStore(saved.values);
+    final identity = store.values.entries.singleWhere((entry) => entry.key.endsWith('.identity'));
+    store.values.removeWhere((key, _) => key.endsWith('.credentials'));
+    final account = restore(store);
+    expect(await account.currentUser(), isNull);
+    final user = await account.authorizeAccountToken(server.mintWebToken(), FakeRemoteServer.account);
+    expect(user.deviceId, original.deviceId);
+    expect(store.values[identity.key], identity.value);
+    expect(server.requests.where((r) => r == 'POST /api/v1/devices/recover'), hasLength(1));
+    expect((await account.listHosts()).single.id, host.deviceId);
+    expect((await restore(_ReadStore(store.values)).currentUser())?.deviceId, original.deviceId);
+  });
+
+  test('an ambiguous conflict on a legacy relay preserves the identity for a later retry', () async {
+    final store = _ReadStore(saved.values);
+    store.values.removeWhere((key, _) => key.endsWith('.credentials'));
+    final before = Map.of(store.values);
+    final account = restore(store);
+    server.supportsRecovery = false;
+    await expectLater(
+      account.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password),
+      throwsA(isA<RemoteConnectException>().having((e) => e.code, 'code', 'PEER_IDENTITY_MISMATCH')),
+    );
+    expect(store.values, before);
+    server.supportsRecovery = true;
+    expect((await account.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password)).deviceId, original.deviceId);
+  });
+
+  test('overlapping first sign-ins share the key saved for this installation', () async {
+    final store = _ReadStore({});
+    final a = restore(store), b = restore(store);
+    await Future.wait([a.currentUser(), b.currentUser()]);
+    final users = await Future.wait([
+      a.authorizeAccountToken(server.mintWebToken(), FakeRemoteServer.account),
+      b.authorizeAccountToken(server.mintWebToken(), FakeRemoteServer.account),
+    ]);
+    expect(users.first.deviceId, users.last.deviceId);
+    expect(users.first.deviceId, isNot(original.deviceId));
+    final restarted = restore(_ReadStore(store.values));
+    expect((await restarted.currentUser())?.deviceId, users.first.deviceId);
+    expect(await restarted.listHosts(), isEmpty);
+  });
+
   test('cancelled pin read cannot replace a newer live connection', () async {
     final host = await FakeRemoteHost.start(server);
     addTearDown(host.close);

@@ -263,5 +263,6 @@ test('owner upload route binds bytes to the selected project and exposes a reusa
   const catalog=async id=>(await (await fetch(url+'workflows/materials?id='+id,{headers:{'x-test-role':'owner'}})).json()).materials
   assert.equal((await catalog('p1'))[0].id,row.id)
   assert.deepEqual(await catalog('p2'),[])
-  assert.deepEqual((await turnMaterials(store,await store.read(),'p1',[row.id]))[0].src,row.src)
+  const authoritative=(await (await fetch(url+'state',{headers:{'x-test-role':'owner'}})).json()).state
+  assert.deepEqual((await turnMaterials(store,authoritative,'p1',[row.id]))[0].src,row.src)
 })

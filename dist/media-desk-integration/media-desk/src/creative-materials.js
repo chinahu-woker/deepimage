@@ -21,7 +21,7 @@ const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac
 const VIDEO_AUDIO_TYPES = { '.mp3': 'audio/mp3', '.wav': 'audio/wav' }
 
 const trim = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
-const localAsset = src => /^\/?media-desk\/(assets|files)\/([\w.-]+)$/.exec(src || '')
+export const localAsset = src => /^\/?media-desk\/(assets|files)\/([\w.-]+)$/.exec(src || '')
 export const isGenerationMaterial = row => ['image','video','audio'].includes(row?.kind)
 export function projectMaterialFile(store, src) {
   const local = localAsset(src)
@@ -245,13 +245,27 @@ export function storyboardDocuments(rows) {
 }
 
 export async function admitHarnessMaterials(store, uploads, sessionId, rows, signal) {
+  return materialFileBlocks(store,rows,signal,async (name,data) => {
+    if (!uploads?.uploadStream) throw new Error('当前 Harness 无法接收所选附件。')
+    const {receiptId}=await uploads.uploadStream({sessionId,data,name,signal})
+    return {type:'file',receiptId}
+  })
+}
+
+export async function studioFileBlocks(store,attachments,rows,signal) {
+  return materialFileBlocks(store,rows,signal,async (name,data) => {
+    if (!attachments?.saveFileStream) throw new Error('创作模型的附件存储尚未就绪。')
+    return {type:'file',attachment:await attachments.saveFileStream({data,name,signal})}
+  })
+}
+
+async function materialFileBlocks(store,rows,signal,makeBlock) {
   const parts = []
   const seen = new Set()
   for (const row of rows || []) {
     const local = localAsset(row.src)
     if (!local || !extname(local[2]) || seen.has(row.src)) continue
     seen.add(row.src)
-    if (!uploads?.uploadStream) throw new Error('当前 Harness 无法接收所选附件。')
     const path = join(local[1] === 'files' ? store.filesDir : ASSETS_DIR, local[2])
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
@@ -261,8 +275,7 @@ export async function admitHarnessMaterials(store, uploads, sessionId, rows, sig
       const name = title.toLowerCase().endsWith(suffix.toLowerCase()) ? title : title + suffix
       const stream = file.createReadStream({ autoClose: false, signal })
       try {
-        const { receiptId } = await uploads.uploadStream({ sessionId, data: stream, name, signal })
-        parts.push({ type: 'file', receiptId })
+        parts.push(await makeBlock(name,stream))
       } finally { stream.destroy() }
     } finally { await file.close() }
   }

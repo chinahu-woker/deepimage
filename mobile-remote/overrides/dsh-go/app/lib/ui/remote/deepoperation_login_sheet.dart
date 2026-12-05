@@ -327,6 +327,7 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
   bool _busy = false;
   bool _manageSessions = false;
   bool _showPassword = false;
+  bool _privacyAccepted = false;
   String? _error;
   ({String username, DateTime until})? _loginCooldown;
 
@@ -340,6 +341,10 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
 
   Future<void> _login() async {
     if (_busy) return;
+    if (!_privacyAccepted) {
+      setState(() => _error = context.l10n.studioPrivacyRequired);
+      return;
+    }
     final username = _email.text.trim().toLowerCase();
     final cooldown = _loginCooldown;
     if (cooldown != null && cooldown.username == username && cooldown.until.isAfter(DateTime.now())) {
@@ -476,6 +481,16 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
   }
 
   bool _current(DshRemoteRelayBackend backend) => mounted && identical(backend, ref.read(relayBackendProvider));
+
+  Future<void> _openPrivacyPolicy() async {
+    var opened = false;
+    try {
+      opened = await ref.read(urlOpenerProvider)(Uri.parse('https://deepoperation.aikna.cn/privacy'));
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && mounted) setState(() => _error = context.l10n.studioPrivacyOpenFailed);
+  }
 
   void _requireVerification(String challenge) {
     setState(() {
@@ -624,13 +639,40 @@ class _DeepOperationLoginFormState extends ConsumerState<DeepOperationLoginForm>
               minimumSize: const Size.fromHeight(48),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
-            onPressed: _busy ? null : _login,
+            onPressed: _busy || !_privacyAccepted ? null : _login,
             child: _busy
                 ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [Text(l10n.commonSignIn), const Icon(Icons.arrow_forward, size: 18)],
                   ),
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Checkbox(
+                value: _privacyAccepted,
+                onChanged: _busy
+                    ? null
+                    : (value) => setState(() {
+                        _privacyAccepted = value ?? false;
+                        if (_error == l10n.studioPrivacyRequired) _error = null;
+                      }),
+              ),
+              Expanded(
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(l10n.studioPrivacyAgree, style: theme.textTheme.bodyMedium),
+                    TextButton(
+                      onPressed: _openPrivacyPolicy,
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
+                      child: Text(l10n.studioPrivacyPolicy),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
           if (_manageSessions)
             TextButton(

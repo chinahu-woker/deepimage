@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh path MTU for domestic chat API origins
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/deepoperation-relay-transport/domestic-mtu.py
+UMask=0077

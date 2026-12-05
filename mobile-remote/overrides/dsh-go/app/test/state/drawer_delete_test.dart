@@ -368,12 +368,14 @@ void main() {
     final fixture = await _start(tester, backend: backend);
     await _bulkConfirmation(tester, fixture.container);
     expect(find.text('永久删除 2 个对话？'), findsOneWidget);
+    final confirmation = ModalRoute.of(tester.element(_confirm));
     await tester.tap(_confirm);
     await _settle(tester);
     expect(backend.calls.map((call) => call.id), ['s1', 's2']);
     expect(_tile('A first'), findsNothing);
     expect(_tile('A second'), findsOneWidget);
     expect(fixture.container.read(drawerSelectionProvider), {'s2'});
+    expect(ModalRoute.of(tester.element(find.byKey(const ValueKey('session-delete-failures')))), same(confirmation));
     expect(find.text('已删除 1 个，失败 1 个'), findsOneWidget);
     expect(find.textContaining('A second\ns2\n'), findsOneWidget);
     expect(find.textContaining('(writer-held)'), findsOneWidget);

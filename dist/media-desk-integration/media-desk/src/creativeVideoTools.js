@@ -22,7 +22,7 @@ import { storyboardRevision } from './storyboard-editor.js'
 import { projectShotBinding, usesAuxiliaryCanvas } from './storyboard-structure.js'
 import { imageReady } from './settings.js'
 import { isGenerationMaterial, itemMaterials, projectMaterialFile } from './creative-materials.js'
-import { shotVisualAssets, visualAssetTitle, visualPrompt } from './visual-design.js'
+import { shotVisualAssets, visualAssetTitle, visualDesign, visualPrompt, visualReferences } from './visual-design.js'
 import { creativeVisualAssets, visualAssetKey } from './creative-visual-assets.js'
 import { dialogueLines, dialogueSlots, dialogueVoices } from './creative-dialogue.js'
 import { matchVideoRoute, matchWorkflowRoute, roleForMode } from './creative-video-route.js'
@@ -515,14 +515,18 @@ export function createCreativeVideoTools(store, desk) {
         })
         const original = (reuseReferences ? historicalReferences(source) : [...canvasInputs, ...materialInputs(references.filter(row=>!alreadyLinked.has(row.src)))])
           .filter(ref=>!isTimelineAudio(ref))
-        const completed = reusable && !shot.continueFromPrevious && !original.length && !continuity.length && !run.visualImages &&
+        const completed = reusable && !(run.dramaRevision && oldShot?.previousDramaRequests?.length) && !shot.continueFromPrevious && !original.length && !continuity.length && !run.visualImages &&
           !prior?.requestId && prior?.status !== 'failed' && !prior?.previousFailure && oldShot &&
           (oldShot.prompt || oldShot.visual) === shot.prompt && oldShot.seconds === shot.seconds && !requested &&
-          JSON.stringify([item.videoProject?.visualDesign,oldShot.visualRefs]) === JSON.stringify([run.plan.visualDesign,shot.visualRefs]) &&
+          JSON.stringify([visualDesign(item.videoProject?.visualDesign),visualReferences(oldShot.visualRefs,visualDesign(item.videoProject?.visualDesign))]) ===
+            JSON.stringify([visualDesign(run.plan.visualDesign),visualReferences(shot.visualRefs,visualDesign(run.plan.visualDesign))]) &&
           existingCreativeVideo(item,shot.no,run)
         if (completed) { steps.push({ ...row, ...completed, route:'沿用现有成片' }); continue }
         if (!reuseReferences && !live && shot.src && !original.some(row => row.src === shot.src)) original.push({ location:'project', kind:'image', src:shot.src, title:'分镜画稿' })
         const seen = new Set()
+        const depthId = run.dramaRevision && oldShot?.directorReferences?.depth?.id
+        const depthSource = depthId && itemMaterials(item).find(row => row.id === depthId && row.kind === 'image')
+        const depthRef = depthSource && await describeFile(store,item,materialInputs([depthSource])[0])
         const sourceRefs = []
         const excludedOversized = []
         const canvasPaths = new Set(canvasInputs.map(c => c.path).filter(Boolean))
@@ -612,7 +616,7 @@ export function createCreativeVideoTools(store, desk) {
             model.mode?.some(value => typeof value === 'string' && value !== 'text')) ? await inputImageSize(frame) : undefined
           const totalBytes = withDesign.reduce((sum, ref) => sum + (ref.archiveReplay || ref.publicSource ? 0 : ref.bytes || 0),0)
           const mediaIssue = totalBytes > clipSize ? '视频模型的本地参考素材合计最多 24 MB。'
-            : referenceLimitError(withDesign, {requireDuration:false})
+            : referenceLimitError(withDesign)
           const native = models.map(model => {
             const match = mediaIssue ? {reason:mediaIssue}
               : matchVideoRoute(model,{duration,ratio,resolution:required?.resolution || originalRecipe?.resolution || live?.config?.resolution,
@@ -657,15 +661,17 @@ export function createCreativeVideoTools(store, desk) {
                 originalInputs = reuseReferences ? savedInputs : Object.fromEntries(Object.entries(savedInputs)
                   .filter(([field])=>!isGenerationMaterial({kind:spec.fields[field]?.type})))
               }
-              const match = matchWorkflowRoute(spec,{prompt,duration,ratio,refs:inputs,required,originalInputs,
+              const depthField = depthRef && Object.keys(spec.fields).find(name => /(^|_)depth(_|$)/i.test(name) && spec.fields[name].type === 'image')
+              const match = matchWorkflowRoute(spec,{prompt,duration,ratio,refs:depthField ? [...inputs,depthRef] : inputs,required,
+                originalInputs:depthField ? {...originalInputs,[depthField]:{materialId:depthRef.id}} : originalInputs,
                 automatic:requested?.kind !== 'workflow' || requested.id !== id})
-              workflowCandidates.push({spec,...match})
+              workflowCandidates.push({spec,...match,...(depthField && {depthRef})})
               routeChoices.push(option)
             } catch (error) { routeChoices.push({...option,reason:error.message}) }
           }
           const selectedWorkflow = requested
             ? requested.kind === 'workflow' && workflowCandidates.find(row => row.spec.id === requested.id)
-            : workflowCandidates.find(row => confirmed?.workflowId === row.spec.id) ||
+            : workflowCandidates.find(row => confirmed?.workflowId === row.spec.id) || workflowCandidates.find(row => row.depthRef) ||
               (!chosen || chosen.keyframe && !preferred) && workflowCandidates[0]
           return {refs,withDesign,inputs,prerequisites,prompt,routeChoices,profile,previousVideo,chosen,selectedWorkflow}
         }
@@ -684,7 +690,7 @@ export function createCreativeVideoTools(store, desk) {
         if (match.routeError) throw rejected(match.routeError)
         const {refs,withDesign,inputs,prerequisites,prompt,routeChoices,profile,previousVideo,chosen,selectedWorkflow} = match
         if (selectedWorkflow) {
-          const {spec,inputs:params,quote,output} = selectedWorkflow
+          const {spec,inputs:params,quote,output,depthRef} = selectedWorkflow
           const price = quote.kind === 'local_comfyui' ? '本机运行' : [...new Set([quote.offPeak,quote.peak])].sort((a,b) => a-b)
             .map(rate => '¥' + ((quote.seconds ? Math.max(quote.minimum,rate * quote.seconds) : rate) / 1000).toFixed(3))
             .join(' – ') + (quote.seconds ? '' : ' / 秒')
@@ -692,7 +698,7 @@ export function createCreativeVideoTools(store, desk) {
             : priorBinding?.recipe?.kind === 'workflow' ? priorBinding.nodeId : undefined
           steps.push({ ...row,nodeId:originalNode,inputs,prerequisites,routeChoices,route:spec.name,price,output,
             routeReason:requested ? '按指定工作流' : '匹配本镜素材与输出规格的工作流',
-            recipe:{kind:'workflow',workflowId:spec.id,accountId:spec.accountId,prompt,inputs:params,quote,visualAssets:designRefs,references:refs,
+            recipe:{kind:'workflow',workflowId:spec.id,accountId:spec.accountId,prompt,inputs:params,quote,visualAssets:designRefs,references:depthRef ? [...refs,depthRef] : refs,
               ...(continuation && {continuation}),
               ...(required?.hasAudio && {generateAudio:true})} })
         } else if (chosen) {
@@ -1277,7 +1283,11 @@ export function createCreativeVideoTools(store, desk) {
         JSON.stringify(shot.sourceClip) !== JSON.stringify(planned.sourceClip))) {
       throw rejected('当前分镜或项目规格已变化，请重新查看生成方案。')
     }
-    if (!auxiliary && JSON.stringify([run.plan.visualDesign,planned.visualRefs]) !== JSON.stringify([item.videoProject.visualDesign,shot.visualRefs])) {
+    const currentDesign = item.videoProject?.visualDesign
+    const comparableCurrent = visualDesign(currentDesign)
+    const comparablePlanned = visualDesign(run.plan.visualDesign)
+    if (!auxiliary && JSON.stringify([comparablePlanned,visualReferences(planned.visualRefs,comparablePlanned)]) !==
+        JSON.stringify([comparableCurrent,visualReferences(shot.visualRefs,comparableCurrent)])) {
       throw rejected('当前视觉设定已变化，请重新查看生成方案。')
     }
     const sourceKey = storyboardRevision(auxiliary ? run.plan : item.videoProject)
@@ -1286,7 +1296,8 @@ export function createCreativeVideoTools(store, desk) {
       const batch = auxiliary && batchFrom(current)
       return auxiliary
         ? batch?.canvasId === run.canvasId && storyboardRevision(batch.plan) === sourceKey
-        : storyboardRevision(current.videoProject) === sourceKey
+        : storyboardRevision(current.videoProject) === sourceKey &&
+          (!run.dramaRevision || current.dramaPipeline?.storyboardRevision === run.dramaRevision)
     }
     const assertBeforeSubmit = current => {
       ensureActive?.()
@@ -1632,7 +1643,7 @@ export function createCreativeVideoTools(store, desk) {
       }
       const key = `${run.id}/${step.number}/${step.versionId}`
       takesSynced[step.number] = step.versionId
-      const takes = (run.narration || []).filter(row => row.number === step.number)
+      const takes = (run.narration || []).filter(row => row.number === step.number && !(step.lipSync && row.attachedDialogue))
       const shot = creativeDeliveryShotPlan(run,step.number)
       const musicCut = run.plan.musicVideo?.cuts[step.number - 1]
       const lines = !musicCut && !run.voiceTrack && shot && !shot.sourceClip && run.delivery?.subtitles ? dialogueSlots(shot) : []

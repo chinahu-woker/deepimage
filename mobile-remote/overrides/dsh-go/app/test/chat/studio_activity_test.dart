@@ -53,7 +53,10 @@ void main() {
       expect(find.byType(WebSearchLoading), findsNothing);
       await tester.tap(find.text(appL10n.studioSearchRunning));
       await pumpFrames(tester);
-      expect(find.byType(WebSearchLoading), findsOneWidget);
+      final expanded = find.byType(WebSearchLoading);
+      expect(find.descendant(of: expanded, matching: find.text('测试来源')), findsOneWidget);
+      expect(find.descendant(of: expanded, matching: find.byType(FractionallySizedBox)), findsNothing);
+      expect(mark, findsOneWidget);
       await tester.tap(find.text(appL10n.studioSearchRunning));
       await pumpFrames(tester);
       expect(find.byType(WebSearchLoading), findsNothing);

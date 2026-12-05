@@ -19,12 +19,14 @@ export function inputSummary(inputs) {
 }
 
 const PATHS = {
+  document: 'M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 16h6',
   home: 'M3 10.5 12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9',
   chart: 'M4 4v16h17M8 16v-4m5 4V7m5 9v-7',
   plus: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M18 6L6 18',
   steer: 'M3 6v3a5 5 0 0 0 5 5h12m-5-5 5 5-5 5',
   send: 'M12 19V5M6 11l6-6 6 6',
+  stop: 'M6 6h12v12H6z',
   check: 'M5 12.5l4.5 4.5L19 7',
   chevL: 'M14.5 5.5L8 12l6.5 6.5',
   chevR: 'M9.5 5.5L16 12l-6.5 6.5',

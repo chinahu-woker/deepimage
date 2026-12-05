@@ -918,6 +918,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         final chat = ref.read(chatProvider(openSession));
         if (chat.openApproval == null) deferredAnswer = chat.singleQuestion?.eventId;
       }
+      ref.read(studioEngineStartupProvider.notifier).requestForSend();
       if (!await _waitForPhoneStartup() || !mounted) return;
     }
     if (initialPromptDraftKey != null && _draftKey != initialPromptDraftKey) return;
@@ -1518,7 +1519,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   }
 
   void _toast(String message) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.maybeOf(context)?.showTopNotice(message);
   }
 
   // ---------------------------------------------------------------------------
@@ -2047,7 +2048,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
             !connected &&
                 !connAsync.hasError &&
                 ref.watch(localRuntimeProvider.select((s) => s.status.phase == RuntimePhase.running)));
-    final canCompose = connected || preparingPhone;
+    final onDemand = localStudio && boot == StudioEngineStartup.stopped &&
+        ref.watch(localRuntimeProvider.select((s) => s.available && (s.status.phase == RuntimePhase.installed ||
+            s.status.phase == RuntimePhase.notInstalled && s.status.bundledVersion != null)));
+    final canCompose = connected || preparingPhone || onDemand;
     final tidying = starting && ref.watch(localRuntimeProvider.select((s) => s.status.tidyingFiles));
     // The engine stopped on its own: the failure card above the empty state
     // carries the recovery, so the empty state offers no second one.
@@ -2156,7 +2160,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         !serverFault &&
         !needsRelayModel &&
         chat?.streamLost != true &&
-        (preparingPhone || connected && chat?.controlReady == false);
+        (onDemand || preparingPhone || connected && chat?.controlReady == false);
     final emptySessionNeedsHelp =
         chat?.empty == true && (idle != null || failureCard || modelSyncMessage != null && !canUsePhoneModels);
     final idleBlank =

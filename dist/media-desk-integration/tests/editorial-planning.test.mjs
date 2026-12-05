@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:http'
+import { readTrendBoards } from '../src/trend-stream.js'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
@@ -60,8 +62,17 @@ test('planning routes reuse the selected account and keep generated candidates s
       if (name === 'webServer') apply(host)
       if (name === 'xiaohongshuPublisher') apply({ get: name => name === 'xiaohongshuPublisher' ? publisher : { dir: home }, effect() {} })
     } }
+  const fast = { id: 'industry', label: '行业热点', status: 'ready', fetchedAt: '2026-11-28T05:00:00Z', items: [{ title: '旧纸再利用', heat: '500 阅读' }] }
+  const slow = { id: 'slow', label: '稍慢来源', status: 'error', items: [] }
+  const gate = Promise.withResolvers()
   MediaDesk.apply(host, {
-    editorialTrends: async () => ({ sources: [{ id: 'industry', label: '行业热点', status: 'ready', fetchedAt: '2026-11-28T05:00:00Z', items: [{ title: '旧纸再利用', heat: '500 阅读' }] }] }),
+    editorialTrends: async (_owner, emit) => {
+      if (!emit) return { sources: [fast] }
+      emit(fast)
+      await gate.promise
+      emit(slow)
+      return { sources: [fast, slow] }
+    },
   })
   async function post(path, input, principal = 'owner') {
     const req = Object.assign(Readable.from(input === undefined ? [] : [Buffer.from(JSON.stringify(input))]), {
@@ -79,6 +90,22 @@ test('planning routes reuse the selected account and keep generated candidates s
   const trends = await post('planning/trends')
   assert.equal(trends.body.sources[0].items[0].title, '旧纸再利用')
   assert.equal(prompts.length, 0)
+  const server = createServer((req, res) => { void route(req, res) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { gate.resolve(); server.closeAllConnections(); server.close() })
+  const response = await fetch('http://127.0.0.1:' + server.address().port + '/media-desk/planning/trends', {
+    headers: { Accept: 'application/x-ndjson', 'test-principal': 'owner' }, signal: AbortSignal.timeout(5000),
+  })
+  const firstBoard = Promise.withResolvers()
+  const seen = []
+  const finished = readTrendBoards(response, board => {
+    seen.push(board.id)
+    firstBoard.resolve(board)
+  })
+  assert.equal((await firstBoard.promise).items[0].title, fast.items[0].title)
+  assert.deepEqual(seen, ['industry'])
+  gate.resolve()
+  assert.deepEqual((await finished).sources.map(source => source.id), ['industry', 'slow'])
   const drafted = await post('planning/profile', input)
   assert.equal(drafted.status, 200)
   assert.equal(drafted.body.profile.identity, input.profile.identity)

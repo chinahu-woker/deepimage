@@ -1,8 +1,8 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const state = { csrf: '', user: null, challenge: '', page: 'overview', epoch: 0, logQuery: new URLSearchParams(), logs: [], config: null, dirty: false, fingerprint: '', resolved: false, authEpoch: 0, errorRows: [], errorCursor: null, loading: false };
-const names = { overview: '服务概览', logs: '转发日志', errors: 'App 报错', config: '服务配置' };
-const messages = { SEARCH_CONFIGURATION_REQUIRED: '开启联网搜索前，请填写 DeepSeek 搜索 API Key。', ADMIN_REQUIRED: '当前账号没有管理员权限。', NEWAPI_AUTH_FAILED: '登录信息或安全验证无效，请重试。', NEWAPI_CHALLENGE_EXPIRED: '验证码流程已失效，请重新登录。', NEWAPI_VERIFICATION_UNSUPPORTED: '当前登录验证方式暂不支持，请使用账号的两步验证码方式。', ADMIN_SESSION_EXPIRED: '登录已过期，请重新登录。', NEWAPI_UNAVAILABLE: '暂时无法连接 New API，请稍后重试。', CONFIGURATION_KEY_REQUIRED: '服务端尚未配置 ADMIN_CONFIG_ENCRYPTION_KEY，请先配置加密主密钥。', CONFIGURATION_LOCKED: '无法解密现有配置，请核对服务端加密主密钥。', CONFIGURATION_CONFLICT: '配置已被其他管理员更新。你的输入仍保留，请核对后刷新。', PUSH_CONFIGURATION_REQUIRED: '开启推送前，请填写 RAM 凭据及至少一个平台的 AppKey 和 AppSecret。', RATE_LIMITED: '操作过于频繁，请稍后重试。', CSRF_REJECTED: '登录校验失败，请刷新页面后重试。', INVALID_MESSAGE: '输入内容不符合要求，请检查后重试。' };
+const names = { honeypot: '蜜罐监控', overview: '服务概览', analytics: '设备与流量', logs: '转发日志', errors: 'App 报错', config: '服务配置' };
+const messages = { HONEYPOT_MONITOR_UNAVAILABLE: '无法读取宿主机蜜罐监控，请检查管理连接。', HONEYPOT_START_FAILED: '启动请求未确认，请刷新查看服务状态。', SEARCH_CONFIGURATION_REQUIRED: '开启联网搜索前，请填写 DeepSeek 搜索 API Key。', ADMIN_REQUIRED: '当前账号没有管理员权限。', NEWAPI_AUTH_FAILED: '登录信息或安全验证无效，请重试。', NEWAPI_CHALLENGE_EXPIRED: '验证码流程已失效，请重新登录。', NEWAPI_VERIFICATION_UNSUPPORTED: '当前登录验证方式暂不支持，请使用账号的两步验证码方式。', ADMIN_SESSION_EXPIRED: '登录已过期，请重新登录。', NEWAPI_UNAVAILABLE: '暂时无法连接 New API，请稍后重试。', CONFIGURATION_KEY_REQUIRED: '服务端尚未配置 ADMIN_CONFIG_ENCRYPTION_KEY，请先配置加密主密钥。', CONFIGURATION_LOCKED: '无法解密现有配置，请核对服务端加密主密钥。', CONFIGURATION_CONFLICT: '配置已被其他管理员更新。你的输入仍保留，请核对后刷新。', PUSH_CONFIGURATION_REQUIRED: '开启推送前，请填写 RAM 凭据及至少一个平台的 AppKey 和 AppSecret。', RATE_LIMITED: '操作过于频繁，请稍后重试。', CSRF_REJECTED: '登录校验失败，请刷新页面后重试。', INVALID_MESSAGE: '输入内容不符合要求，请检查后重试。' };
 function node(tag, text, attrs = {}) { const e = document.createElement(tag); if (text !== undefined && text !== null) e.textContent = String(text); for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else e.setAttribute(k, v); } return e; }
 function notify(text, error = false) { $('notice').hidden = !text; $('notice').textContent = text; $('notice').className = error ? 'error' : ''; }
 function time(raw) { const d = new Date(raw); return Number.isFinite(d.getTime()) ? d.toLocaleString('zh-CN', { hour12: false }) : '—'; }
@@ -10,6 +10,8 @@ function button(text, action, style = 'secondary') { const b = node('button', te
 function showError(e) { if(e.stale)return; notify(e.message || '读取失败，请重试。', true); }
 function loginScreen() { state.authEpoch++;
   for(const id of ['config-fields','log-rows','error-rows','error-details','metrics','relay-info','server-info','status-cards','device-rows','push-info','traffic-summary','latency-summary','traffic-chart','latency-chart'])$(id).replaceChildren();
+  resetHoneypot();
+  clearAnalytics(); state.logQuery=new URLSearchParams(); $('log-filter').reset();
   $('traffic-since').textContent='';
   $('service-state').textContent='正在读取';$('devices-count').textContent='正在读取';$('device-empty').hidden=true;
   $('device-distribution').hidden=true;
@@ -26,7 +28,7 @@ async function api(path, { method = 'GET', body } = {}) {
   if(authEpoch!==state.authEpoch)throw Object.assign(new Error(''),{stale:true});
   if (!response.ok) {
     const code = result.error?.code;
-    if (response.status === 401 && !path.startsWith('/auth/')) loginScreen();
+    if ((response.status === 401 || code === 'ADMIN_REQUIRED') && !path.startsWith('/auth/')) loginScreen();
     throw new Error(messages[code] || `操作失败（${response.status}）。请稍后重试。`);
   }
   return result;
@@ -82,10 +84,59 @@ function renderMonitoring(m, connections) {
   chart('latency-chart',trend,[{key:'averageMs',label:'平均延迟',color:'series-blue'},{key:'p95Ms',label:'P95 延迟',color:'series-teal'}],connections ? '等待设备心跳样本（通常 25 秒）' : '当前没有设备连接，暂无心跳样本',milliseconds);
   $('traffic-since').textContent = m ? `统计自 ${time(m.since)}（重启后重置）。转发消息量含封装，不重复计量；不含心跳与网络协议开销。` : '暂无统计数据';
 }
+let honeypotStarting = false
+function resetHoneypot(message = '正在读取') {
+  $('hp-state').textContent = message
+  $('hp-details').replaceChildren()
+  $('hp-rows').replaceChildren()
+  $('hp-records-state').textContent = ''
+  $('hp-start').disabled = true
+}
+function renderHoneypot(v) {
+  const states = { active:'运行中', inactive:'已停止', failed:'启动失败', activating:'启动中', deactivating:'停止中' }
+  $('hp-state').textContent = v.loaded ? (states[v.state] || v.state) : '服务未安装或未加载'
+  $('hp-start').disabled = honeypotStarting || !v.loaded || !['inactive','failed'].includes(v.state)
+  details($('hp-details'), { '健康探针': v.responding ? '响应正常' : '无响应', '自动重启次数':v.restarts, '检查时间':time(v.checkedAt) })
+  const rows = $('hp-rows')
+  rows.replaceChildren()
+  const reasons = { bait_path:'访问诱饵路径', direct_honeypot:'直接访问', client_telemetry:'遥测请求', canary_key_reuse:'诱饵令牌复用', login_burst:'登录突增', refresh_flood:'刷新请求突增' }
+  for (const entry of v.records?.items || []) {
+    const reason = entry.trigger.replace(/^quarantined:/,'').replace(/_\d+$/,'')
+    const label = (entry.trigger.startsWith('quarantined:') ? '隔离中 · ' : '') + (reasons[reason] || '其他触发')
+    const signals = [entry.crossIp && '令牌跨 IP',entry.xffMismatch && '转发头与来源不符'].filter(Boolean)
+    const row = node('tr')
+    for (const cell of [time(entry.at),entry.ip || '未知',label,entry.method+' '+entry.path,signals.join('、') || '—']) row.append(node('td',cell))
+    rows.append(row)
+  }
+  const notes = []
+  if (!v.records) notes.push('取证日志读取失败')
+  else {
+    if (!v.records.items.length) notes.push('当前范围暂无可展示记录')
+    if (v.records.skipped) notes.push('部分记录格式异常')
+    if (v.records.limited) notes.push('大文件仅展示末尾记录')
+  }
+  $('hp-records-state').textContent = notes.join(' · ')
+}
+$('hp-start').addEventListener('click', async () => {
+  if (honeypotStarting) return
+  const epoch = state.epoch
+  honeypotStarting = true
+  $('hp-start').disabled = true
+  $('hp-state').textContent = '正在启动'
+  try {
+    await api('/honeypot/start', {method:'POST'})
+    if (epoch === state.epoch) {
+      honeypotStarting = false
+      await load()
+    }
+  } catch (error) {
+    if (epoch === state.epoch) { resetHoneypot('启动结果待核对，请刷新'); showError(error) }
+  } finally { honeypotStarting = false }
+})
 async function load() {
   if (!state.user) return; const epoch = ++state.epoch, page = state.page; state.loading=true; $('refresh').disabled = true; $('more-errors').disabled=true; $('more-logs').disabled=true;
   if(page==='errors'){state.errorCursor=null;$('more-errors').hidden=true;}
-  if(page==='logs')$('more-logs').hidden=true;
+  if(page==='logs'){state.logs=[];$('log-rows').replaceChildren();$('log-empty').hidden=true;$('more-logs').hidden=true;}
   try {
     if (page === 'overview') {
       const v = await api('/overview'); if (epoch !== state.epoch) return;
@@ -97,22 +148,79 @@ async function load() {
       details($('server-info'), { '进程运行时间': uptime(v.relay?.uptimeSeconds ?? 0), '进程内存': v.relay?.memoryBytes == null ? '—' : `${(v.relay.memoryBytes / 1048576).toFixed(1)} MB`, '更新时间': time(Date.now()) });
       const devices = v.relay?.onlineDevices ?? []; $('device-rows').replaceChildren(); $('devices-count').textContent = `${devices.length} 台在线`; $('device-empty').hidden = devices.length > 0;
       const hosts = devices.filter(d => d.role === 'host').length, clients = devices.length - hosts; $('device-distribution').hidden = !devices.length; $('hosts-count').textContent = `电脑端 ${hosts}`; $('clients-count').textContent = `客户端 ${clients}`; $('device-bar').max = devices.length || 1; $('device-bar').value = hosts;
-      for (const d of devices) { const tr = node('tr'); for (const value of [d.name, d.role === 'host' ? '电脑端' : '客户端', d.platform, d.version || '—', milliseconds(d.rttMs), d.connectedAt ? time(d.connectedAt) : '—']) tr.append(node('td', value)); $('device-rows').append(tr); }
+      for (const d of devices) { const tr = node('tr'); for (const value of [d.name, d.role === 'host' ? '电脑端' : '客户端', d.platform, d.version || '—', d.ip || '—', d.region, milliseconds(d.rttMs), d.connectedAt ? time(d.connectedAt) : '—']) tr.append(node('td', value)); $('device-rows').append(tr); }
       details($('relay-info'), { 'HTTP 请求总数（本次运行）': v.relay?.requests ?? 0, '失败请求（本次运行）': v.relay?.errors ?? 0, '认证失败（本次运行）': v.relay?.authenticationFailures ?? 0, '未写入的日志': v.droppedLogs ?? 0, '转发日志保留': '7 天', 'App 报错保留': '30 天' });
       details($('push-info'), { '公告推送': v.push?.configured ? '已启用' : '未启用', '同步状态': v.push?.configured ? v.push.ready ? '同步正常' : '同步异常，正在重试' : '等待配置', '配置应用': v.configurationError ? '配置已保存，推送启动失败' : '正常' });
       if (v.configurationError) notify('配置已保存，但推送服务启动失败。请核对 EMAS 配置及服务端日志。', true);
-    } else if (page === 'logs') { await loadLogs(false, epoch); }
+    } else if (page === 'honeypot') {
+      try {
+        const value = await api('/honeypot')
+        if (epoch === state.epoch) { notify(''); renderHoneypot(value) }
+      } catch (error) {
+        if (epoch !== state.epoch) return
+        resetHoneypot('监控暂不可用')
+        throw error
+      }
+    } else if (page === 'analytics') { await loadAnalytics(epoch); } else if (page === 'logs') { await loadLogs(false, epoch); }
     else if (page === 'errors') { await loadErrors(false,epoch); }
     else { const v = await api('/config'); if (epoch !== state.epoch) return; renderConfig(v); }
   } catch (error) { if (epoch === state.epoch && page === 'overview') { $('service-state').textContent = '状态读取失败'; $('devices-count').textContent = '状态未知'; for (const id of ['metrics','status-cards','server-info','relay-info','device-rows','push-info','traffic-summary','latency-summary','traffic-chart','latency-chart']) $(id).replaceChildren(); $('traffic-since').textContent=''; $('device-distribution').hidden = true; $('device-empty').hidden = true; } throw error;
   } finally { if (epoch === state.epoch) {state.loading=false;$('refresh').disabled=false;$('more-errors').disabled=false;$('more-logs').disabled=false;} }
 }
-$('log-filter').addEventListener('submit', e => { e.preventDefault(); state.logQuery = new URLSearchParams(); const status = $('log-status').value; if (status === 'errors') state.logQuery.set('errors', 'true'); else if (status) state.logQuery.set('status', status); if ($('log-route').value.trim()) state.logQuery.set('route', $('log-route').value.trim()); void load().catch(showError); });
+$('log-filter').addEventListener('submit', e => { e.preventDefault(); state.logQuery = new URLSearchParams(); const status = $('log-status').value; if (status === 'errors') state.logQuery.set('errors', 'true'); else if (status) state.logQuery.set('status', status); if ($('log-ip').value.trim()) state.logQuery.set('ip',$('log-ip').value.trim()); if ($('log-route').value.trim()) state.logQuery.set('route', $('log-route').value.trim()); void load().catch(showError); });
+function clearAnalytics() {
+  for (const id of ['usage-metrics','region-rows','signal-rows','install-rows']) $(id).replaceChildren();
+  state.installBefore=null; $('more-installs').hidden=true;
+}
+function tableRow(id, values) {
+  const row=node('tr');
+  for(const value of values) { const cell=node('td'); cell.append(value instanceof Node ? value : String(value)); row.append(cell); }
+  $(id).append(row);
+}
+function emptyRow(id, columns, text) {
+  const row=node('tr'); row.append(node('td',text,{colspan:columns,class:'empty'})); $(id).append(row);
+}
+async function loadAnalytics(epoch, before=null) {
+  const v=await api('/analytics'+(before?'?before='+encodeURIComponent(before):''));
+  if(epoch!==state.epoch || state.page!=='analytics')return;
+  if(!before) {
+    clearAnalytics(); notify('');
+    const total=v.totals.plugin+v.totals.app;
+    for (const [label,value] of [['插件安装',v.totals.plugin],['App 安装',v.totals.app],['近 7 天新增',v.totals.recent],['已连接过中转',v.connectedDevices],['当前在线',v.connections]]) {
+      const card=node('div',null,{class:'metric'});card.append(node('span',label),node('strong',value.toLocaleString()));$('usage-metrics').append(card);
+    }
+    const counts=new Map(v.regions.map(row=>[row.region,row.count]));
+    for(const region of Object.keys(v.onlineByRegion))if(!counts.has(region))counts.set(region,0);
+    for(const [region,count] of counts) tableRow('region-rows',[region,count,total?(100*count/total).toFixed(1)+'%':'—',v.onlineByRegion[region]||0]);
+    if(!counts.size)emptyRow('region-rows',4,'暂无安装或在线地域数据');
+    for(const r of v.traffic) {
+      const flags=[];
+      if(r.requests>=600)flags.push('请求量偏高');
+      if(r.denied>=10)flags.push('鉴权失败 '+r.denied+' 次');
+      if(r.limited)flags.push('限流 '+r.limited+' 次');
+      if(r.failed)flags.push('服务端错误 '+r.failed+' 次');
+      const address=node('span',r.ip);address.append(node('small',r.region));
+      tableRow('signal-rows',[address,r.requests,flags.join(' · '),button('查看请求',async()=>{
+        $('log-filter').reset();$('log-ip').value=r.ip; state.logQuery=new URLSearchParams({ip:r.ip});
+        document.querySelector('nav [data-page="logs"]').click();
+      },'quiet')]);
+    }
+    if(!v.traffic.length)emptyRow('signal-rows',4,'最近 15 分钟未发现符合条件的请求');
+  }
+  for(const r of v.items)tableRow('install-rows',['#'+r.number,r.kind==='plugin'?'插件':'App',r.platform,r.version,r.region,time(r.firstSeen),time(r.lastSeen)]);
+  if(!before&&!v.items.length)emptyRow('install-rows',7,'尚未收到用户开启统计后的首次上报');
+  state.installBefore=v.next;$('more-installs').hidden=!v.next;
+}
+$('more-installs').addEventListener('click',async()=>{
+  if(state.loading||!state.installBefore)return;
+  const btn=$('more-installs');btn.disabled=true;
+  try{await loadAnalytics(state.epoch,state.installBefore);}catch(e){showError(e);}finally{btn.disabled=false;}
+});
 async function loadLogs(more, epoch = state.epoch) {
   const query = new URLSearchParams(state.logQuery); if (more && state.logs.length) query.set('before', state.logs.at(-1).id);
   const v = await api('/logs?' + query); if (epoch !== state.epoch || state.page !== 'logs') return;
   state.logs = more ? [...state.logs, ...v.items] : v.items; $('log-rows').replaceChildren(); $('log-empty').hidden = state.logs.length > 0; $('more-logs').hidden = v.items.length < 50;
-  for (const r of state.logs) { const tr = node('tr'); tr.append(node('td', time(r.at)), node('td', `${r.method} ${r.route}`, { class: 'code' }), node('td', r.status, { class: r.status >= 400 ? 'failure' : '' }), node('td', `${r.durationMs} ms`)); const last = node('td', r.code || '—', { class: 'code' }); last.append(node('small', r.requestId)); tr.append(last); $('log-rows').append(tr); }
+  for (const r of state.logs) { const tr = node('tr'); tr.append(node('td', time(r.at)), node('td', r.ip || '—'), node('td', `${r.method} ${r.route}`, { class: 'code' }), node('td', r.status, { class: r.status >= 400 ? 'failure' : '' }), node('td', `${r.durationMs} ms`)); const last = node('td', r.code || '—', { class: 'code' }); last.append(node('small', r.requestId)); tr.append(last); $('log-rows').append(tr); }
 }
 $('more-logs').addEventListener('click', async () => { if(state.loading)return; $('more-logs').disabled = true; try { await loadLogs(true); } catch (e) { showError(e); } finally { $('more-logs').disabled = false; } });
 $('unresolved').addEventListener('change', () => void load().catch(showError));
@@ -250,4 +358,4 @@ $('config-form').addEventListener('submit', async e => {
   finally { if(authEpoch===state.authEpoch)submit.disabled = !state.config?.editable; }
 });
 void api('/session').then(enter).catch(error => { loginScreen(); if (!error.message.includes('登录已过期')) $('login-error').textContent = error.message; });
-setInterval(() => { if (!document.hidden && state.user && state.page === 'overview') void load().catch(showError); }, 15000);
+setInterval(() => { if (!document.hidden && state.user && !state.loading && !honeypotStarting && ['overview', 'honeypot'].includes(state.page)) void load().catch(showError); }, 15000);

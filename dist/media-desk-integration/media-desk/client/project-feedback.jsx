@@ -15,7 +15,7 @@ function assetRow(label, assets, unit = '张') {
     state: working ? 'processing' : failed ? 'error' : done === assets.length ? 'ready' : 'empty' }
 }
 
-export function ProjectFeedback({ project, live, onReceipt, activity, pendingVideo }) {
+export function ProjectFeedback({ project, live, onReceipt, activity, pendingVideo, compact=false }) {
   const production = project?.production
   const images = [production?.cover, ...(production?.images || []), ...(production?.shots || [])].filter(Boolean)
   const videos = (project?.videoProject?.shots || []).flatMap((shot, index) => {
@@ -27,7 +27,7 @@ export function ProjectFeedback({ project, live, onReceipt, activity, pendingVid
     if (!videos.some(video => video.index === number - 1)) videos.push({ index: number - 1, status: 'pending-resume' })
   }
   const pendingShots = (pendingVideo?.shots || []).filter(number => !completed(videos.find(video => video.index === number - 1)))
-  if (!production && !videos.length && !activity) return null
+  if (!production && !videos.length && (!activity || compact)) return null
   const runningProduction = production?.status === 'running'
   const runningImages = images.some(active)
   const runningVideo = videos.some(active)
@@ -72,7 +72,7 @@ export function ProjectFeedback({ project, live, onReceipt, activity, pendingVid
   const firstImage = images.find(asset => asset.src)
   const firstVideo = videos.find(video => video.src)
   return <section className="md-task-feedback" data-state={state} aria-label={t('项目执行状态')}>
-    <header>{running ? <Loading dots label={heading} /> : <strong role="status">{heading}</strong>}</header>
+    <header>{running && !compact ? <Loading dots label={heading} /> : <strong role="status">{heading}</strong>}</header>
     <dl>{rows.map(row => <div key={row.label} data-state={row.state}><dt>{row.label}</dt><dd>{row.text}</dd></div>)}</dl>
     {pendingShots.length ? <p className="md-msg-note">{t('视频任务待继续：第 {shots} 镜', { shots: pendingShots.join('、') })}</p> : null}
     {production?.needsProvider && partialImages ? <p className="md-msg-note">{t('尚未配置图片模型，图片未生成。')}</p> : null}

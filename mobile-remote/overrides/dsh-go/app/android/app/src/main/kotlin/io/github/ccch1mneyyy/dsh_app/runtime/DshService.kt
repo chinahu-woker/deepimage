@@ -74,6 +74,7 @@ class DshService : Service() {
                     running = false
                     stopForegroundCompat()
                 }
+                protection.refresh()
                 postInstallAlert(this, intent.getBooleanExtra(EXTRA_INSTALL_OK, true))
             }
             ACTION_PHONE_STOP -> {
@@ -115,10 +116,11 @@ class DshService : Service() {
                 foreground(notification)
                 running = true
                 protection.attach(this)
-                acquireWakeLock()
                 registerNetworkCallback(controller)
                 logBackgroundPolicy(controller)
+                acquireWakeLock() // Cover startup until the runtime publishes its phase.
                 controller.startProcess()
+                protection.refresh()
             }
         }
         // A newer accepted command may still be waiting for onStartCommand, including a no-op stop.
@@ -195,6 +197,15 @@ class DshService : Service() {
             )
         }.getOrNull() ?: return
         controller.note(line)
+    }
+
+    internal fun updateEngineWakeLock(phase: RuntimeController.Phase, turnRunning: Boolean) {
+        if (installSink != null || phase == RuntimeController.Phase.INSTALLING ||
+            phase == RuntimeController.Phase.STARTING || phase == RuntimeController.Phase.RUNNING && (turnRunning || PhoneControl.peek()?.liveTask()?.paused == false)) {
+            acquireWakeLock()
+        } else {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
     }
 
     private fun acquireWakeLock() {
@@ -335,6 +346,7 @@ class DshService : Service() {
                 return
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            AndroidBackgroundProtection.get(context).refresh()
             nm.notify(NOTIFICATION_ID, buildNotification(context, RuntimeController.get(context)))
         }
 

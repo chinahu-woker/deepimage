@@ -24,8 +24,8 @@ python3 tool/l10n_merge.py
   --dart-define=DSH_APP_VERSION=0.1.5-ios-dev
 # Install in place and attach without uninstalling existing simulator data.
 xcrun simctl install "$simulator_id" build/ios/iphonesimulator/Runner.app
-xcrun simctl launch "$simulator_id" app.deepoperation.mobile
-exec "$flutter_bin" attach -d "$simulator_id" --app-id app.deepoperation.mobile \
+xcrun simctl launch "$simulator_id" cn.aikna.deepoperation
+exec "$flutter_bin" attach -d "$simulator_id" --app-id cn.aikna.deepoperation \
   --dart-define=DEEP_REMOTE_ONLY=true \
   "--dart-define=DEEP_REMOTE_URL=$remote_url" \
   --dart-define=DSH_APP_VERSION=0.1.5-ios-dev

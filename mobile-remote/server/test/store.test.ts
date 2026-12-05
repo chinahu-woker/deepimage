@@ -1,8 +1,47 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { Store } from '../src/store.js'
+import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomUUID } from 'node:crypto'
+import { deviceRecoveryPath, hash, Store } from '../src/store.js'
 const descriptor = (role: 'host' | 'client') => ({ deviceId: randomUUID(), identityKey: 'public-key', name: 'test', role, platform: 'linux', clientVersion: '0.6.3' })
+
+test('phone recovery renews a paired identity only for its owner and original key', async t => {
+  const store = Store.memory(), keys = generateKeyPairSync('x25519')
+  const phone = { ...descriptor('client'), identityKey: keys.publicKey.export({ format: 'jwk' }).x! }
+  const host = descriptor('host')
+  const original = store.register(phone, 'alice'), session = store.account('alice').token
+  store.register(host, 'alice')
+  const pair = store.createPairing(host.deviceId)
+  store.claimPairing(pair.id, pair.code, phone.deviceId)
+  store.approvePairing(pair.id, host.deviceId, true)
+  assert.throws(() => store.registerPhone(phone, store.account('bob').token), /DEVICE_ACCOUNT_CHANGED/)
+  assert.throws(() => store.registerPhone({ ...phone, identityKey: 'other-key' }, session), /PEER_IDENTITY_MISMATCH/)
+  function challenge() {
+    const c = store.registerPhone(phone, session)
+    assert.ok('serverPublicKey' in c)
+    const peer = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: c.serverPublicKey }, format: 'jwk' })
+    const shared = diffieHellman({ privateKey: keys.privateKey, publicKey: peer })
+    const key = hkdfSync('sha256', shared, c.challengeId, 'dsh-pairing-v1/mobile', 32)
+    const proof = createHmac('sha256', Buffer.from(key)).update(['POST', deviceRecoveryPath, hash(JSON.stringify({ deviceId: phone.deviceId }))].join('\n')).digest('base64url')
+    return { ...c, proof }
+  }
+  const first = challenge()
+  assert.throws(() => store.recoverPhone(store.account('alice').token, phone.deviceId, first.challengeId, first.proof), /DEVICE_PROOF_INVALID/)
+  assert.throws(() => store.recoverPhone(session, phone.deviceId, first.challengeId, 'wrong'), /DEVICE_PROOF_INVALID/)
+  assert.equal(store.authenticate(original.accessToken).descriptor.deviceId, phone.deviceId)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + 61_000)
+  assert.throws(() => store.recoverPhone(session, phone.deviceId, first.challengeId, first.proof), /DEVICE_PROOF_INVALID/)
+  const next = challenge()
+  const recovered = store.recoverPhone(session, phone.deviceId, next.challengeId, next.proof)
+  assert.equal(store.authenticate(recovered.accessToken).descriptor.deviceId, phone.deviceId)
+  assert.ok(store.paired(phone.deviceId, host.deviceId))
+  assert.throws(() => store.authenticate(original.accessToken), /AUTH_INVALID/)
+  assert.throws(() => store.recoverPhone(session, phone.deviceId, next.challengeId, next.proof), /DEVICE_PROOF_INVALID/)
+  const revoked = challenge()
+  store.revoke(phone.deviceId, 'alice')
+  assert.throws(() => store.recoverPhone(session, phone.deviceId, revoked.challengeId, revoked.proof), /DEVICE_REVOKED/)
+  await store.close()
+})
 
 test('a public descriptor cannot replace a registered device credential', async () => {
   const store = Store.memory(), device = descriptor('host')

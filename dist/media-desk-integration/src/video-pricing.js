@@ -24,6 +24,11 @@ const storyboardDurations = Array.from({ length: 60 }, (_, index) => index + 1)
 const seedance25 = 'doubao-seedance-2-5-260628'
 const h3 = 'minimax-h3-full-1080p'
 export const isWanMixedVideo = model => /^wan3\.0-video(?:-prime)?$/.test(model)
+export const wanMixedRatios = ['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16']
+export function videoOutputIssue(provider,{ratio}) {
+  return provider.protocol === 'newapi-video' && isWanMixedVideo(provider.model) && ratio && !wanMixedRatios.includes(ratio)
+    ? `当前万相 3.0 通道不支持 ${ratio}，可选画幅为 ${wanMixedRatios.join('、')}。` : ''
+}
 const wanTextOptions = new Map([
   ['wan3.0-video', [['480p', '720p', '1080p'], storyboardDurations.slice(1, 30)]],
   ['wan3.0-video-prime', [['480p', '720p', '1080p'], storyboardDurations.slice(1, 30)]],
@@ -99,7 +104,7 @@ export function videoCanvasOptions(provider) {
   if (wan) {
     const limited480 = wan[0].includes('480p') && /^(?:wan2\.[25]-t2v|wanx2\.1-t2v)/i.test(provider.model)
     const mixed = isWanMixedVideo(provider.model)
-    return { ...(mixed ? { mode: ['text', ['imageReference:9', 'videoReference:3', 'audioReference:3'], 'startEndRequired'], audio: 'optional', videoRatios: ['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16', '21:9'] } : {}), durationResolutionMap: limited480 ? [
+    return { ...(mixed ? { mode: ['text', ['imageReference:9', 'videoReference:3', 'audioReference:3'], 'startEndRequired'], audio: 'optional', videoRatios: [...wanMixedRatios] } : {}), durationResolutionMap: limited480 ? [
       { duration: wan[1], resolution: ['480p'], ratios: ['16:9', '1:1', '9:16'] },
       { duration: wan[1], resolution: wan[0].filter(key => key !== '480p') },
     ] : [{ duration: wan[1], resolution: wan[0] }] }

@@ -1,0 +1,50 @@
+import { $n as e, D as t, On as n, b as r, g as i, k as a, mt as o, nr as s } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { M as c, h as l } from "./messageMarkdown-DkywJfCL.js";
+//#region ../toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/icon-B9ufy3Wq.js
+var u = a({
+	__name: "icon",
+	props: {
+		icon: {
+			type: null,
+			required: !0
+		},
+		width: {
+			type: Number,
+			required: !1,
+			default: 14
+		},
+		height: {
+			type: Number,
+			required: !1,
+			default: 14
+		},
+		class: {
+			type: null,
+			required: !1
+		},
+		style: {
+			type: null,
+			required: !1
+		}
+	},
+	setup(a) {
+		let u = a, { icons: d } = l(), f = i(() => typeof u.icon == "string" ? d.value[u.icon] : u.icon), p = i(() => c(u)), m = i(() => p.value.style);
+		return (i, c) => (o(), r("div", {
+			"data-stream-markdown": "icon",
+			style: s(m.value)
+		}, [t(n(f), {
+			"aria-hidden": "true",
+			width: a.width,
+			height: a.height,
+			class: e(u.class),
+			style: s(a.style)
+		}, null, 8, [
+			"width",
+			"height",
+			"class",
+			"style"
+		])], 4));
+	}
+});
+//#endregion
+export { u as default };

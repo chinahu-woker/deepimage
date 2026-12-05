@@ -1,5 +1,5 @@
 // Permanent deletion is separate from archive and never has an undo window.
-import 'dart:async';
+import '../../common/brief_notice.dart';
 
 import 'package:dsh_client/dsh_client.dart' show SessionSummary;
 import 'package:flutter/material.dart';
@@ -125,199 +125,136 @@ Future<void> deleteSessionsFlow(
   if (reason != null) return;
   final titles = {for (final row in rows) row.sessionId: sessionTitle(row)};
   ModalRoute<Object?>? confirmationRoute;
-  final confirmed = await showAppDialog<bool>(
+  var submitting = false;
+  SessionDeletionResult? failed;
+  final result = await showAppDialog<SessionDeletionResult>(
     context: context,
     onRouteChanged: (route, _) => confirmationRoute = route,
-    builder: (dialog) => Consumer(
-      builder: (context, ref, _) {
-        // Rebuild on capability/connection changes; confirmation itself still
-        // checks the lease synchronously immediately before it returns consent.
-        final available = ref.watch(sessionDeletionAvailableProvider);
-        final busy = ref.watch(sessionDeletionBusyProvider);
-        final scope = ref.watch(drawerScopeProvider);
-        final reason = sessionDeletionDisabledReason(
-          context,
-          available: available,
-          busy: busy,
-          sessions: archived
-              ? ref.read(sessionsProvider.notifier).archivedSessions
-              : scope?.sessions ?? const <SessionSummary>[],
-          ids: ids,
-        );
-        final current = owner.isCurrent(ref);
-        return AlertDialog(
-          key: const ValueKey('session-delete-confirmation'),
-          title: Text(
-            ids.length == 1
-                ? context.l10n.shellDeleteChatConfirmation(titles[ids.single] ?? ids.single)
-                : context.l10n.shellDeleteChatsConfirmation(ids.length),
-          ),
-          content: SingleChildScrollView(
-            child: Text(
-              current ? [context.l10n.shellDeleteWarning, ?reason].join('\n\n') : context.l10n.shellDeleteOwnerChanged,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                if (confirmationRoute?.isCurrent == true) Navigator.pop(dialog, false);
-              },
-              child: Text(context.l10n.commonCancel),
-            ),
-            FilledButton(
-              key: const ValueKey('session-delete-confirm'),
-              style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
-              onPressed: current && reason == null && scope?.readOnly == false
-                  ? () {
-                      if (confirmationRoute?.isCurrent == true) Navigator.pop(dialog, owner.isCurrent(ref));
-                    }
-                  : null,
-              child: Text(context.l10n.shellDeletePermanently),
-            ),
-          ],
-        );
-      },
-    ),
-  );
-  // The pop result arrives before the reverse animation has removed the dialog.
-  // Wait for that exact route so progress never covers a still-visible confirmation.
-  await confirmationRoute?.completed;
-  if (!context.mounted || confirmed != true || !owner.isCurrent(ref)) return;
-  // Do not reinterpret an old selection as a newly created selection with the
-  // same IDs while the confirmation was open.
-  if (selection != null && !identical(ref.read(drawerSelectionProvider), selection)) return;
-  final navigator = Navigator.of(context, rootNavigator: true);
-  final progress = DialogRoute<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) => PopScope(
-      canPop: false,
-      child: AlertDialog(
-        key: const ValueKey('session-delete-progress'),
-        content: Row(
-          children: [
-            const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
-            const SizedBox(width: 16),
-            Expanded(child: Text(context.l10n.shellDeletingChats)),
-          ],
-        ),
-      ),
-    ),
-  );
-  unawaited(navigator.push(progress));
-  List<String> deleted;
-  Map<String, String> failures;
-  try {
-    final result = await ref.read(sessionDeletionProvider.notifier).delete(ids, owner: owner);
-    if (!context.mounted || result.retired || !owner.isCurrent(ref)) return;
-    deleted = result.deleted;
-    failures = result.failures;
-  } catch (_) {
-    if (!context.mounted || !owner.isCurrent(ref)) return;
-    deleted = const [];
-    failures = {for (final id in ids) id: 'failed'};
-  } finally {
-    // Remove only our own route, never a host switcher's or another dialog.
-    if (navigator.mounted && progress.isActive) navigator.removeRoute(progress);
-    await progress.completed;
-  }
-  if (!context.mounted || !owner.isCurrent(ref)) return;
-  if (selection != null) {
-    if (!identical(ref.read(drawerSelectionProvider), selection)) return;
-    final notifier = ref.read(drawerSelectionProvider.notifier);
-    if (failures.isEmpty) {
-      notifier.end();
-    } else {
-      // Successful rows disappear only after server acknowledgement. Failed
-      // rows stay selected so they can be inspected or explicitly retried.
-      notifier.setAll(failures.keys);
-    }
-    if (!context.mounted || !owner.isCurrent(ref)) return;
-    final current = ref.read(drawerSelectionProvider);
-    final selectionChanged = failures.isEmpty
-        ? current != null
-        : current == null || current.length != failures.length || !current.containsAll(failures.keys);
-    if (selectionChanged) return;
-  }
-  if (failures.isEmpty) {
-    _showDeletionReceipt(context, deleted.length);
-    return;
-  }
-  await showAppDialog<void>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      key: const ValueKey('session-delete-failures'),
-      title: Text(context.l10n.shellDeletePartial(deleted.length, failures.length)),
-      content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final entry in failures.entries)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  '${titles[entry.key] ?? entry.key}\n${entry.key}\n${sessionDeletionFailureText(context, entry.value)} (${entry.value})',
+    builder: (dialog) => StatefulBuilder(
+      builder: (_, update) => Consumer(
+        builder: (context, ref, _) {
+          if (failed case final outcome?) {
+            return AlertDialog(
+              key: const ValueKey('session-delete-failures'),
+              title: Text(context.l10n.shellDeletePartial(outcome.deleted.length, outcome.failures.length)),
+              content: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final entry in outcome.failures.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          '${titles[entry.key] ?? entry.key}\n${entry.key}\n${sessionDeletionFailureText(context, entry.value)} (${entry.value})',
+                        ),
+                      ),
+                  ],
                 ),
               ),
-          ],
-        ),
+              actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(context.l10n.commonDone))],
+            );
+          }
+
+          // Rebuild on capability/connection changes; confirmation itself still
+          // checks the lease synchronously immediately before it returns consent.
+          final available = ref.watch(sessionDeletionAvailableProvider);
+          final busy = ref.watch(sessionDeletionBusyProvider);
+          final scope = ref.watch(drawerScopeProvider);
+          final reason = sessionDeletionDisabledReason(
+            context,
+            available: available,
+            busy: busy,
+            sessions: archived
+                ? ref.read(sessionsProvider.notifier).archivedSessions
+                : scope?.sessions ?? const <SessionSummary>[],
+            ids: ids,
+          );
+          final current = owner.isCurrent(ref);
+          return PopScope(
+            canPop: !submitting,
+            child: AlertDialog(
+              key: const ValueKey('session-delete-confirmation'),
+              title: Text(
+                ids.length == 1
+                    ? context.l10n.shellDeleteChatConfirmation(titles[ids.single] ?? ids.single)
+                    : context.l10n.shellDeleteChatsConfirmation(ids.length),
+              ),
+              content: SingleChildScrollView(
+                child: Text(
+                  current
+                      ? [context.l10n.shellDeleteWarning, if (!submitting) ?reason].join('\n\n')
+                      : context.l10n.shellDeleteOwnerChanged,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: submitting
+                      ? null
+                      : () {
+                          if (confirmationRoute?.isCurrent == true) Navigator.pop(dialog);
+                        },
+                  child: Text(context.l10n.commonCancel),
+                ),
+                FilledButton(
+                  key: const ValueKey('session-delete-confirm'),
+                  style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+                  onPressed: !submitting && current && reason == null && scope?.readOnly == false
+                      ? () async {
+                          final route = confirmationRoute;
+                          if (submitting || route == null || !route.isCurrent || !owner.isCurrent(ref)) return;
+                          if (selection != null && !identical(ref.read(drawerSelectionProvider), selection)) {
+                            Navigator.pop(dialog);
+                            return;
+                          }
+                          final navigator = Navigator.of(dialog);
+                          update(() => submitting = true);
+                          SessionDeletionResult outcome;
+                          try {
+                            outcome = await ref.read(sessionDeletionProvider.notifier).delete(ids, owner: owner);
+                          } catch (_) {
+                            outcome = SessionDeletionResult(failures: {for (final id in ids) id: 'failed'});
+                          }
+                          if (!navigator.mounted || !route.isActive) return;
+                          if (route.isCurrent &&
+                              !outcome.retired &&
+                              outcome.failures.isNotEmpty &&
+                              owner.isCurrent(ref) &&
+                              (selection == null || identical(ref.read(drawerSelectionProvider), selection))) {
+                            if (selection != null) {
+                              ref.read(drawerSelectionProvider.notifier).setAll(outcome.failures.keys);
+                            }
+                            update(() => failed = outcome);
+                            return;
+                          }
+                          if (route.isCurrent) {
+                            navigator.pop(outcome);
+                          } else {
+                            navigator.removeRoute(route, outcome);
+                          }
+                        }
+                      : null,
+                  child: submitting
+                      ? Text(context.l10n.shellDeletingChats, key: const ValueKey('session-delete-progress'))
+                      : Text(context.l10n.shellDeletePermanently),
+                ),
+              ],
+            ),
+          );
+        },
       ),
-      actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(context.l10n.commonDone))],
     ),
   );
-}
-
-// This receipt belongs at the top: a bottom snackbar covers the composer
-// as soon as the person closes the drawer to continue chatting.
-void _showDeletionReceipt(BuildContext context, int count) {
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) return;
-  messenger
-    ..clearMaterialBanners()
-    ..removeCurrentMaterialBanner();
-  var current = true;
-  late final ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason> receipt;
-  void close() {
-    if (current && messenger.mounted) receipt.close();
+  await confirmationRoute?.completed;
+  if (!context.mounted || result == null || result.retired || !owner.isCurrent(ref)) return;
+  final deleted = result.deleted;
+  if (result.failures.isNotEmpty) return;
+  if (selection != null) {
+    if (!identical(ref.read(drawerSelectionProvider), selection)) return;
+    ref.read(drawerSelectionProvider.notifier).end();
   }
-
-  receipt = messenger.showMaterialBanner(
-    MaterialBanner(
-      content: _DeletionReceiptText(text: context.l10n.shellChatsDeleted(count), onTimeout: close),
-      actions: [TextButton(onPressed: close, child: Text(context.l10n.commonClose))],
-    ),
-  );
-  unawaited(receipt.closed.then((_) => current = false));
-}
-
-class _DeletionReceiptText extends StatefulWidget {
-  const _DeletionReceiptText({required this.text, required this.onTimeout});
-
-  final String text;
-  final VoidCallback onTimeout;
-
-  @override
-  State<_DeletionReceiptText> createState() => _DeletionReceiptTextState();
-}
-
-class _DeletionReceiptTextState extends State<_DeletionReceiptText> {
-  late final Timer _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(const Duration(seconds: 4), widget.onTimeout);
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Text(widget.text);
+  ScaffoldMessenger.maybeOf(context)
+      ?.showTopNotice(context.l10n.shellChatsDeleted(deleted.length), closeLabel: context.l10n.commonClose);
 }
 
 String sessionDeletionFailureText(BuildContext context, String code) => switch (code) {

@@ -112,6 +112,10 @@ function deliveryEntries(state,id) {
       add('video',[file.id || file.src],{...details,title:titleOf(file.title,details.title),origin:scope,
         file:{data:file,choice:briefExportSelection(file)},hasSubtitles:Boolean(file.subtitle)})
     }
+    for (const file of item.packagedVideos || []) {
+      addExport(file,{title:item.title,sequence:file.sequenceName,at:when(file.exportedAt),width:file.width,height:file.height,
+        duration:file.duration,status:file.checked})
+    }
     const exportOrigin = new Map(chat.flatMap(message=>{
       const id = message.freeCutExportJob?.requestId || message.timelineDraft?.requestId
       return id ? [[id,message]] : []

@@ -1,3 +1,4 @@
+import { studioSkillRegistrations } from '../media-desk/src/studio/skills.js'
 // These skills use the host's native registry, so installing the bundle does
 // not write into or replace the user's own skill directories.
 const publishingRules = `
@@ -48,4 +49,5 @@ ${publishingRules}`,
 
 export function registerPresetSkills(registry) {
   for (const skill of presetSkills) registry.register(skill)
+  for (const skill of studioSkillRegistrations) registry.register(skill)
 }

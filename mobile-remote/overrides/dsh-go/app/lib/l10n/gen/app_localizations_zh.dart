@@ -7757,6 +7757,18 @@ class L10nZh extends L10n {
   String get studioLoginTitle => '登录工作台';
 
   @override
+  String get studioPrivacyAgree => '我已阅读并同意';
+
+  @override
+  String get studioPrivacyPolicy => '《隐私政策》';
+
+  @override
+  String get studioPrivacyRequired => '请先阅读并同意隐私政策。';
+
+  @override
+  String get studioPrivacyOpenFailed => '无法打开隐私政策，请检查网络或浏览器设置。';
+
+  @override
   String get deepOperationRemoteMode => '电脑远程模式';
 
   @override

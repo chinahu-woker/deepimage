@@ -164,14 +164,14 @@ async function directRows(item,messages,readGenerations,add,turns) {
     const saved = current || generation
     if (!saved.status) continue
     add(answer,{
-      id:answer.id,canvasId:generation.canvasId,kind:({workflow:'workflowNode',video:'videoNode',image:'imageNode',audio:'audioNode'})[generation.kind],
+      id:answer.id,canvasTaskId:requestId,canvasId:generation.canvasId,kind:({workflow:'workflowNode',video:'videoNode',image:'imageNode',audio:'audioNode'})[generation.kind],
       title:turns.get(JSON.stringify([answer.threadId || 'main',answer.turnId]))?.slice(0,100),
       ...statusSummary([saved]),...(saved.status === 'waiting' && saved.error && {error:text(saved.error)}),
     })
   }
 }
 
-export async function creativeTaskOverview(state,{readGenerations,listExports,photoEditStatus,itemId,threadId,canvasId:scopeCanvas} = {}) {
+export async function creativeTaskOverview(state,{readGenerations,listCanvasTasks,listExports,photoEditStatus,itemId,threadId,canvasId:scopeCanvas} = {}) {
   const messagesByProject = new Map()
   for (const row of state.chat) {
     if (!row.itemId || itemId && row.itemId !== itemId || threadId && !inConversation(row,itemId,threadId)) continue
@@ -179,9 +179,9 @@ export async function creativeTaskOverview(state,{readGenerations,listExports,ph
     messages.push(row)
     messagesByProject.set(row.itemId,messages)
   }
-  const rows = await Promise.all(state.items.filter(item=>!item.sample && !item.archived && messagesByProject.has(item.id)).map(async item=>{
+  const rows = await Promise.all(state.items.filter(item=>!item.sample && !item.archived && (!itemId || item.id===itemId) && (messagesByProject.has(item.id) || listCanvasTasks && !threadId)).map(async item=>{
     const validThreads = new Set(['main',...(item.chatThreads || []).map(row=>row.id)])
-    const conversation = messagesByProject.get(item.id).filter(row=>validThreads.has(row.threadId || 'main'))
+    const conversation = (messagesByProject.get(item.id) || []).filter(row=>validThreads.has(row.threadId || 'main'))
     const messages = conversation.filter(row=>row.role === 'assistant')
     const turns = new Map(conversation.filter(row=>row.role === 'user' && row.turnId && typeof row.text === 'string')
       .map(row=>[JSON.stringify([row.threadId || 'main',row.turnId]),row.text]))
@@ -229,9 +229,18 @@ export async function creativeTaskOverview(state,{readGenerations,listExports,ph
       add(answer,{id:answer.id,canvasId,kind:'export',...statusSummary(steps,{issue:batch.waiting})})
     }
     await directRows(item,messages,readGenerations,add,turns)
+    for(const row of listCanvasTasks?.(item) || []) {
+      if(scopeCanvas && row.canvasId!==scopeCanvas)continue
+      const linked=tasks.find(task=>task.canvasTaskId===row.taskId && task.kind===row.kind)
+      if(threadId && !linked)continue
+      const destination={...(linked?.destination || {itemId:item.id,threadId:'main'}),canvasId:row.canvasId,nodeId:row.nodeId}
+      const merged={...row,id:linked?.id || item.id+'/canvas/'+row.taskId,title:row.title || linked?.title,project:text(item.title),at:row.at || linked?.at || 0,destination}
+      if(linked)Object.assign(linked,merged)
+      else tasks.push(merged)
+    }
     return tasks
   }))
-  const priority = {attention:0,approval:1,active:2,paused:3,completed:4}
+  const priority = {attention:0,approval:1,active:2,paused:3,completed:4,abandoned:5}
   return rows.flat().sort((a,b)=>priority[a.status]-priority[b.status] || b.at-a.at)
 }
 
@@ -251,7 +260,7 @@ export async function replyToCreativeTaskProgress(store,body,intent,readTasks) {
     if (intent.title && row.title !== intent.title || intent.kind && !['video','videoNode','batch'].includes(row.kind)) return false
     if (intent.filter === 'active') return row.active
     if (intent.filter === 'attention') return row.status === 'attention'
-    return intent.filter !== 'unfinished' || row.status !== 'completed'
+    return intent.filter !== 'unfinished' || !['completed','abandoned'].includes(row.status)
   })
   return store.mutate('记录创作任务进度',draft=>{
     const existing = findTurnAnswer(draft.chat,focusId,turnId,threadId)
@@ -265,7 +274,8 @@ export async function replyToCreativeTaskProgress(store,body,intent,readTasks) {
     const base = {itemId:focusId,threadId,turnId,at:new Date().toISOString()}
     const answer = {...base,id:newId('c'),role:'assistant',text:unavailable,
       ...(!unavailable && {creativeTaskProgress:{area,filter:intent.filter,capturedAt,total:matching.length,rows:matching.slice(0,8)}})}
-    draft.chat.push({...base,id:newId('c'),role:'user',text:message},answer)
+    draft.chat.push({...base,id:newId('c'),role:'user',text:message,...(area==='canvas' && canvasId && {resend:{canvasId}}),
+      ...(body.regenerateOf && {regenerateOf:body.regenerateOf})},answer)
     draft.chat = trimConversation(draft.chat,answer)
     return {state:draft,answer}
   },{undoable:false})

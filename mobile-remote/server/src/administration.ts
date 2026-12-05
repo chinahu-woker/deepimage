@@ -8,6 +8,10 @@ import { AdminRepository,configFields,reportsSchema,type RelayAdminConfig,type R
 import { ManagedSearch } from './managed-search.js'
 import { ManagedTrends } from './managed-trends.js'
 
+import { installationSchema } from './installation-statistics.js'
+import { honeypotRequest } from './honeypot.js'
+import { normalizeAddress } from './client-address.js'
+
 type Session={access:string;csrf:string;expires:number;owner:string}
 const write=(res:ServerResponse,status:number,value:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))}
 const token=(req:IncomingMessage)=>/^Bearer ([^\s]{1,8192})$/.exec(req.headers.authorization??'')?.[1]
@@ -28,7 +32,7 @@ export class RelayAdministration {
   private dropped=0
   private runtimeError?:string
   private pruning?:NodeJS.Timeout
-  constructor(readonly repository:AdminRepository,private newApi:NewApi,private origin:string,private metrics:()=>unknown,private reload?:(value:RelayAdminConfig)=>Promise<void>,private pushStatus:()=>unknown=()=>({configured:false}),checkAccount:(owner:string)=>Promise<void>=async()=>{throw new ApiError('ACCOUNT_STATUS_UNAVAILABLE',503)}){this.search=new ManagedSearch(repository,newApi,origin,checkAccount)}
+  constructor(readonly repository:AdminRepository,private newApi:NewApi,private origin:string,private metrics:()=>{connections:number;connectedDevices:number;onlineDevices:{region:string}[]},private reload?:(value:RelayAdminConfig)=>Promise<void>,private pushStatus:()=>unknown=()=>({configured:false}),checkAccount:(owner:string)=>Promise<void>=async()=>{throw new ApiError('ACCOUNT_STATUS_UNAVAILABLE',503)}){this.search=new ManagedSearch(repository,newApi,origin,checkAccount)}
   async initialize(){await this.repository.initialize();this.pruning=setInterval(()=>{void this.repository.prune().catch(()=>{})},3600_000);this.pruning.unref();await this.repository.prune()}
   private limited(key:string,max=20){
     for(const [k,v]of this.rate)if(v.until<Date.now())this.rate.delete(k)
@@ -70,6 +74,11 @@ export class RelayAdministration {
       res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
       res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8'});res.end(bytes);return true
     }
+    if(method==='POST'&&path==='/api/v1/usage/installations'){
+      this.limited('installation:'+address,60)
+      await this.repository.installations.report(installationSchema.parse(await input(req,1024)),address)
+      write(res,200,{accepted:true});return true
+    }
     if(method==='POST'&&path==='/api/v1/diagnostics/reports'){
       const access=token(req);if(!access)throw new ApiError('AUTH_INVALID',401)
       this.limited(`report-ip:${address}`,60)
@@ -97,7 +106,17 @@ export class RelayAdministration {
       const access=token(req);if(!access)throw new ApiError('AUTH_INVALID',401)
       await this.newApi.profile(access)
       const {revision,value}=await this.repository.config()
-      write(res,200,await this.trends.list(revision,value));return true
+      if (req.headers.accept?.includes('application/x-ndjson')) {
+        res.writeHead(200, {'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+        res.flushHeaders()
+        await this.trends.list(revision,value,source => {
+          if (!res.destroyed) res.write(JSON.stringify({source}) + '\n')
+        })
+        if (!res.destroyed) res.end('{"done":true}\n')
+      } else {
+        write(res,200,await this.trends.list(revision,value))
+      }
+      return true
     }
     const search=/^\/api\/v1\/mobile\/web\/(search|fetch)$/.exec(path)
     if(method==='POST'&&search){
@@ -125,14 +144,33 @@ export class RelayAdministration {
       const auth=await this.newApi.verify(v.challengeId,v.code,address);await this.createSession(auth.access,res);return true
     }
     const {session,user,key}=await this.authorize(req,res)
+    if(method==='GET'&&path==='/api/admin/v1/honeypot'){
+      res.setHeader('Cache-Control','no-store')
+      write(res,200,await honeypotRequest('status'));return true
+    }
+    if(method==='POST'&&path==='/api/admin/v1/honeypot/start'){
+      this.limited('honeypot-start:'+session.owner,5)
+      res.setHeader('Cache-Control','no-store')
+      write(res,200,await honeypotRequest('start'));return true
+    }
     if(method==='GET'&&path==='/api/admin/v1/session'){write(res,200,{user:{id:user.id,role:user.role,name:user.name},csrf:session.csrf});return true}
     if(method==='POST'&&path==='/api/admin/v1/auth/logout'){this.sessions.delete(key);await this.newApi.logoutDashboard(session.access).catch(()=>{});write(res,200,{signedOut:true});return true}
     if(method==='GET'&&path==='/api/admin/v1/overview'){write(res,200,{...await this.repository.counts(),relay:this.metrics(),push:this.pushStatus(),droppedLogs:this.dropped,configurationError:this.runtimeError??null});return true}
+    if(method==='GET'&&path==='/api/admin/v1/analytics'){
+      const before=z.coerce.number().int().positive().optional().parse(url.searchParams.get('before')??undefined)
+      const snapshot=await this.repository.analytics(before)
+      const {connections,connectedDevices,onlineDevices}=this.metrics()
+      const onlineByRegion:Record<string,number>={}
+      for(const device of onlineDevices)onlineByRegion[device.region]=(onlineByRegion[device.region]??0)+1
+      write(res,200,{...snapshot,connections,connectedDevices,onlineByRegion});return true
+    }
     if(method==='GET'&&path==='/api/admin/v1/logs'){
       const before=z.coerce.number().int().positive().optional().parse(url.searchParams.get('before')??undefined)
       const status=z.coerce.number().int().min(100).max(599).optional().parse(url.searchParams.get('status')??undefined)
       const route=z.string().max(120).parse(url.searchParams.get('route')??'')
-      write(res,200,await this.repository.listLogs({before,status,route,errors:url.searchParams.get('errors')==='true'}));return true
+      const rawIp=url.searchParams.get('ip'), ip=normalizeAddress(rawIp)
+      if(rawIp&&!ip)throw new ApiError('INVALID_MESSAGE')
+      write(res,200,await this.repository.listLogs({before,status,route,ip:ip??undefined,errors:url.searchParams.get('errors')==='true'}));return true
     }
     if(method==='GET'&&path==='/api/admin/v1/errors'){write(res,200,await this.repository.listErrors(url.searchParams.get('unresolved')==='true',z.string().max(512).optional().parse(url.searchParams.get('cursor')??undefined)));return true}
     const error=/^\/api\/admin\/v1\/errors\/([a-f0-9]{64})$/.exec(path)
@@ -149,7 +187,7 @@ export class RelayAdministration {
   async close(){if(this.pruning)clearInterval(this.pruning);await Promise.allSettled([...this.pending]);this.sessions.clear();this.search.close();await this.repository.close()}
 }
 
-const loggedRoutes=new Set(['/health','/ready','/admin','/admin/','/admin/app.js','/admin/style.css',
+const loggedRoutes=new Set(['/api/admin/v1/honeypot','/api/admin/v1/honeypot/start','/api/v1/usage/installations','/api/admin/v1/analytics','/health','/ready','/admin','/admin/','/admin/app.js','/admin/style.css',
 '/api/v1/mobile/search-config','/api/v1/mobile/web/search','/api/v1/mobile/web/fetch','/api/v1/workbench/trends',
 '/api/v1/auth/oauth/providers','/api/v1/auth/login','/api/v1/auth/newapi/login','/api/v1/auth/newapi/verify','/api/v1/auth/newapi/exchange','/api/v1/auth/me','/api/v1/auth/refresh','/api/v1/cloud/authorize','/api/v1/cloud/chat','/api/v1/devices','/api/v1/devices/register','/api/v1/pairings','/api/v1/pairings/claim','/api/v1/metrics','/api/v1/diagnostics/reports','/api/v1/mobile/push-config',
 '/api/admin/v1/auth/login','/api/admin/v1/auth/verify','/api/admin/v1/auth/logout','/api/admin/v1/session','/api/admin/v1/overview','/api/admin/v1/logs','/api/admin/v1/errors','/api/admin/v1/config']);

@@ -1,3 +1,4 @@
+import { listAutomaticProjectSkills } from './creative-skills.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { callModel, chatPrompts, extractJson, modelInfo, modelStatus, withDeskModel } from './ai.js'
@@ -17,7 +18,7 @@ import { campaignIntent } from './creative-campaign.js'
 import { chooseImageProvider, creativeChatTurn } from './creative-chat.js'
 import { hasFootageCommand } from './creative-footage.js'
 import { imageSetIntent, replyToImageSet } from './creative-image-sets.js'
-import { creativeMaterialContext } from './creative-materials.js'
+import { creativeMaterialContext, turnMaterials } from './creative-materials.js'
 import { musicVideoIntent, musicVideoRequestText } from './creative-music-video.js'
 import { creativePlanFollowup, failedShotCorrection, failedShotPlanTarget, maskMentions, planHistoryIntent, readPlanMentions, replyToCreativePlan, replyToPlanHistory, shotGenerationRequest } from './creative-plan-chat.js'
 import { campaignPackageIntent, cutAuditIntent, deliveryAuditIntent, deliveryAuditModel, deliveryPackageIntent, displayedCreativeVersion, exportAuditIntent, replyToCampaignPackage, replyToCutAudit, replyToDeliveryAudit, replyToExportAudit } from './creative-review-chat.js'
@@ -368,15 +369,31 @@ export function createChatTurnRouter({
     const toolRequest = workflowRunner && !directNode && !failedTarget && !body.timeline && !body.resumeFrom && !guidance && !explicitHarness(message)
       ? await readShotRouteInstructions(desk, withoutSourceSearch(maskMentions(message, requestMentions), sourceRequest)) : undefined
 
+    const dramaItem = planItem || (harness && focusId ? (await store.read()).items.find(row => row.id === focusId) : undefined)
+    const frozenMaterials = /@画布选区/.test(message) ? selection?.storyboardMaterials || [] : []
     if (harness && !nativeCaller && !body.timeline && !body.resumeFrom && !guidance && !explicitHarness(message) &&
-        shouldDelegateDramaToHarness({ message, materials: body.materials || requestMentions.map(m => m.material).filter(Boolean), item: planItem, body })) {
+        shouldDelegateDramaToHarness({ message, materials: [...(body.materials || requestMentions.map(m => m.material).filter(Boolean)),...frozenMaterials], item:dramaItem, body })) {
       const state = await store.read()
       const prior = findTurnAnswer(state.chat, focusId, body.turnId, body.threadId)
       if (prior) return { state, answer: prior }
       const item = state.items.find(row => row.id === focusId)
       const turn = await resolveTurn(ctx, store, desk, body.turn, loadCreativeSkill)
       const history = state.chat.filter(row => !row.taskRecord && inConversation(row, focusId, body.threadId))
-      const mats = turnMaterials(store, state, focusId, body.materialIds)
+      if (/@画布选区/.test(message) && ((!frozenMaterials.length && !selection?.spatialNodes?.length) || selection?.error)) {
+        throw Object.assign(new Error(selection?.error || '请重新选择原画布素材或节点。'),{status:409})
+      }
+      const requestedMaterials = body.materialIds === undefined
+        ? item?.creativeReferences || [] : await turnMaterials(store,state,focusId,body.materialIds)
+      const mats = [...new Map([...requestedMaterials,...frozenMaterials].map(row => [row.id,row])).values()]
+      if (item && mats.length) {
+        await store.mutate('保存短剧本轮参考素材',draft => {
+          const project = draft.items.find(row => row.id === focusId)
+          if (!project) throw Object.assign(new Error('当前项目已关闭。'),{status:409})
+          project.dramaPipeline ||= {}
+          const preservedVideos = (project.dramaPipeline.referenceMaterials || []).filter(row => row?.kind === 'video')
+          project.dramaPipeline.referenceMaterials = [...new Map([...preservedVideos, ...mats].map(row => [row.id, row])).values()]
+        },{undoable:false})
+      }
       const result = await harness({
         projectId: focusId,
         threadId: body.threadId,
@@ -507,7 +524,7 @@ export function createChatTurnRouter({
     const turn = planTarget?.failedShot?.exact ? undefined : await resolveTurn(ctx, store, desk, body.turn, loadCreativeSkill)
 
     if (localCanvas && body.timeline) {
-      const job = desk.projectTurns.projects.get(focusId)?.active
+      const job = desk.projectTurns.line(focusId,body.threadId)?.active
       const run = () => runFreeCutAgent(ctx, desk.toonflow, {
         itemId: focusId, canvasId: body.canvasId, connectionId: body.connectionId,
         timeline: body.timeline, requestId: body.turnId, message, signal, timelineAudio,
@@ -521,7 +538,7 @@ export function createChatTurnRouter({
         onExportProgress: ({ status, progress }) => {
           if (job?.id === body.turnId) {
             job.exportProgress = { status, progress }
-            desk.projectTurns?.notify?.(focusId)
+            desk.projectTurns?.notify?.(focusId,body.threadId)
           }
         },
         prepareVideoEdit: (target, binding, input) => prepareFreeCutVideoEdit(desk, target, binding, input),
@@ -616,7 +633,7 @@ export function createChatTurnRouter({
         ...input, store, desk: workflowRunner ? desk : {}, selection, connectionId: body.connectionId, generated, confirmBatch: Boolean(workflowRunner),
         workflowRunner, workflowTurn: guidance ? body.workflowTurn : body.turnId || newId('wf'), loadSkill: loadCreativeSkill,
         onProgress,
-        listSkills: async () => (await ctx.get('skills')?.list() || []).filter(s => s.invocation?.modelInvocable),
+        listSkills: () => listAutomaticProjectSkills(ctx.get('skills')),
       }) : undefined,
       loadCreativeSkill,
       createVideoNode: localCanvas ? (id, model) => desk.toonflow.createVideoNode(id, model, body.canvasId, body.connectionId) : undefined,
@@ -725,27 +742,17 @@ export function createChatTurnRouter({
         plan = scriptUrl
           ? { reply: `脚本已保存到《${createdIdea.title}》。点击回执即可打开项目编辑。${material.notice}`, ops: [] }
           : { reply: `已创建灵感和脚本。${material?.notice || '内容根据当前对话整理。'}`, ops: [] }
-      } else if (!focusId && workflowRunner) {
-        agentRequested = true
-        const workbench = chatPrompts(snapshot, message, { history })
+      } else {
+        agentRequested = !focusId
+        const focused = focusId && snapshot.items.find(row => row.id === focusId)
+        const workbench = { ...chatPrompts(snapshot, message, { focusId, history }), focusId, editing: focused?.production?.status === 'done' }
         const decision = await runCanvasAgent(ctx, null, {
-          store, desk, turn, message, workflowRunner, confirmBatch: true, materials: Array.isArray(materials) ? materials : [],
-          history: history.slice(-8), workflowTurn: turnId || randomUUID(), workbench, receipts: agentReceipts,
-          loadSkill: loadCreativeSkill, listSkills: async () => (await ctx.get('skills')?.list() || []).filter(row => row.invocation?.modelInvocable),
+          store, desk, turn, message, signal, workflowRunner, confirmBatch: true, materials: Array.isArray(materials) ? materials : [],
+          history: history.slice(-8).map(({ role, text }) => ({ role, text })), workflowTurn: turnId || randomUUID(), workbench, receipts: agentReceipts,
+          loadSkill: loadCreativeSkill, listSkills: () => listAutomaticProjectSkills(ctx.get('skills')),
         })
         engine = decision.engine
         plan = decision
-      } else {
-        const { system, user } = chatPrompts(snapshot, message, { focusId, history })
-        const editing = snapshot.items.find(row => row.id === focusId)?.production?.status === 'done'
-        const { text, model } = await callModel(ctx, { system, user, maxTokens: editing ? 8000 : 2000, light: true, signal: turnSignal(signal, editing ? 240_000 : 90_000) })
-        engine = model
-        try {
-          plan = extractJson(text)
-          if (typeof plan.reply !== 'string') plan.reply = tr('处理好了。')
-        } catch {
-          plan = { reply: text.trim().slice(0, 1200) || tr('我没有听懂，可以换个说法吗？'), ops: [] }
-        }
       }
     } catch (error) {
       if (nativeRequested) {
@@ -817,6 +824,38 @@ export function createChatTurnRouter({
     const baseState = {
       body, rawMessage, message, focusId, localCanvas, harness, workflowRunner,
       signal, selection, guidance, generated, nativeCaller, timelineAudio, loadCreativeSkill,
+    }
+
+    // All project instructions enter the same native Harness turn. Legacy
+    // deterministic endpoints remain adapters for cards and mobile clients.
+    if (focusId && body.creative === true && desk.studio && !nativeCaller) {
+      if (!harness) throw Object.assign(new Error('Harness 创作智能体尚未就绪。'),{status:503})
+      const state=await store.read()
+      const prior=findTurnAnswer(state.chat,focusId,body.turnId,body.threadId)
+      if (prior) return {state,answer:prior}
+      const item=state.items.find(row => row.id === focusId)
+      if (!item) throw Object.assign(new Error('找不到当前项目。'),{status:404})
+      const turn=await resolveTurn(ctx,store,desk,body.turn,loadCreativeSkill)
+      const materials=body.materialIds === undefined ? item.creativeReferences || [] : await turnMaterials(store,state,focusId,body.materialIds)
+      const selected=selection?.storyboardMaterials || []
+      const mats=[...new Map([...materials,...selected].map(row => [row.id,row])).values()]
+      if(body.selectedNodeIds?.length && selection?.error)throw Object.assign(new Error(selection.error),{status:409})
+      const result=await harness({projectId:focusId,threadId:body.threadId,turnId:body.turnId,message:body.message,workflow:body.workflow,...(body.regenerateOf && {regenerateOf:body.regenerateOf}),creativeSkill:turn?.creativeSkill,
+        selection:turn?.models?.text || modelInfo(ctx),mediaSelection:Object.fromEntries(Object.entries(turn?.models || {}).filter(([kind])=>kind !== 'text')),canvasId:body.canvasId || selection?.canvasId || item.videoProject?.toonflow?.canvasId,
+        selectedNodeIds:body.selectedNodeIds,canvasSelection:selection?.nodes?.map(({id,type,label})=>({id,type,label})),resourceReferences:body.resourceReferences,connectionId:body.connectionId,timeline:body.timeline,references:creativeMaterialContext({creativeReferences:mats}),materials:mats,
+        history:state.chat.filter(row => !row.taskRecord && inConversation(row,focusId,body.threadId)),signal})
+      const current=await store.read(),recorded=findTurnAnswer(current.chat,focusId,body.turnId,body.threadId)
+      if(recorded)return {state:current,answer:recorded}
+      const at=new Date().toISOString()
+      const answer={id:newId('c'),role:'assistant',at,itemId:focusId,threadId:body.threadId,turnId:body.turnId,text:result.reply,
+        engine:result.engine,receipts:result.receipts || [],errors:result.errors || [],harnessSessionId:result.sessionId,interrupted:result.interrupted}
+      const saved=await store.mutate('统一创作对话',draft => {
+        if (findTurnAnswer(draft.chat,focusId,body.turnId,body.threadId)) return draft
+        draft.chat.push({id:newId('c'),role:'user',at,itemId:focusId,threadId:body.threadId,turnId:body.turnId,text:body.message,...(body.regenerateOf && {regenerateOf:body.regenerateOf})},answer)
+        draft.chat=trimConversation(draft.chat,answer)
+        return draft
+      },{undoable:false})
+      return {state:saved,answer}
     }
 
     const deterministic = await routeDeterministicTurn(ctx, store, desk, baseState)

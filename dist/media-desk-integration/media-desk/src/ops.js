@@ -1,3 +1,4 @@
+import { updateDramaDraftScript } from './creative-drama-pipeline.js'
 // 工作台的唯一写入口：对话、界面操作都走这里，统一校验字段并产出回执。
 // 模型输出也是不可信输入，所以这里只放行白名单字段。
 import { boardDocument } from './project-board.js'
@@ -169,6 +170,12 @@ const handlers = {
   update_item(state, op) {
     const item = findById(state.items, op.id)
     const { status, scheduledAt, ...fields } = pick(ITEM_FIELDS, op)
+    // 调用方可用 expected 声明读取时的字段值，避免覆盖并发修改。
+    if (op.expected && typeof op.expected === 'object') {
+      for (const [key, value] of Object.entries(op.expected)) {
+        if (JSON.stringify(item[key]) !== JSON.stringify(value)) throw Object.assign(new Error(tr('《{title}》的「{field}」已被修改，请刷新后重试。', { title: short(item.title), field: key })), { status: 409 })
+      }
+    }
     if (fields.materials && Array.isArray(op.originalMaterialKeys) && Array.isArray(op.keptMaterialKeys)) {
       const original = new Set(op.originalMaterialKeys)
       const kept = new Set(op.keptMaterialKeys)
@@ -221,6 +228,7 @@ const handlers = {
     const format = op.format === 'script' ? 'script' : 'article'
     if (typeof op.text !== 'string') throw new Error(tr('草稿内容无效'))
     const previous = item.drafts?.[format]
+    if (format === 'script') updateDramaDraftScript(item,op.text.slice(0,200000))
     item.drafts = { ...item.drafts, [format]: { text: op.text.slice(0, 200000), by: op.by === 'ai' ? 'ai' : 'user', engine: typeof op.engine === 'string' ? op.engine : undefined, at: now, aiText: op.by === 'ai' ? op.text : previous?.aiText } }
     if (['idea', 'outline'].includes(item.status) && !(op.keepIdea === true && item.status === 'idea')) item.status = 'draft'
     return { text: tr(format === 'script' ? '保存《{title}》的脚本' : '保存《{title}》的文章', { title: short(item.title) }), target: item.id, kind: 'item' }
@@ -233,6 +241,7 @@ const handlers = {
       if (typeof op.values?.[key] !== 'string' || op.values[key].length > limit) throw new Error('内容无效或超出长度限制。')
       if ((doc.owner[key] ?? '') !== op.expected?.[key]) throw new Error('内容已更新，请重新打开画布上的卡片。')
     }
+    if (op.target === 'script') updateDramaDraftScript(item,op.values.text)
     for (const { key } of doc.fields) doc.owner[key] = op.values[key]
     if (op.target === 'script' || op.target === 'articleDraft') Object.assign(doc.owner, { by: 'user', at: now })
     return { kind: 'item', target: item.id, text: '已保存画布内容' }

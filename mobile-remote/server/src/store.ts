@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Pool, type PoolClient } from 'pg'
 import type { AccountDeviceDescriptor } from '@dsh-remote/protocol'
 
@@ -10,6 +10,8 @@ export const secret = () => randomBytes(32).toString('base64url')
 export const equal = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
 export type Device = { descriptor: AccountDeviceDescriptor; owner: string; revoked: boolean; lastSeenAt: number; rotation?: { requestHash: string; salt: string; accessExpires: number } }
 type Token = { kind: 'account' | 'access' | 'refresh'; owner: string; deviceId?: string; expires: number }
+export const deviceRecoveryPath = '/api/v1/devices/recover'
+type Recovery = { deviceId: string; challengeId: string; serverPublicKey: string; expected: string; expires: number }
 type Pairing = { id: string; hostId: string; owner: string; digest: string; expiresAt: number; clientId?: string; approved: boolean; renewedFrom?: string }
 type State = { version: 1; devices: Record<string, Device>; tokens: Record<string, Token>; pairs: Record<string, Pairing>; grants: string[] }
 type Save = (state: State) => Promise<void>
@@ -26,6 +28,9 @@ export class Store {
   private pending = Promise.resolve()
   private failed = false
   private grants: Set<string>
+  // One short-lived challenge per authenticated account session. A restart
+  // drops pending challenges only; the client can request another.
+  private recoveries = new WeakMap<Token, Recovery>()
   constructor(private state: State, private save: Save, private release: () => Promise<void> = async () => {}) {
     this.grants = new Set(state.grants)
   }
@@ -110,6 +115,7 @@ export class Store {
     if (device.revoked) throw new ApiError('DEVICE_REVOKED', 403)
     return device
   }
+  connectedDeviceCount() { return Object.values(this.state.devices).filter(d => d.lastSeenAt > 0).length }
   list(owner: string) { return Object.values(this.state.devices).filter(d => d.owner === owner && !d.revoked) }
   renameDevice(hostId: string, deviceId: string, name: string) {
     const host = this.get(hostId)
@@ -135,6 +141,48 @@ export class Store {
     this.state.devices[descriptor.deviceId] = { descriptor, owner, revoked: false, lastSeenAt: 0 }
     this.invalidate(descriptor.deviceId)
     return this.issue(descriptor.deviceId)
+  }
+  registerPhone(descriptor: AccountDeviceDescriptor, accountToken: string) {
+    const session = this.readToken(accountToken, 'account')
+    const { deviceId, identityKey } = descriptor
+    if (descriptor.role !== 'client') throw new ApiError('INVALID_MESSAGE')
+    if (!Object.hasOwn(this.state.devices, deviceId)) return this.register(descriptor, session.owner)
+    const device = this.get(deviceId)
+    if (device.descriptor.identityKey !== identityKey || device.descriptor.role !== 'client') throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
+    if (device.owner !== session.owner) throw new ApiError('DEVICE_ACCOUNT_CHANGED', 409)
+    let challenge = this.recoveries.get(session)
+    if (!challenge || challenge.deviceId !== deviceId || challenge.expires <= Date.now()) {
+      const keys = generateKeyPairSync('x25519')
+      const serverPublicKey = keys.publicKey.export({ format: 'jwk' }).x!
+      const challengeId = randomUUID()
+      let shared: Buffer
+      try {
+        const publicKey = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'X25519', x: identityKey } })
+        shared = diffieHellman({ privateKey: keys.privateKey, publicKey })
+      } catch { throw new ApiError('PEER_IDENTITY_MISMATCH', 409) }
+      // Same transcript as the mobile pairingProof helper, scoped to this endpoint.
+      const key = hkdfSync('sha256', shared, challengeId, 'dsh-pairing-v1/mobile', 32)
+      shared.fill(0)
+      const expected = createHmac('sha256', Buffer.from(key)).update(['POST', deviceRecoveryPath, hash(JSON.stringify({ deviceId }))].join('\n')).digest('base64url')
+      challenge = { deviceId, challengeId, serverPublicKey, expected, expires: Date.now() + 60_000 }
+      this.recoveries.set(session, challenge)
+    }
+    return { challengeId: challenge.challengeId, serverPublicKey: challenge.serverPublicKey }
+  }
+  recoverPhone(accountToken: string, deviceId: string, challengeId: string, proof: string) {
+    const session = this.readToken(accountToken, 'account'), device = this.get(deviceId)
+    const challenge = this.recoveries.get(session)
+    if (device.owner !== session.owner || device.descriptor.role !== 'client' || !challenge ||
+        challenge.deviceId !== deviceId || challenge.challengeId !== challengeId ||
+        challenge.expires <= Date.now() || !equal(challenge.expected, proof)) throw new ApiError('DEVICE_PROOF_INVALID', 403)
+    this.prune()
+    const remaining = Object.values(this.state.tokens).filter(t => t.deviceId !== deviceId).length
+    if (remaining > 32766) throw new ApiError('RATE_LIMITED', 429)
+    this.recoveries.delete(session)
+    this.clearDeviceTokens(deviceId)
+    const credentials = this.issue(deviceId)
+    this.onInvalidate(deviceId)
+    return credentials
   }
   private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000,
     rotation?: { access: string; refresh: string; requestHash: string; salt: string }) {
@@ -180,9 +228,12 @@ export class Store {
       requestHash, salt, access: derive(salt, 'access'), refresh: derive(salt, 'refresh'),
     })
   }
-  invalidate(id: string) {
+  private clearDeviceTokens(id: string) {
     if (this.state.devices[id]) delete this.state.devices[id].rotation
     for (const [key, token] of Object.entries(this.state.tokens)) if (token.deviceId === id) delete this.state.tokens[key]
+  }
+  invalidate(id: string) {
+    this.clearDeviceTokens(id)
     this.onInvalidate(id)
     this.commit()
   }

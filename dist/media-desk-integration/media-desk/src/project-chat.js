@@ -1,3 +1,5 @@
+export const CANVAS_SESSION_PREFIX = 'session-deepoperation-'
+
 // 只有回执全部指向同一创作项目时，才能确定这一轮对话的归属。
 export function linkProjectTurn(items, question, answer) {
   if (answer?.role !== 'assistant' || answer.itemId || !answer.receipts?.length) return

@@ -52,6 +52,7 @@ export type WorkbenchExportOptions = {
 }
 export type WorkbenchExportRequest = {sequenceId: string | null; revision: string; options?: WorkbenchExportOptions}
 const agentExports = new Map<string, AgentExportState & { revision: string }>()
+const playablePreviews = new Map<string,string>()
 const shotSlot = (key:string) => /^([a-z\d-]+\/[1-9]\d*)\/[^/]+$/i.exec(key)?.[1]
 const orderedSequencePrefix = 'workbench-ordered-'
 const deliveryPath = ['canvasDeliverySequence.json']
@@ -299,6 +300,9 @@ let initialSequence: string | undefined
 let batchSequence: string | null | undefined
 let batchImports: { key: string; kind: Clip['kind']; mediaId?: string; voiceCaptions?: boolean }[] | undefined
 let editingTimeline = false
+function trimOldest(map: Map<string, unknown>, limit = 50) {
+  while (map.size > limit) map.delete(map.keys().next().value as string)
+}
 const timelineReceipts = new Map<string, { signature:string; changes:string[]; revision:string; dirtyRevision:number;
   changed:boolean; saved:boolean; sequenceIds?:string[] }>()
 
@@ -887,10 +891,12 @@ async function buildSeedTimeline(projectId: string, assets: SeedAsset[],
 }
 
 export async function openWorkbench(navigate: (projectId: string) => Promise<void>) {
+  let acquired = false
   try {
     const seed = await request<Seed>('open')
     if (!/^[a-f0-9]{64}$/.test(seed.id) || !/^[a-f0-9]{64}$/.test(seed.lockId)) throw new Error('剪辑组无效。')
     await acquireDraft(seed.lockId)
+    acquired = true
     const access = <T>(data: Record<string, unknown>) => request<T>('draft', data)
     await recoverWorkbenchDraft(seed.lockId, access)
     const directory = openWorkbenchDraft(access)
@@ -912,7 +918,7 @@ export async function openWorkbench(navigate: (projectId: string) => Promise<voi
     editorSession = seed.sessionId
     await navigate(seed.id)
   } catch (error) {
-    releaseDraft?.()
+    if (acquired) releaseDraft?.()
     send('error', { message: error instanceof Error ? error.message : '无法打开 FreeCut。' })
     throw error
   }
@@ -924,7 +930,8 @@ export function workbenchEditorError(error: unknown) {
 
 export function flushWorkbenchTimeline(projectId: string) {
   return saving ??= Promise.resolve().then(async () => {
-    while (useTimelineSettingsStore.getState().isDirty) {
+    for (let attempt = 0; useTimelineSettingsStore.getState().isDirty; attempt++) {
+      if (attempt >= 20) throw new Error('剪辑草稿持续变化，请稍后重试保存。')
       await saveTimeline(projectId)
     }
   }).finally(() => { saving = undefined })
@@ -1314,7 +1321,8 @@ async function runTimelineRequest(args: {
       typeof args.revision !== 'string' || !Array.isArray(args.edits) || !args.edits.length || args.edits.length > 12) {
     throw new Error('剪辑请求无效。')
   }
-  if (editingTimeline) throw new Error('剪辑助手正在处理上一个请求。')
+  // 尚未改动时间线的拒绝一律返回 rejected，让调用方回滚 attempted 标记。
+  if (editingTimeline) return {status:'rejected',message:'剪辑助手正在处理上一个请求。'}
   const delivery = args.edits.find(edit=>edit.op === 'deliveryVariants')
   if (delivery && args.edits.length !== 1) throw new Error('请单独预览和保存交付版本。')
   const assetReferences = args.edits.flatMap(edit=>{
@@ -1329,6 +1337,8 @@ async function runTimelineRequest(args: {
     return result
   }
   editingTimeline = true
+  let locked = true
+  const unlock = () => { if (locked) { locked = false; editingTimeline = false } }
   try {
     if (args.action === 'previewTimeline') {
       const {requestId,revision,edits,playback} = args
@@ -1344,12 +1354,34 @@ async function runTimelineRequest(args: {
         snapshots = {requestId,before,after,sequenceId}
       } : undefined,assetReferences.length ? await loadAssets() : undefined)
       let opened = false
-      if (snapshots) window.dispatchEvent(new CustomEvent('deepoperation:timeline-preview',{detail:{
-        models:snapshots, onOpen:()=>{ opened = true },
-      }}))
-      return {...preview,revision,playingPreview:opened}
+      if (snapshots) {
+        const ready=new Promise<void>((resolve,reject) => {
+          const cleanup=() => {
+            clearTimeout(timer)
+            window.removeEventListener('deepoperation:timeline-preview-ready',complete)
+            window.removeEventListener('deepoperation:timeline-preview-dismissed',dismiss)
+            window.removeEventListener('deepoperation:timeline-preview-close',dismiss)
+          }
+          const complete=(event:Event) => {if((event as CustomEvent).detail.requestId === requestId){cleanup();resolve()}}
+          const dismiss=(event:Event) => {
+            const target = (event as CustomEvent).detail
+            const id = typeof target === 'string' ? target : target?.requestId
+            if(!id || id === requestId){cleanup();reject(new Error('预览已关闭，已有剪辑未修改。请重试预览。'))}
+          }
+          const timer=window.setTimeout(() => {cleanup();reject(new Error('预览尚未通过播放检查，已有剪辑未修改。请重试预览。'))},100_000)
+          window.addEventListener('deepoperation:timeline-preview-ready',complete)
+          window.addEventListener('deepoperation:timeline-preview-dismissed',dismiss)
+          window.addEventListener('deepoperation:timeline-preview-close',dismiss)
+        })
+        ready.catch(()=>{})
+        window.dispatchEvent(new CustomEvent('deepoperation:timeline-preview',{detail:{models:snapshots,onOpen:()=>{opened=true}}}))
+        // 等待播放期间不持有编辑锁，避免关闭弹窗后阻塞所有时间线请求。
+        if(opened) {unlock();await ready;playablePreviews.set(requestId,JSON.stringify([revision,edits]));trimOldest(playablePreviews)}
+      }
+      return {...preview,revision,playingPreview:opened,verified:opened}
     }
     const signature = JSON.stringify([args.revision,args.edits])
+    if(playablePreviews.get(args.requestId) !== signature)return {status:'rejected',message:'请先播放并检查此版本的剪辑预览，再应用修改。'}
     const prior = timelineReceipts.get(args.requestId)
     if (prior && prior.signature !== signature) throw new Error('此剪辑请求编号已使用，请重新发送。')
     if (prior?.sequenceIds?.some(id=>!useCompositionsStore.getState().getComposition(id) ||
@@ -1363,6 +1395,7 @@ async function runTimelineRequest(args: {
       catch (error) { return {status:'rejected',message:error instanceof Error ? error.message : '剪辑操作未能应用。'} }
       receipt = {...result,signature,revision:workbenchTimelineRevision(),dirtyRevision:useTimelineSettingsStore.getState().dirtyRevision,saved:false}
       timelineReceipts.set(args.requestId,receipt)
+      trimOldest(timelineReceipts)
     }
     if (!receipt.saved) {
       if (receipt.dirtyRevision !== useTimelineSettingsStore.getState().dirtyRevision) throw new Error('上次保存未确认，时间线随后已有其他改动。请在 FreeCut 核对。')
@@ -1372,7 +1405,7 @@ async function runTimelineRequest(args: {
     }
     return { changes:receipt.changes, revision:receipt.revision, changed:receipt.changed }
   } finally {
-    editingTimeline = false
+    unlock()
   }
 }
 

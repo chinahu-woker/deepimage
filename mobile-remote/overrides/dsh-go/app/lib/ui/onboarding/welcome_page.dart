@@ -36,8 +36,10 @@ class WelcomePage extends StatelessWidget {
           ),
         ),
         const Spacer(flex: 6),
-        const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
-        const SizedBox(height: 20),
+        if (!AppInfo.deepOperationRelay) ...[
+          const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
+          const SizedBox(height: 20),
+        ],
         FadeSlideIn(
           delay: const Duration(milliseconds: 320),
           child: FilledButton(onPressed: onStart, child: Text(l10n.shellGetStarted)),

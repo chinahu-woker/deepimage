@@ -1,6 +1,6 @@
 import { authorH3Prompt, isH3VideoModel, H3_WRITING_GUIDE } from './h3-video-prompt.js'
 import { referenceLimitError } from './reference-limits.js'
-import { arkCanvasAudio, arkCanvasReferences, isWanMixedVideo } from './video-pricing.js'
+import { arkCanvasAudio, arkCanvasReferences, isWanMixedVideo, videoOutputIssue } from './video-pricing.js'
 
 // A generation timeout is not a failed generation. Only definite rejections or
 // terminal failures may advance to another model; GET retries keep the task ID.
@@ -49,6 +49,8 @@ function wanReferenceInput(model, refs = []) {
 }
 
 export function makeVideoBody(provider, args, interpolate) {
+  const outputIssue=videoOutputIssue(provider,args)
+  if(outputIssue)throw Object.assign(new Error(outputIssue),{code:'UNSUPPORTED_RATIO',status:422,definiteRejection:true})
   if (args.referenceMedia) {
     const error = referenceLimitError(args.referenceMedia)
     if (error) throw Object.assign(new Error(error), { status: 400, definiteRejection: true })
@@ -116,7 +118,7 @@ export function videoRequestBuilder(args, interpolate, write) {
   return async (provider, signal) => {
     try {
       const body = makeVideoBody(provider, args, interpolate)
-      if (!isH3VideoModel(provider.model)) return { body }
+      if (!isH3VideoModel(provider.model) || args.skipPromptAuthoring) return { body }
       h3Prompt ??= authorH3Prompt(args, write, signal)
       const prompt = await h3Prompt
       signal?.throwIfAborted()
@@ -148,7 +150,7 @@ export async function generateVideoWithFallback({ providers, args, signal, submi
     catch (error) {
       if (signal?.aborted || error.code === 'VIDEO_PROMPT_INVALID' || !error.definiteRejection || !maySwitchVideoModel(error.message)) throw error
       attempts.push({ provider: provider.id, status: 'rejected', message: error.message })
-      result = { provider: provider.id, status: 'rejected', terminal: 'failure', message: error.message }
+      result = { provider: provider.id, status: 'rejected', terminal: 'failure', message: error.message, definiteRejection:true }
       continue
     }
     result = await monitor(provider, submitted, Math.max(1, deadline - Date.now()))

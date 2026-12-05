@@ -53,11 +53,15 @@ window.__ModuleLoader__.load({
       { id: 'chat', endpoint: 'openai', api: 'openai-completions', displayName: 'AIKNA', path: '/v1' },
     ]
     const chatRouteId = (userId, kind) => `deepimage-newapi-${userId}-${kind}`
-    const currentChatSyncVersion = 2
+    // Compare the stored user layer with our intended write, not a later
+    // schema-resolved snapshot that may already include another page's edit.
+    const settingsUserLayer = snapshot => Object.hasOwn(snapshot, 'user') ? snapshot.user || {} : snapshot.value || {}
+    /* @chat-compaction-policy */
+    const currentChatSyncVersion = 4
     let hostDefaultForm
     let hostSupportsGoogle = () => false
     let videoInputTypes
-    const currentCatalogVersion = 6
+    const currentCatalogVersion = 7
     const nonChatTypes = new Set([
       'embedding', 'embeddings', 'text-embedding', 'openai-embeddings', 'feature-extraction', 'sentence-similarity',
       'rerank', 'reranker', 'reranking', 'jina-rerank',
@@ -141,9 +145,8 @@ window.__ModuleLoader__.load({
     function chatModelMetadata(item) {
       const sources = [item, item._deepImageModel].filter(source => source && typeof source === 'object')
       const capacity = values => values.find(value => Number.isSafeInteger(value) && value > 0)
-      // New API releases without dedicated capability fields expose administrator-managed model tags.
-      // Only read the explicitly namespaced tags; conflicting or malformed values are unknown.
-      const tags = typeof item.tags === 'string' ? item.tags.split(',').map(tag => tag.trim()) : []
+      const tags = [...new Set(sources.flatMap(source => Array.isArray(source.tags) ? source.tags
+        : typeof source.tags === 'string' ? source.tags.split(',') : []).filter(tag => typeof tag === 'string').map(tag => tag.trim()))]
       const tagValue = name => {
         const values = tags.filter(tag => tag.startsWith(`${name}=`)).map(tag => tag.slice(name.length + 1))
         return values.length === 1 ? values[0] : undefined
@@ -152,7 +155,14 @@ window.__ModuleLoader__.load({
         const value = tagValue(name)
         return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : undefined
       }
-      const contextWindow = capacity([...sources.flatMap(source => [source.context_window, source.contextWindow, source.context_length, source.max_input_tokens, source.max_prompt_tokens, source.limit?.context]), tagCapacity('deepimage.context_window')])
+      // The relay also publishes standalone capacity badges such as "1M". Only
+      // use an unambiguous badge when no explicit context setting is present.
+      const contextTag = 'deepimage.context_window'
+      const badges = tags.map(tag => /^([1-9]\d*(?:\.\d+)?)([KM])$/i.exec(tag)).filter(Boolean)
+      const badgeWindows = [...new Set(badges.map(([, size, unit]) => Number(size) * (unit.toUpperCase() === 'M' ? 1_000_000 : 1_000)))]
+      const tagWindow = tags.some(tag => tag.startsWith(contextTag + '=')) ? tagCapacity(contextTag)
+        : badgeWindows.length === 1 ? badgeWindows[0] : undefined
+      const contextWindow = capacity([...sources.flatMap(source => [source.context_window, source.contextWindow, source.context_length, source.max_input_tokens, source.max_prompt_tokens, source.limit?.context]), tagWindow])
       const maxTokens = capacity([...sources.flatMap(source => [source.max_output_tokens, source.maxOutputTokens, source.max_tokens, source.maxTokens, source.max_completion_tokens, source.limit?.output, source.top_provider?.max_completion_tokens]), tagCapacity('deepimage.max_output_tokens')])
       let input
       for (const source of sources) {
@@ -170,57 +180,29 @@ window.__ModuleLoader__.load({
       }
       return { ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }), ...(input === undefined ? {} : { input }) }
     }
-    function chatRouteChanges(snapshot, userId, eligible, remove, previousDetails = {}) {
-      if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
-      const providers = snapshot.value?.providers || {}
-      const chatModels = remove ? [] : eligible.filter(item => catalogCategory(item) === 'chat')
-      const previousModels = new Map()
-      for (const route of chatRoutes) {
-        const profile = providers[chatRouteId(userId, route.id)]
-        if (managedChatRoute(profile, userId)) for (const m of profile.models || []) previousModels.set(m.id, m)
-      }
-      const ops = []
-      let count = 0
-      for (const route of chatRoutes) {
+    function catalogChatProviders(userId, eligible) {
+      const providers = {}
+      for (const item of eligible) {
+        if (catalogCategory(item) !== 'chat') continue
+        const route = nativeChatRoute(item)
         const id = chatRouteId(userId, route.id)
-        const stored = providers[id]
-        const existing = managedChatRoute(stored, userId) ? stored : undefined
-        if (remove && !existing) continue
-        const list = chatModels.filter(item => nativeChatRoute(item)?.id === route.id)
-        const remaining = new Map(list.map(item => [item.model_name, item]))
-        count += remaining.size
-        function updatedModel(previous, item) {
-          const model = { ...previous, id: item.model_name }
-          for (const field of previousDetails[item.model_name]?.managedLimits || []) delete model[field]
-          return { ...model, ...chatModelMetadata(item) }
+        const profile = providers[id] ||= {
+          displayName: route.displayName, defaultContextWindow: 32768, defaultMaxTokens: 4096,
+          timeoutMs: 300000, streamIdleTimeoutMs: 300000, apiKeyEnv: `DEEPIMAGE_NEWAPI_${userId}`,
+          baseURL: newApiBase + route.path, api: route.api, models: [],
         }
-        // Reuse an explicit route when it already serves this exact account, protocol and model.
-        for (const [manualId, profile] of Object.entries(providers)) {
-          if (!remaining.size || /^deepimage-newapi-/.test(manualId) || !managedChatRoute(profile, userId) ||
-              (profile.api || 'openai-completions') !== route.api || !Array.isArray(profile.models)) continue
-          let used = false
-          const models = profile.models.map(model => {
-            const item = remaining.get(model.id)
-            if (!item) return model
-            remaining.delete(model.id)
-            used = true
-            return updatedModel(model, item)
-          })
-          if (used) ops.push({ op: 'set', path: ['providers', manualId], value: { ...profile, models } })
-        }
-        if (remaining.size) {
-          const previous = new Map((existing?.models || []).map(model => [model.id, model]))
-          const models = [...remaining.values()].map(item => updatedModel(previous.get(item.model_name) || previousModels.get(item.model_name), item))
-          ops.push({ op: 'set', path: ['providers', id], value: { displayName: route.displayName, defaultContextWindow: 32768, defaultMaxTokens: 4096, timeoutMs: 300000, streamIdleTimeoutMs: 300000, ...existing, apiKeyEnv: `DEEPIMAGE_NEWAPI_${userId}`, baseURL: newApiBase + route.path, api: route.api, models } })
-        } else if (stored) ops.push({ op: 'unset', path: ['providers', id] })
+        profile.models.push({ id: item.model_name, ...chatModelMetadata(item) })
       }
-      return { ops, count }
+      return providers
     }
-    async function writeChatRoutes(modelForm, userId, eligible, remove = false, previousDetails) {
+
+    async function removeAccountChatRoutes(modelForm, userId) {
       const snapshot = modelForm.getSnapshot()
-      const { ops, count } = chatRouteChanges(snapshot, userId, eligible, remove, previousDetails)
+      if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
+      const ops = chatRoutes.map(route => chatRouteId(userId, route.id))
+        .filter(id => managedChatRoute(snapshot.value?.providers?.[id], userId))
+        .map(id => ({ op: 'unset', path: ['providers', id] }))
       if (ops.length && !await modelForm.mutate(ops, snapshot.revision)) throw new Error('对话模型配置未保存，可能已被其他页面修改，请重试。')
-      return count
     }
 
     async function loadNewApiCatalog(bundle) {
@@ -246,7 +228,7 @@ window.__ModuleLoader__.load({
       if (typeof rawKey !== 'string' || !rawKey || rawKey.includes('*')) throw new Error('无法读取 deepImage API 密钥。')
       const key = rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`
       const models = await newApiRequest('/v1/models', { token: key })
-      if (!Array.isArray(models.data)) throw new Error('无法读取 API 密钥可用的模型。')
+      if (!Array.isArray(models?.data) || models.has_more || models.next || (Number.isFinite(models.total) && models.total > models.data.length)) throw new Error('无法完整读取 API 密钥可用的模型。')
       const allowed = new Map()
       const byId = new Map()
       function merge(map, id, item) {
@@ -261,11 +243,7 @@ window.__ModuleLoader__.load({
       }
       const eligible = [...allowed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, model]) => {
         const item = byId.get(id)
-        const types = item?.supported_endpoint_types.length ? [...item.supported_endpoint_types] : [...model.supported_endpoint_types]
-        // Some relays publish speech routing only on the token-scoped endpoint.
-        for (const type of model.supported_endpoint_types) {
-          if ((type === 'audio-speech' || type === 'audio-transcription' || chatRoutes.some(route => route.endpoint === type)) && !types.includes(type)) types.push(type)
-        }
+        const types = [...new Set([...(item?.supported_endpoint_types || []), ...model.supported_endpoint_types])]
         return { ...item, model_name: id, supported_endpoint_types: types, _deepImageModel: model }
       })
       const speechIds = new Set(eligible.filter(item => item.supported_endpoint_types.includes('audio-speech')).map(item => item.model_name))
@@ -282,33 +260,17 @@ window.__ModuleLoader__.load({
         const slug = icon.split('.')[0].toLowerCase()
         const category = catalogCategory(item)
         const inputs = catalogInputs(item, category)
-        return [item.model_name, { category, inputs, endpoints: item.supported_endpoint_types, icon, description, iconUrl: '/media-desk/assets/model-icon-' + (iconNames.has(slug) ? slug : 'generic') + (slug === 'wan' ? '.png' : '.svg'), managedLimits: Object.keys(chatModelMetadata(item)) }]
+        return [item.model_name, { category, inputs, endpoints: item.supported_endpoint_types, icon, description, iconUrl: '/media-desk/assets/model-icon-' + (iconNames.has(slug) ? slug : 'generic') + (slug === 'wan' ? '.png' : '.svg') }]
       }))
     }
 
-    function syncMediaProviders(kind, existing, models, userId) {
+    function syncMediaProviders(kind, models, userId) {
       const ref = 'DEEPIMAGE_NEWAPI_' + userId
       const prefix = 'newapi:' + userId + ':' + kind + ':'
       const route = kind === 'video'
         ? { endpoint: newApiBase + '/v1/videos', statusEndpointTemplate: newApiBase + '/v1/videos/{taskId}', protocol: 'newapi-video', taskIdPath: 'id', statusPath: 'status', successStatuses: ['completed'], failureStatuses: ['failed', 'cancelled', 'expired'] }
         : { endpoint: newApiBase + (kind === 'audio' ? '/v1/audio/speech' : '/v1/images/generations') }
-      const isManaged = p => p.id.startsWith(prefix) || (p.apiKeyEnv === ref && (!p.endpoint || p.endpoint === route.endpoint)) ||
-        (kind === 'image' && p.id === `aikna-image-${p.model}` && p.apiKeyEnv === 'AIKNA_API_KEY' && p.endpoint === route.endpoint && p.requestBody === undefined)
-      const managed = existing.filter(isManaged)
-      const retained = existing.filter(p => !isManaged(p))
-      for (const model of models) {
-        const id = prefix + model
-        const matches = managed.filter(p => p.id.startsWith(prefix) ? p.id === id : p.model === model)
-        const previous = matches.find(p => p.id === id) || matches[0]
-        const aliases = [...new Set(matches.flatMap(p => [p.id, ...(p.aliases || [])]))].filter(alias => alias !== id && !retained.some(p => p.id === alias))
-        const row = { ...defaults(kind), ...route, id, model, apiKeyEnv: ref }
-        for (const field of kind === 'audio' ? ['timeoutMs', 'voice', 'format'] : ['timeoutMs']) {
-          if (previous?.[field] !== undefined) row[field] = previous[field]
-        }
-        if (aliases.length) row.aliases = aliases
-        retained.push(row)
-      }
-      return retained
+      return Array.from(models, model => ({ ...defaults(kind), ...route, id: prefix + model, model, apiKeyEnv: ref }))
     }
 
     function syncedVideoBilling(item, catalog, tokenGroup, user, status) {
@@ -333,17 +295,18 @@ window.__ModuleLoader__.load({
     }
 
     async function configureNewApi(bundle, form, credentials, modelForm, expectedAccountId, accountInfo) {
+      if (expectedAccountId && (bundle?.user?.id !== expectedAccountId || form.getSnapshot().value?.newApiAccount?.id !== expectedAccountId)) throw new Error('当前账户已更换，请重新同步。')
       const { userId, token, key, eligible, speechIds, pricing, tokenGroup } = await loadNewApiCatalog(bundle)
       const ref = `DEEPIMAGE_NEWAPI_${userId}`
       const prefix = `newapi:${userId}:`
       const imageModels = eligible.filter(item => item.supported_endpoint_types.includes('image-generation'))
       const videoModels = eligible.filter(item => item.supported_endpoint_types.includes('openai-video'))
-      if (!imageModels.length && !videoModels.length && !speechIds.size && !eligible.length && !expectedAccountId) throw new Error('该密钥没有可识别的对话、图片、视频或语音合成模型。请检查 中转站的模型和分组配置。')
       const snapshot = form.getSnapshot()
       if (snapshot.status !== 'ready' || !snapshot.writable) throw new Error('当前配置不可写，请稍后重试。')
-      const current = snapshot.value || {}
-      if (expectedAccountId && current.newApiAccount?.id !== expectedAccountId) throw new Error('当前账户已更换，请重新同步。')
+      const current = structuredClone(snapshot.value || {})
+      if (expectedAccountId && (userId !== expectedAccountId || current.newApiAccount?.id !== expectedAccountId)) throw new Error('当前账户已更换，请重新同步。')
       const modelSnapshot = modelForm.getSnapshot()
+      if (modelSnapshot.status !== 'ready' || !modelSnapshot.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
       const previousDetails = current.newApiAccount?.id === userId ? current.newApiAccount.modelDetails : undefined
       const currentNames = new Set([
         ...['imageProviders', 'videoProviders', 'audioProviders'].flatMap(key => (current[key] || []).filter(p => p.id.startsWith(prefix)).map(p => p.model)),
@@ -355,18 +318,12 @@ window.__ModuleLoader__.load({
       if (eligible.some(item => currentNames.has(item.model_name) && !item.supported_endpoint_types.length)) {
         throw new Error('中转站仍授权了现有模型，但没有返回其接口类型。已保留上次配置，请稍后重新同步。')
       }
-      const { ops: chatOps, count: chats } = chatRouteChanges(modelSnapshot, userId, eligible, false, previousDetails)
-      const imageProviders = syncMediaProviders('image', current.imageProviders || [], imageModels.map(p => p.model_name), userId)
-      const videoProviders = syncMediaProviders('video', current.videoProviders || [], videoModels.map(p => p.model_name), userId)
-      const audioProviders = syncMediaProviders('audio', current.audioProviders || [], speechIds, userId)
-      const saved = await credentials.set(ref, key)
-      if (!saved.ok) throw new Error(saved.error?.message || 'API 密钥保存失败。')
-      function syncedDefault(providers, previousId, kind) {
-        const previous = providers.find(item => item.id === previousId || item.aliases?.includes(previousId))
-        const ownerId = previous && /^newapi:(\d+):/.exec(previous.id)?.[1]
-        const credentialOwner = previous && /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(previous.apiKeyEnv)?.[1]
-        if (previous && (!ownerId || ownerId === String(userId)) && (!credentialOwner || credentialOwner === String(userId))) return previous.id
-        return providers.find(item => item.id.startsWith(`${prefix}${kind}:`))?.id || ''
+      const nextRoutes = catalogChatProviders(userId, eligible)
+      const imageProviders = syncMediaProviders('image', imageModels.map(p => p.model_name), userId)
+      const videoProviders = syncMediaProviders('video', videoModels.map(p => p.model_name), userId)
+      const audioProviders = syncMediaProviders('audio', speechIds, userId)
+      function syncedDefault(providers, previousId) {
+        return providers.find(item => item.id === previousId)?.id || providers[0]?.id || ''
       }
       const [selfResult, statusResult] = accountInfo
         ? [{ status: 'fulfilled', value: { data: accountInfo.user } }, { status: 'fulfilled', value: { data: accountInfo.status } }]
@@ -381,14 +338,8 @@ window.__ModuleLoader__.load({
         }
       }
       const routes = modelSnapshot.value?.providers || {}
-      for (const [id, profile] of Object.entries(routes)) {
-        const owner = /^deepimage-newapi-([1-9]\d*)-(?:chat|responses|anthropic|gemini)$/.exec(id)?.[1]
-        if (owner && managedChatRoute(profile, owner) && profile.apiKeyEnv !== ref) {
-          chatOps.push({ op: 'unset', path: ['providers', id] })
-        }
-      }
-      const changes = chatOps.filter(op => JSON.stringify(routes[op.path[1]]) !== JSON.stringify(op.value))
-      const restore = changes.map(op => routes[op.path[1]] ? { op: 'set', path: op.path, value: routes[op.path[1]] } : { op: 'unset', path: op.path })
+      const changedIds = [...new Set([...Object.keys(routes), ...Object.keys(nextRoutes)])]
+        .filter(id => JSON.stringify(routes[id]) !== JSON.stringify(nextRoutes[id]))
       const modelDetails = catalogDetails(eligible, pricing)
       const oldOwners = new Map()
       for (const route of chatRoutes) {
@@ -398,80 +349,84 @@ window.__ModuleLoader__.load({
         }
       }
       const nextOwners = new Map()
-      for (const op of chatOps) {
-        if (op.op !== 'set' || op.value.apiKeyEnv !== ref) continue
-        for (const model of op.value.models || []) {
-          if (modelDetails[model.id]?.category !== 'chat') continue
-          nextOwners.set(model.id, op.path[1])
-          modelDetails[model.id].canvasProviderId = previousDetails?.[model.id]?.canvasProviderId || oldOwners.get(model.id) || op.path[1]
+      for (const [id, profile] of Object.entries(nextRoutes)) {
+        for (const model of profile.models) {
+          nextOwners.set(model.id, id)
+          modelDetails[model.id].providerId = id
+          modelDetails[model.id].canvasProviderId = previousDetails?.[model.id]?.canvasProviderId || oldOwners.get(model.id) || id
         }
       }
       const selection = hostDefaultForm?.getSnapshot()
-      const before = selection?.value
-      const nextDefault = before && oldOwners.get(before.model) === before.provider ? nextOwners.get(before.model) : null
+      const before = selection?.value && { ...selection.value }
+      const defaultModel = before && (nextOwners.has(before.model) ? before.model : nextOwners.keys().next().value)
+      const nextDefault = before && { provider: nextOwners.get(defaultModel) || '', model: defaultModel || '' }
+      const defaultOps = value => ['provider', 'model'].map(field => ({ op: 'set', path: [field], value: value[field] }))
       let changedDefault = false
       let workflows = { rows: [], reason: '当前中转站目录尚未开放 ComfyUI。' }
       if (pricing.data.some(row => row.model_name === 'autodl-comfyui') || eligible.some(row => row.model_name === 'autodl-comfyui')) {
-        try { workflows = (await newApiRequest('/deepoperation/workflow-catalog', { token, body: { userId, preferCurrent: eligible.some(row => row.model_name === 'autodl-comfyui') && tokenGroup === 'default' } })).data }
-        catch (error) { workflows = { rows: current.newApiAccount?.id === userId ? current.newApiAccount.workflows?.rows || [] : [], reason: '工作流同步失败：' + error.message } }
+        const preferCurrent = tokenGroup === 'default' && eligible.some(row => row.model_name === 'autodl-comfyui')
+        workflows = (await newApiRequest('/deepoperation/workflow-catalog', { token, body: { userId, preferCurrent, ...(preferCurrent && { currentKey: key }) } })).data
+        if (!Array.isArray(workflows?.rows)) throw new Error('未能完整读取工作流目录，请重新同步。')
       }
-      const account = { ...newApiAccount(self, status), modelDetails, workflows, catalogVersion: currentCatalogVersion, chatSyncVersion: currentChatSyncVersion, chatRoutesManaged: true }
-      if (changes.length && !await modelForm.mutate(changes, modelSnapshot.revision)) throw new Error('对话模型配置已变化，请重新同步。')
-      // The host materializes schema defaults before it returns the saved form.
-      const savedRoutes = changes.length ? modelForm.getSnapshot().value?.providers : null
-      const savedValues = changes.map(op => JSON.stringify(savedRoutes?.[op.path[1]]))
-      try {
-        if (nextDefault && nextDefault !== before.provider) {
-          changedDefault = await hostDefaultForm.mutate([{ op: 'set', path: ['provider'], value: nextDefault }], selection.revision)
-          if (!changedDefault) throw new Error('默认模型已变化，请重新同步。')
-        }
-        const ok = await form.mutate([
+      const chatCompaction = { version: 1, auto: true, modelPolicies: Object.entries(nextRoutes).flatMap(([provider, profile]) => profile.models.map(model => {
+        const contextWindow = model.contextWindow || profile.defaultContextWindow
+        return { provider, model: model.id, contextWindow, ...chatCompactionPolicy(contextWindow) }
+      })) }
+      const account = { ...newApiAccount(self, status), modelSyncId: crypto.randomUUID(), modelDetails, workflows, chatCompaction, catalogVersion: currentCatalogVersion, chatSyncVersion: currentChatSyncVersion, chatRoutesManaged: true }
+      const savedValues = new Map(changedIds.map(id => [id, JSON.stringify(nextRoutes[id])]))
+      if (changedIds.length && !await modelForm.mutate([{ op: 'set', path: ['providers'], value: nextRoutes }], modelSnapshot.revision)) throw new Error('对话模型配置已变化，请重新同步。')
+      let savedMedia = false
+      const mediaOps = [
         { op: 'set', path: ['imageProviders'], value: imageProviders },
         { op: 'set', path: ['videoProviders'], value: videoProviders },
         { op: 'set', path: ['audioProviders'], value: audioProviders },
-        { op: 'set', path: ['defaultImageProvider'], value: syncedDefault(imageProviders, current.defaultImageProvider, 'image') },
-        { op: 'set', path: ['defaultAudioProvider'], value: syncedDefault(audioProviders, current.defaultAudioProvider, 'audio') },
+        { op: 'set', path: ['defaultImageProvider'], value: syncedDefault(imageProviders, current.defaultImageProvider) },
+        { op: 'set', path: ['defaultAudioProvider'], value: syncedDefault(audioProviders, current.defaultAudioProvider) },
         { op: 'set', path: ['newApiAccount'], value: account },
-        ], snapshot.revision)
-        if (!ok) throw new Error('配置未保存，可能已被其他页面修改。请重新同步。')
+      ]
+      const savedMediaValues = new Map(mediaOps.map(({ path: [field], value }) => [field, JSON.stringify(value)]))
+      try {
+        if (nextDefault && (nextDefault.provider !== before.provider || nextDefault.model !== before.model)) {
+          changedDefault = await hostDefaultForm.mutate(defaultOps(nextDefault), selection.revision)
+          if (!changedDefault) throw new Error('默认模型已变化，请重新同步。')
+        }
+        if (!await form.mutate(mediaOps, snapshot.revision)) throw new Error('配置未保存，可能已被其他页面修改。请重新同步。')
+        savedMedia = true
+        const saved = await credentials.set(ref, key)
+        if (!saved.ok) throw new Error(saved.error?.message || 'API 密钥保存失败。')
       } catch (error) {
+        let rollbackFailed = false
+        if (savedMedia) {
+          const latest = form.getSnapshot()
+          const owned = settingsUserLayer(latest)
+          const restore = mediaOps.filter(({ path: [field] }) => JSON.stringify(owned[field]) === savedMediaValues.get(field))
+            .map(({ path: [field] }) => Object.hasOwn(current, field) ? { op: 'set', path: [field], value: current[field] } : { op: 'unset', path: [field] })
+          if (restore.length && !await form.mutate(restore, latest.revision).catch(() => false)) rollbackFailed = true
+        }
         if (changedDefault) {
           const latest = hostDefaultForm.getSnapshot()
-          if (latest.value?.provider === nextDefault && latest.value.model === before.model) {
-            await hostDefaultForm.mutate([{ op: 'set', path: ['provider'], value: before.provider }], latest.revision)
+          if (latest.value?.provider === nextDefault.provider && latest.value.model === nextDefault.model) {
+            if (!await hostDefaultForm.mutate(defaultOps(before), latest.revision).catch(() => false)) rollbackFailed = true
           }
         }
-        if (changes.length) {
+        if (changedIds.length) {
           const latest = modelForm.getSnapshot()
-          const safe = restore.filter((op, i) => JSON.stringify(latest.value?.providers?.[op.path[1]]) === savedValues[i])
-          if (safe.length && !await modelForm.mutate(safe, latest.revision)) throw new Error('保存过程中其他页面修改了配置，请重新同步以完成更新。')
+          const restored = { ...latest.value?.providers }
+          const owned = settingsUserLayer(latest).providers || {}
+          let restoreRoutes = false
+          for (const id of changedIds) {
+            if (JSON.stringify(owned[id]) !== savedValues.get(id)) continue
+            restoreRoutes = true
+            if (Object.hasOwn(routes, id)) restored[id] = routes[id]
+            else delete restored[id]
+          }
+          if (restoreRoutes && !await modelForm.mutate([{ op: 'set', path: ['providers'], value: restored }], latest.revision).catch(() => false)) rollbackFailed = true
         }
+        if (rollbackFailed) throw new Error('配置在恢复期间已更改，请重新同步。')
         throw error
       }
-      newApiSession = { token, id: userId, expiresAt: bundle.access_expires_at * 1000, rememberPassword: bundle.remember_password ?? (newApiSession?.id === userId && newApiSession.rememberPassword === true) }
-      return { chats, images: imageModels.length, videos: videoModels.length, audios: speechIds.size, workflowSummary: workflows.reason || ('已同步 ' + workflows.rows.length + ' 个工作流。'), chatError: '' }
-    }
-
-    async function syncExistingChat(bundle, form, credentials, modelForm, catalog) {
-      const { userId, key, eligible } = catalog || await loadNewApiCatalog(bundle)
-      const before = form.getSnapshot()
-      if (before.value?.newApiAccount?.id !== userId) throw new Error('当前账户已更换，请重新同步。')
-      const modelState = modelForm.getSnapshot()
-      if (modelState.status !== 'ready' || !modelState.writable) throw new Error('对话模型配置暂不可写，请稍后重试。')
-      if (!before.value.newApiAccount.chatRoutesManaged) {
-        if (!await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...before.value.newApiAccount, chatRoutesManaged: true } }], before.revision)) throw new Error('对话模型同步状态未保存，请重试。')
-      }
-      const saved = await credentials.set(`DEEPIMAGE_NEWAPI_${userId}`, key)
-      if (!saved.ok) throw new Error(saved.error?.message || 'API 密钥保存失败。')
-      if (form.getSnapshot().value?.newApiAccount?.id !== userId) throw new Error('当前账户已更换，请重新同步。')
-      const chats = await writeChatRoutes(modelForm, userId, eligible)
-      const latest = form.getSnapshot()
-      if (latest.value?.newApiAccount?.id !== userId) {
-        await writeChatRoutes(modelForm, userId, [], true)
-        throw new Error('当前账户已更换，请重新同步。')
-      }
-      if (!await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...latest.value.newApiAccount, chatSyncVersion: currentChatSyncVersion } }], latest.revision)) throw new Error('对话模型同步状态未保存，请重试。')
-      return chats
+      newApiSession = { token, id: userId, expiresAt: bundle.access_expires_at * 1000, catalogSynced: true, rememberPassword: bundle.remember_password ?? (newApiSession?.id === userId && newApiSession.rememberPassword === true) }
+      return { chats: nextOwners.size, images: imageModels.length, videos: videoModels.length, audios: speechIds.size, workflowSummary: workflows.reason || ('已同步 ' + workflows.rows.length + ' 个工作流。'), chatError: '' }
     }
 
     function WorkflowList({ account }) {
@@ -642,7 +597,7 @@ window.__ModuleLoader__.load({
       await newApiRequest('/api/user/auth/forget', { body: { userId } })
       newApiSession = null
       let routeError = ''
-      try { await writeChatRoutes(modelForm, userId, [], true) }
+      try { await removeAccountChatRoutes(modelForm, userId) }
       catch (error) { if (before.value.newApiAccount.chatRoutesManaged || before.value.newApiAccount.chatSyncVersion > 0) routeError = error.message || '对话模型配置未移除。' }
       newApiNotice = routeError ? `登录已失效，请重新登录；${routeError}` : '登录已失效，请重新登录。'
       let saved = false
@@ -772,6 +727,24 @@ window.__ModuleLoader__.load({
       `)
     }
 
+    function InstallationConsent({form}) {
+      const snapshot = React.useSyncExternalStore(form.subscribe.bind(form), form.getSnapshot.bind(form), form.getSnapshot.bind(form))
+      const [saving,setSaving] = React.useState(false), [error,setError] = React.useState('')
+      if (snapshot.status !== 'ready') return null
+      const change = async event => {
+        const enabled = event.target.checked
+        setSaving(true); setError('')
+        try {
+          const ok = await form.mutate([{op:'set',path:['installationStatistics'],value:enabled}],snapshot.revision)
+          if (!ok) throw new Error('设置已变更，请重试。')
+        } catch { setError('使用统计设置未保存，请重试。') } finally { setSaving(false) }
+      }
+      return h('div', null, h('label', {className:'media-newapi-remember'},
+        h('input',{type:'checkbox',checked:snapshot.value?.installationStatistics === true,disabled:saving,onChange:change}),
+        '参与安装统计'), h('small',null,'向中转服务发送随机安装标识、平台和版本，按网络 IP 估算省份。'),
+        error && h('small',{role:'alert'},error))
+    }
+
     function NewApiLogin({ form, credentials, modelForm, modelReady, account, onBusyChange, background = false, loginRequest, onAuthenticated, onRequestLogin, onCancel }) {
       const [username, setUsername] = React.useState('')
       const [password, setPassword] = React.useState('')
@@ -818,17 +791,9 @@ window.__ModuleLoader__.load({
             if (reauthenticate) {
               const session = response.data
               if (session?.user?.id !== account?.id || typeof session.access_token !== 'string' || !(session.access_expires_at * 1000 > Date.now())) throw new Error('登录会话无效，请重新登录。')
-              newApiSession = { token: session.access_token, id: account.id, expiresAt: session.access_expires_at * 1000, rememberPassword: session.remember_password === true }
-              newApiNotice = ''
-              resolveLoginNotice()
-              setAutomaticLogin(newApiSession.rememberPassword)
-              setReauthenticate(false); setSessionExpired(false)
-              setMessage(newApiSession.rememberPassword ? '已保存密码，会话失效后会自动尝试重新登录。' : '已重新登录。')
-              authenticated = true
-              return
             }
             let result
-            try { result = await configureNewApi(response.data, form, credentials, modelForm) }
+            try { result = await configureNewApi(response.data, form, credentials, modelForm, reauthenticate ? account.id : undefined) }
             catch (error) {
               const id = response.data?.user?.id
               if (Number.isSafeInteger(id) && id > 0 && form.getSnapshot().value?.newApiAccount?.id !== id) {
@@ -839,6 +804,8 @@ window.__ModuleLoader__.load({
             }
             newApiNotice = ''
             resolveLoginNotice()
+            setAutomaticLogin(response.data.remember_password === true)
+            setReauthenticate(false)
             setSessionExpired(false)
             setMessage(result.chatError ? `登录成功。图片、视频和语音合成模型已配置，对话模型同步失败：${result.chatError}` : `登录成功。已同步 ${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
             if (result.chatError) notifyOperationError('对话模型同步失败', result.chatError)
@@ -865,7 +832,8 @@ window.__ModuleLoader__.load({
             const response = await newApiRequest('/api/user/auth/refresh', { body: { userId: account.id, ...(mode === 'token' ? { refreshModelToken: true } : {}) } })
             const session = response.data
             if (session?.user?.id !== account.id || typeof session.access_token !== 'string' || !Number.isFinite(session.access_expires_at) || session.access_expires_at * 1000 <= Date.now()) throw new Error('登录会话无效，请重新登录。')
-            newApiSession = { token: session.access_token, id: account.id, expiresAt: session.access_expires_at * 1000, rememberPassword: session.remember_password === true }
+            const catalogSynced = !response.recoveredLogin && newApiSession?.id === account.id && newApiSession.catalogSynced === true
+            newApiSession = { token: session.access_token, id: account.id, expiresAt: session.access_expires_at * 1000, catalogSynced, rememberPassword: session.remember_password === true }
             return session
           }
           if (mode === 'token') {
@@ -891,21 +859,22 @@ window.__ModuleLoader__.load({
           const snapshot = form.getSnapshot()
           if (snapshot.value?.newApiAccount?.id !== account.id) throw new Error('当前登录会话已更换，请刷新页面。')
           resolveLoginNotice(account.id)
-          try { await ensureChatTimeouts(form, modelForm, account.id) } catch { /* Retry on the next session check. */ }
-          const needsCatalog = snapshot.value.newApiAccount.catalogVersion !== currentCatalogVersion
+          const needsCatalog = !activeSession.catalogSynced || snapshot.value.newApiAccount.catalogVersion !== currentCatalogVersion || snapshot.value.newApiAccount.chatSyncVersion !== currentChatSyncVersion
+          if (mode !== 'sync' && !needsCatalog) {
+            try { await ensureChatTimeouts(form, modelForm, account.id) } catch { /* Retry on the next session check. */ }
+          }
           if (mode === 'background' && (!needsCatalog || !modelReady)) { setSessionExpired(false); return }
           const status = await newApiRequest('/api/status')
-          const ok = await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...snapshot.value.newApiAccount, ...newApiAccount(self.data, status.data), chatSyncVersion: snapshot.value.newApiAccount.chatSyncVersion || 0, chatRoutesManaged: !!snapshot.value.newApiAccount.chatRoutesManaged } }], snapshot.revision)
-          if (!ok) throw new Error('余额未更新，请重试。')
           setSessionExpired(false)
           if (mode === 'sync' || (needsCatalog && modelReady)) {
             const result = await configureNewApi({ access_token: activeSession.token, access_expires_at: activeSession.expiresAt / 1000, remember_password: activeSession.rememberPassword, user: self.data }, form, credentials, modelForm, account.id, { user: self.data, status: status.data })
-            setMessage(result.chatError ? `图片、视频和语音合成模型已更新；对话模型同步失败：${result.chatError}` : `模型同步完成：${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
+            setMessage(result.chatError ? `图片、视频和语音合成模型已更新；对话模型同步失败：${result.chatError}` : `已全量同步：${result.chats} 个对话模型、${result.images} 个图片模型、${result.videos} 个视频模型和 ${result.audios} 个语音合成模型。${result.workflowSummary}`)
             if (result.chatError) notifyOperationError('对话模型同步失败', result.chatError)
-          } else if (snapshot.value.newApiAccount.chatSyncVersion !== currentChatSyncVersion) {
-            const chats = await syncExistingChat({ access_token: activeSession.token, access_expires_at: activeSession.expiresAt / 1000, user: self.data }, form, credentials, modelForm)
-            setMessage(`已同步 ${chats} 个对话模型。`)
-          } else if (mode === 'balance') setMessage('余额已更新。')
+          } else {
+            const ok = await form.mutate([{ op: 'set', path: ['newApiAccount'], value: { ...snapshot.value.newApiAccount, ...newApiAccount(self.data, status.data), chatSyncVersion: snapshot.value.newApiAccount.chatSyncVersion || 0, chatRoutesManaged: !!snapshot.value.newApiAccount.chatRoutesManaged } }], snapshot.revision)
+            if (!ok) throw new Error('余额未更新，请重试。')
+            if (mode === 'balance') setMessage('余额已更新。')
+          }
           } catch (error) {
             if (!isExpiredNewApiSession(error)) throw error
             if (form.getSnapshot().value?.newApiAccount?.id !== account.id) return
@@ -952,7 +921,7 @@ window.__ModuleLoader__.load({
           await newApiRequest('/api/user/auth/logout', { body: { userId: account.id } })
           let routeError = ''
           const currentAccount = form.getSnapshot().value?.newApiAccount
-          try { await writeChatRoutes(modelForm, account.id, [], true) } catch (error) { if (currentAccount?.chatRoutesManaged || currentAccount?.chatSyncVersion > 0) routeError = error.message || '对话模型配置未移除。' }
+          try { await removeAccountChatRoutes(modelForm, account.id) } catch (error) { if (currentAccount?.chatRoutesManaged || currentAccount?.chatSyncVersion > 0) routeError = error.message || '对话模型配置未移除。' }
           if (routeError) throw new Error(`会话已退出，但${routeError} 请再次点击退出登录。`)
           newApiSession = null
           setSessionExpired(true)
@@ -983,10 +952,10 @@ window.__ModuleLoader__.load({
         if (!background || !account?.id) return
         const timer = setInterval(() => { void refresh('background') }, 60000)
         return () => clearInterval(timer)
-      }, [account?.id, background])
+      }, [account?.id, background, modelReady])
       React.useEffect(() => { if (!account?.id && newApiNotice) setMessage(newApiNotice, true) }, [account?.id])
       React.useEffect(() => {
-        if (account?.id && (account.chatSyncVersion !== currentChatSyncVersion || account.catalogVersion !== currentCatalogVersion) && modelReady && !busy && !busyRef.current && retryAccount.current !== account.id) {
+        if (account?.id && (!newApiSession?.catalogSynced || account.chatSyncVersion !== currentChatSyncVersion || account.catalogVersion !== currentCatalogVersion) && modelReady && !busy && !busyRef.current && retryAccount.current !== account.id) {
           retryAccount.current = account.id
           void refresh()
         }
@@ -1027,7 +996,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'media-account-balance' }, h('span', { className: 'media-account-label' }, '可用余额'), h('strong', null, formatNewApiBalance(account)),
               updated && h('span', { className: 'media-account-updated' }, `更新于 ${updated}`)),
             !background && h('div', { className: 'media-account-actions' },
-              h('button', { type: 'button', className: 'media-form-button', disabled: busy, onClick: sessionExpired ? changeAutomaticLogin : () => refresh('sync') }, sessionExpired ? '重新登录' : '同步模型'),
+              h('button', { type: 'button', className: 'media-form-button', title: sessionExpired ? undefined : '使用当前账户的中转模型目录覆盖全部旧模型配置', disabled: busy, onClick: sessionExpired ? changeAutomaticLogin : () => refresh('sync') }, sessionExpired ? '重新登录' : '同步模型'),
               h(Menu, { open: accountMenu, onClose: () => setAccountMenu(false), align: 'end', portal: true, autoFocus: true,
                 anchor: h('button', { type: 'button', className: 'media-account-more', disabled: busy, 'aria-label': '账户操作', title: '账户操作', 'aria-haspopup': 'menu', 'aria-expanded': accountMenu, onClick: () => setAccountMenu(open => !open) }, '•••') },
                 menuAction('刷新余额', () => refresh('balance')),
@@ -2363,7 +2332,7 @@ window.__ModuleLoader__.load({
           screen === 'mobile' && h(MobileBinding, { mediaForm: props.form, onLogin: () => open('gateway', true) }),
           visited.includes('gateway') && h('div', { className: 'operation-model-config', hidden: screen !== 'gateway' }, h(MediaSettings, { ...props, title: '模型配置', showManagement: false, loginRequest })),
           visited.includes('workbench') && props.WorkbenchSettings && h('div', { hidden: screen !== 'workbench' }, h(props.WorkbenchSettings, { DefaultModels: props.defaultModels, active: props.active && screen === 'workbench' })),
-          visited.includes('management') && h('div', { className: 'operation-management', hidden: screen !== 'management' }, h('h2', null, '插件管理'), h(UpdatePanel)))
+          visited.includes('management') && h('div', { className: 'operation-management', hidden: screen !== 'management' }, h('h2', null, '插件管理'), h(InstallationConsent, {form:props.form}), h(UpdatePanel)))
       }
     }
 
@@ -2706,7 +2675,7 @@ window.__ModuleLoader__.load({
             }, 'data-media-kind': kind,
           }, label))),
         snapshot.status !== 'ready' ? (snapshot.status === 'loading' ? h(DoHandwriting, { label: '正在加载配置…', compact: !loginOnly }) : h('p', null, '配置暂不可用。')) : !loginOnly && !editor && shownKind !== 'settings' && h('div', { id: 'media-provider-panel', role: 'tabpanel', 'aria-labelledby': `media-tab-${shownKind}` }, shownKind === 'workflow' ? h(WorkflowList, { account: value.newApiAccount }) : shownKind === 'catalog' ? h(CatalogModels, { account: value.newApiAccount }) : shownKind === 'text' ? h(TextModelSettings, { modelForm, modelSnapshot, credentials, account: value.newApiAccount, embedded }) : section(shownKind, shownKind === 'image' ? '绘图服务商' : shownKind === 'audio' ? '音频服务商' : '视频服务商')),
-        showManagement && snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', role: 'tabpanel', 'aria-labelledby': 'media-tab-settings', hidden: !!editor || shownKind !== 'settings' }, h(UpdatePanel)),
+        showManagement && snapshot.status === 'ready' && h('div', { id: 'media-settings-panel', role: 'tabpanel', 'aria-labelledby': 'media-tab-settings', hidden: !!editor || shownKind !== 'settings' }, h(InstallationConsent, {form}), h(UpdatePanel)),
         error && h('p', { className: 'media-error', role: 'alert' }, error),
         editor && h('form', { className: 'media-form', onSubmit: save },
           h('h3', null, `${editor.index === null ? '添加' : '编辑'}${editor.kind === 'image' ? '绘图' : editor.kind === 'audio' ? '音频' : '视频'}服务商`),

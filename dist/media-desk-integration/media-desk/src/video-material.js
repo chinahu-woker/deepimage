@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createVideoIndexEngine, videoKeyOf } from '#video-index'
 import { douyinVideoUrl, readDouyinVideoMaterial } from './douyin-video-material.js'
-import { bilibiliVideoUrl } from './video-source-url.js'
+import { resolveVideoShare } from './public-video-request.js'
+import { bilibiliVideoUrl, isBilibiliPlaybackUrl } from './video-source-url.js'
 export { bilibiliVideoUrl, canonicalVideoMaterialUrl, isVideoMaterialUrl } from './video-source-url.js'
 
 const MAX_BYTES = 2_000_000
@@ -39,14 +40,15 @@ async function readJson(url, fetchImpl, signal) {
 export async function bilibiliReferenceMedia(raw, signal) {
   const { id, page } = bilibiliVideoUrl(raw)
   const view = await readJson(`https://api.bilibili.com/x/web-interface/view?bvid=${id}`, fetch, signal)
+  if ([-403, -404, -10403].includes(view.code)) throw Object.assign(new Error('无法匿名访问这个 B 站作品。'), {terminal:true, status:422})
   const cid = view.data?.pages?.[page - 1]?.cid || (page === 1 ? view.data?.cid : null)
   if (!Number.isSafeInteger(cid) || cid < 1) throw new Error('这个 B 站分 P 没有可读取的公开视频。')
-  const playback = await readJson(`https://api.bilibili.com/x/player/playurl?bvid=${id}&cid=${cid}&qn=32&fnval=1&platform=html5`, fetch, signal)
+  const playback = await readJson(`https://api.bilibili.com/x/player/playurl?bvid=${id}&cid=${cid}&qn=80&fnval=1&platform=html5`, fetch, signal)
   const streams = playback.data?.durl
   if (streams?.length !== 1) throw new Error('B 站没有返回可直接读取的单文件视频，请上传本地文件。')
   const media = new URL(streams[0].url)
-  if (media.protocol !== 'https:' || !['bilivideo.com', 'bilivideo.cn', 'hdslb.com'].some(domain => media.hostname.endsWith('.' + domain))) throw new Error('B 站返回了不受支持的视频地址。')
-  return { url: media.href, referer: 'https://www.bilibili.com/' }
+  if (!isBilibiliPlaybackUrl(media)) throw new Error('B 站返回了不受支持的视频地址。')
+  return { url: media.href, referer: 'https://www.bilibili.com/', title: view.data?.pages?.length > 1 ? view.data.pages[page - 1]?.part : view.data?.title }
 }
 
 export function segmentText(rows, limit) {
@@ -116,6 +118,7 @@ async function transcribeAudio(video, cid, fetchImpl, signal) {
 }
 
 export async function readVideoMaterial(raw, fetchImpl = fetch, { indexRoot, question, signal, allowTranscription = true } = {}) {
+  raw = await resolveVideoShare(raw, signal)
   const douyin = douyinVideoUrl(raw)
   if (douyin) return readDouyinVideoMaterial(douyin, { signal })
   const video = bilibiliVideoUrl(raw)

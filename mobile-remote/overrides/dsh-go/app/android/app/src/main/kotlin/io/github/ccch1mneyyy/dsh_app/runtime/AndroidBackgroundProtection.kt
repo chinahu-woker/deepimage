@@ -89,7 +89,9 @@ internal class AndroidBackgroundProtection private constructor(private val app: 
 
     fun refresh() {
         val owner = service ?: return
-        val active = turnRunning && !appVisible && RuntimeController.get(app).phase == RuntimeController.Phase.RUNNING
+        val phase = RuntimeController.get(app).phase
+        owner.updateEngineWakeLock(phase, turnRunning)
+        val active = turnRunning && !appVisible && phase == RuntimeController.Phase.RUNNING
         if (active && audioEnabled) {
             if (audio == null) startAudio()
         } else stopAudio()

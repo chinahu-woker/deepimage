@@ -350,25 +350,45 @@ async function collect(source: TrendSource, read: (source: TrendSource) => Promi
   }
 }
 
+type TrendBoard = Awaited<ReturnType<typeof collect>>
+type TrendListener = (board: TrendBoard) => void
+
 export class ManagedTrends {
-  private cache?: { revision: number; expires: number; result: Awaited<ReturnType<ManagedTrends['collect']>> }
-  private active?: Promise<void>
+  private cache?: ReturnType<ManagedTrends['start']>
 
   constructor(private read: (source: TrendSource) => Promise<unknown> = readCollector) {}
 
-  private collect(sources: TrendSource[]) { return Promise.all(sources.map(source => collect(source, this.read))) }
-
-  async list(revision: number, { trendSources }: RelayAdminConfig) {
-    const sources = trendSources.filter(source => source.enabled)
-    if (!sources.length) return { sources: [] }
-    while (this.cache?.revision !== revision || this.cache.expires <= Date.now()) {
-      if (!this.active) {
-        this.active = this.collect(sources).then(result => {
-          this.cache = { revision, result, expires: Date.now() + (result.some(row => row.status !== 'ready') ? 30_000 : 300_000) }
-        }).finally(() => { this.active = undefined })
-      }
-      await this.active
+  private start(revision: number, sources: TrendSource[]) {
+    const received: TrendBoard[] = []
+    const listeners = new Set<TrendListener>()
+    const batch = {
+      revision, expires: Infinity, received, listeners,
+      complete: Promise.all(sources.map(async source => {
+        const board = await collect(source, this.read)
+        received.push(board)
+        for (const listener of listeners) listener(board)
+        return board
+      })).then(boards => {
+        batch.expires = Date.now() + (boards.some(board => board.status !== 'ready') ? 30_000 : 300_000)
+        return boards
+      }),
     }
-    return { sources: this.cache.result }
+    return batch
+  }
+
+  async list(revision: number, { trendSources }: RelayAdminConfig, onSource?: TrendListener) {
+    if (!this.cache || this.cache.revision !== revision || this.cache.expires <= Date.now()) {
+      this.cache = this.start(revision, trendSources.filter(source => source.enabled))
+    }
+    const batch = this.cache
+    if (onSource) {
+      for (const board of batch.received) onSource(board)
+      batch.listeners.add(onSource)
+    }
+    try {
+      return { sources: await batch.complete }
+    } finally {
+      if (onSource) batch.listeners.delete(onSource)
+    }
   }
 }

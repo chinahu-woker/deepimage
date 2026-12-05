@@ -43,8 +43,8 @@ export function CreativeBatchCanvas() {
         if (needed) next = 1400
       } catch (error) {
         if (stopped) return
-        if (error.status === 403) { reset(); return }
-        // Reuse the existing connection after a transient transport error.
+        if (error.status === 403) { reset(); next = 60000 }
+        else next = 15000 // 传输错误后放慢重连，权限恢复后也能自愈。
       }
       if (!stopped) timer = setTimeout(poll,next)
     }

@@ -1,5 +1,8 @@
 // 抓取网页和个人主页的公开信息。只读公开 HTML，不登录，也不绕过平台限制。
 import { lookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { Readable } from 'node:stream'
 import { isIP } from 'node:net'
 import { tr } from './i18n.js'
 
@@ -70,11 +73,30 @@ function followerHint(text) {
   return Number.isFinite(value) ? Math.round(value) : null
 }
 
+/** 只连接已校验过的地址，避免校验与连接之间 DNS 被改成内网地址。 */
+function pinnedFetch(url, { records, headers, signal }) {
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest
+  return new Promise((resolve, reject) => {
+    const req = request(url, { agent: false, headers, signal, lookup(_host, options, callback) {
+      if (options.all) callback(null, records)
+      else callback(null, records[0].address, records[0].family)
+    } }, res => {
+      const responseHeaders = new Headers()
+      for (const [name, value] of Object.entries(res.headers)) for (const item of [].concat(value)) responseHeaders.append(name, item)
+      const empty = [204, 205, 304].includes(res.statusCode) || (res.statusCode >= 300 && res.statusCode < 400)
+      if (empty) res.resume()
+      resolve(new Response(empty ? null : Readable.toWeb(res), { status: res.statusCode, headers: responseHeaders }))
+    }).once('error', reject)
+    req.end()
+  })
+}
+
 async function fetchPublic(raw, fetchImpl, signal) {
   let current = raw
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const url = await assertPublicUrl(current)
+    const { url, records } = await resolvePublicUrl(current)
     const res = await fetchImpl(url, {
+      records,
       redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
       headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36', accept: 'text/html,application/xhtml+xml', 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
     })
@@ -111,7 +133,7 @@ async function readHtml(raw, fetchImpl, signal) {
  * @param {typeof fetch} [fetchImpl] - 便于测试替换。
  * @returns {Promise<{url: string, title: string|null, text: string}>} 页面文字。
  */
-export async function harvestText(raw, fetchImpl = fetch, signal) {
+export async function harvestText(raw, fetchImpl = pinnedFetch, signal) {
   const { html, url } = await readHtml(raw, fetchImpl, signal)
   const title = meta(html, ['og:title']) ?? decodeEntities(/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? '')
   const body = html
@@ -129,7 +151,7 @@ export async function harvestText(raw, fetchImpl = fetch, signal) {
  * @param {typeof fetch} [fetchImpl] - 便于测试替换。
  * @returns {Promise<{url: string, title: string|null, description: string|null, image: string|null, siteName: string|null, followers: number|null}>} 页面信息。
  */
-export async function harvest(raw, fetchImpl = fetch) {
+export async function harvest(raw, fetchImpl = pinnedFetch) {
   const { html, url } = await readHtml(raw, fetchImpl)
   const title = meta(html, ['og:title', 'twitter:title']) ?? decodeEntities(/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? '')
   const description = meta(html, ['og:description', 'description', 'twitter:description'])

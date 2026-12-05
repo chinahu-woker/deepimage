@@ -187,7 +187,7 @@ Future<void> runArtifactAction(
     }
   } catch (e) {
     if (action == ArtifactAction.save && saveWindowDismissed(e)) return;
-    messenger?.showSnackBar(SnackBar(content: Text(artifactErrorText(e))));
+    messenger?.showTopNotice(artifactErrorText(e));
   }
 }
 

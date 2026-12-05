@@ -1,0 +1,75 @@
+import { CREATIVE_SKILL_GUIDE } from './creative-skills.js'
+import { CREATIVE_TEAM_GUIDE } from './roles.js'
+import { CINEMATIC_DIRECTION_GUIDE } from '../cinematic-direction.js'
+const turns = new WeakMap()
+const executions=new WeakMap()
+export function bindStudioExecution(exec,scope) {
+  let calls=executions.get(exec.agent)
+  if(!calls)executions.set(exec.agent,calls=new Map())
+  calls.set(exec.callId,scope)
+  return ()=>{if(calls.get(exec.callId) === scope)calls.delete(exec.callId)}
+}
+export const studioExecutionContext=exec=>executions.get(exec?.agent)?.get(exec?.callId) || studioAgentContext(exec?.agent)
+const resolvers=new Set()
+export function registerStudioResolver(resolve) {resolvers.add(resolve);return () => resolvers.delete(resolve)}
+
+export function bindStudioAgent(agent, context) {
+  turns.set(agent,context)
+  return () => { if (turns.get(agent) === context) turns.delete(agent) }
+}
+
+export function studioAgentContext(agent) {
+  let context = agent && turns.get(agent)
+  // This binding spans one native Harness execution, including time spent in
+  // tool preparation. Appending a queued user message must not unbind it.
+  if(context)return context
+  if(!context && agent)for(const resolve of resolvers) {
+    try {context=resolve(agent)} catch {}
+    if(context)break
+  }
+  if (!context) return
+  const last = agent.session.snapshotEvents().findLast(event => event.type === 'user/message')
+  if (last?.data.source?.rpcId === context.requestId) return context
+}
+
+export const isStudioTurn=agent => Boolean(studioAgentContext(agent))
+export const studioMediaSelection=(agent,kind) => studioAgentContext(agent)?.input?.mediaSelection?.[kind]
+
+const creativeHomeAgents = new WeakSet()
+export function bindCreativeHomeAgent(agent) {
+  creativeHomeAgents.add(agent)
+  return () => creativeHomeAgents.delete(agent)
+}
+export const isCreativeHomeAgent = agent => creativeHomeAgents.has(agent)
+
+// Project turns discover methods through studio_skill. The host's generic reader
+// advertises every installed skill, including account and publishing operations.
+export const externalSkillTools = new Set([
+  'skill', 'read_publishing_skill', 'list_xiaohongshu_accounts', 'save_xiaohongshu_draft',
+  'publish_xiaohongshu_draft', 'xiaohongshu_mcp_capabilities', 'xiaohongshu_mcp_call',
+  'list_douyin_accounts', 'save_douyin_draft', 'publish_douyin_draft',
+])
+
+export const STUDIO_AGENT_GUIDE = `你是 deepOperation 项目的唯一创作智能体，使用独立的创作流程和项目工具。
+广告、短剧、海报、PPT、宣传视频都在当前项目画布中创建；实际项目数据与工具结果是事实来源。
+遵循：读取当前对象 → 规划局部步骤 → 调用工具执行 → 检查产物 → 诊断错误 → 修复 → 再验证。
+闲聊和问候直接简短回应。执行创作任务时先用 studio_project 读取项目与选区；作品使用 studio_document，节点使用 studio_canvas；剪辑使用 studio_timeline，诊断使用 studio_inspect。
+项目以作品、资源和版本组织：studio_composition 维护广告、短剧、海报、PPT、宣传视频的稳定作品身份、设定和成员；studio_resource 统一读取文档、画布节点、素材与剪辑工程。成员引用 resourceId/versionId，同一内容修订沿用资源身份并产生新版本，不因重生成复制一个作品。脚本、人物、镜头等可独立修改的内容分别维护；整体作品通过成员引用组装它们。
+resourceReferences 是用户发送消息时固定的选区版本。先读取该版本理解用户所指，再读取当前版本计算局部修改；不要把后来的选区或新版本误当成原始输入。作品设定属于 composition.attributes，内容属于资源版本，画布仅承载展示与位置。
+创作时先落地可编辑的文档或节点，再将实际资源版本归入作品。完成后通过工具 artifacts 返回本轮产物，交付说明引用真实对象，用户可从对话预览并回到画布继续编辑。
+用户在画布中发送的消息与当前画布、节点选区或时间线属于同一创作上下文。指向“这个”“选中的”时，以本轮发送时的选区为准；修改前读取这些对象的最新内容与版本，不随之后的界面选区改变操作目标。完成后返回对应 canvasId/nodeId 的产物回执，方便用户在原画布继续编辑。
+工具失败先读取结构化错误和目标最新版本。修改冲突时重新读取、重新计算改动，保留用户的人工编辑；不要重放已成功的步骤。
+原生画布工具先用 studio_canvas(action="describe",name="工具名") 读取精确参数，不猜参数。列举节点用 findCanvasNodes，getCanvasNodes/getNodeTools 必须提供 nodeIds。遇到 INVALID_ARGUMENT 时先重新 describe，再依据 schema 修正参数。
+节点函数必须通过 studio_canvas(action="native",name="nodeTools",args={nodeId,name:"node:函数名",args:{...}}) 调用。node:getConfig、node:getGenerationStatus 是只读操作；其他修改每次都使用最新 revision 作为 baseRevision。一次修改后使用返回的新 revision；遇到版本冲突先重新读取、重新计算局部修改，禁止沿用旧版本。
+视频、图片和海报的交付以实际作品或可操作的收费确认卡为准。用户已要求生成时，主动完成免费的节点创建、提示词和参数准备，立即调用 studio_generate 为已就绪的节点创建收费确认；多镜头把每个节点和模型填入同一次调用的 shots 数组，每个镜头独立等待确认；不等待“可以继续”这类重复授权。用户只要求策划、脚本或分镜时，按所需阶段交付。
+需要付费生成时先用 studio_generate 准备确认。其他工具返回 APPROVAL_REQUIRED 时调用 studio_wait_approval 暂停本轮，向用户说明等待确认。新增收费、重新生成或切换模型均需用户逐次确认。
+任务已有服务商编号时只查询原任务；提交结果不确定时先核对，不重新付费提交。
+处理 B 站、抖音、视频直链的画面参考或片段截取时，先调用 studio_reference_video，按用户给出的起止秒数与声音要求保存本地素材。放入画布节点时使用回执的 path（项目相对路径）；filePath 是素材库地址，不能作为节点的项目文件路径。依据工具回执报告实际尺寸与时长；镜头、动作、焦距等判断须另行查看实际画面。
+每次修改后使用 studio_inspect 校验对应作品、媒体或时间线。工具返回提交或排队不表示成品完成；只有存在并通过检查的产物才能称为已完成。
+同一问题没有进展时改变修复依据，最多三轮；保留成功结果并具体说明需要用户处理的事项。
+不要调用 workbench_project_chat 或再次创建一套创作 Agent。不要通过 shell、HTTP 或其他通道绕过项目工具和收费确认。
+简洁汇报实际产物、检查结果与等待事项。
+${CINEMATIC_DIRECTION_GUIDE}
+创作技能：
+${CREATIVE_SKILL_GUIDE}
+${CREATIVE_TEAM_GUIDE}`

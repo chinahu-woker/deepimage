@@ -1,3 +1,4 @@
+import '../common/brief_notice.dart';
 // SPDX-FileCopyrightText: 2026 CikeSeven
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
@@ -620,7 +621,7 @@ class _SessionList extends ConsumerWidget {
               try {
                 if (owner == null || reason != null) {
                   ScaffoldMessenger.maybeOf(context)
-                      ?.showSnackBar(SnackBar(content: Text(reason ?? context.l10n.shellDeleteUnavailable)));
+                      ?.showTopNotice(reason ?? context.l10n.shellDeleteUnavailable);
                   return;
                 }
                 await deleteSessionsFlow(context, ref, [s.sessionId], owner: owner);
@@ -737,9 +738,7 @@ class _SessionList extends ConsumerWidget {
           final notifier = ref.read(workspacesProvider.notifier);
           await (action == 'pin' ? notifier.pinSession(s.sessionId) : notifier.unpinSession(s.sessionId));
         } catch (_) {
-          messenger?.showSnackBar(
-            SnackBar(content: Text(action == 'pin' ? appL10n.shellPinFailed : appL10n.shellUnpinFailed)),
-          );
+          messenger?.showTopNotice(action == 'pin' ? appL10n.shellPinFailed : appL10n.shellUnpinFailed);
         }
       case 'share':
         await shareConversation(context, s.sessionId);
@@ -753,7 +752,7 @@ class _SessionList extends ConsumerWidget {
         try {
           await ref.read(sessionsProvider.notifier).rename(s.sessionId, next);
         } catch (_) {
-          messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRenameFailed)));
+          messenger?.showTopNotice(appL10n.shellRenameFailed);
         }
       case 'delete':
         await actionRoute?.completed;

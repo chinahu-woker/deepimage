@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { transform, build } from 'esbuild'
 import JavaScriptObfuscator from 'javascript-obfuscator'
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto'
-import { createRequire } from 'node:module'
+import { createRequire, findPackageJSON } from 'node:module'
 import { readFile, writeFile, mkdir, readdir, lstat, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,10 +66,15 @@ async function protect(name, browser = false, obfuscate = true) {
   await emit(name, Buffer.from(code + '\n'))
 }
 for (const item of await readdir(path.join(root, 'src'))) if (item.endsWith('.js')) await protect(`src/${item}`)
+await protect('shared/chat-compaction-policy.js')
 for (const item of await readdir(path.join(root, 'xiaohongshu-plugin/src'))) if (item.endsWith('.js')) await protect(`xiaohongshu-plugin/src/${item}`, false, item !== 'douyin-browser.js')
 // Playwright serializes these functions into a separate browser context.
 // They must not capture a module-level obfuscator string table.
-for (const item of await readdir(path.join(root, 'media-desk/src'))) if (item.endsWith('.js')) await protect(`media-desk/src/${item}`, false, item !== 'douyin-video-material.js')
+for (const item of await readdir(path.join(root, 'media-desk/src'))) if (item.endsWith('.js')) await protect(`media-desk/src/${item}`, false, !['douyin-video-material.js','drama-packaging.js','packaging-template.js'].includes(item))
+for (const directory of ['db', 'engine', 'studio']) {
+  const relative = `media-desk/src/${directory}`
+  for (const item of await readdir(path.join(root, relative))) if (item.endsWith('.js')) await protect(`${relative}/${item}`,false,directory !== 'studio')
+}
 await emit('media-desk/src/transcribe-video.swift', await readFile(path.join(root, 'media-desk/src/transcribe-video.swift')))
 await protect('client.integrated.js', true)
 const verifier = await build({ entryPoints: [path.join(root, 'src/release-verifier.cjs')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', minify: true, write: false, metafile: true, legalComments: 'inline' })
@@ -133,18 +138,28 @@ for (const name of Object.keys(production.dependencies || {})) {
     for (const notice of ['LICENSE', 'NOTICE']) await emit(`third-party-licenses/sense-now/${notice}`, await readFile(path.join(senseRoot, notice)))
     continue
   }
-  const resolved = require(`${name}/package.json`).version
+  const resolved = JSON.parse(await readFile(findPackageJSON(name,import.meta.url),'utf8')).version
   production.dependencies[name] = resolved
 }
 await emit('package.json', Buffer.from(JSON.stringify(production, null, 2) + '\n'))
 // The client serves the WebP cover. Keep its full-size design source out of the download.
 await copyTree('assets', name => name !== 'assets/operation/mobile-binding-cover.png')
-await copyTree('media-desk/assets', name => !['media-desk/assets/style-sample-brand-promo.png', 'media-desk/assets/style-sample-minimalist-product-ad.png'].includes(name))
+// This is a five-second gallery preview, not an exported user video. Keep its
+// resolution and sound while avoiding a 6 Mbps source in every plugin update.
+const preview = 'media-desk/assets/style-cover-minimax-skill-3d-animation-short-generator.mp4'
+const previewFile = path.join(out, 'private-debug/style-preview.mp4')
+execFileSync(process.env.DEEPOPERATION_BUILD_FFMPEG || 'ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error',
+  '-i', path.join(root, preview), '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium',
+  '-crf', '24', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-map_metadata', '-1',
+  '-movflags', '+faststart', previewFile], { stdio: 'inherit' })
+const originalPreview = await readFile(path.join(root, preview)), optimizedPreview = await readFile(previewFile)
+await emit(preview, optimizedPreview.length < originalPreview.length ? optimizedPreview : originalPreview)
+await copyTree('media-desk/assets', name => ![preview, 'media-desk/assets/style-sample-brand-promo.png', 'media-desk/assets/style-sample-minimalist-product-ad.png'].includes(name))
+// Large immutable UI assets live in the hash-pinned runtime archive. This keeps
+// updates compatible with the size limits enforced by already-installed clients.
+await copyTree('media-desk/creative-reference')
 await protect('media-desk/openfilm/measure.mjs', false, false)
 await copyTree('media-desk/openfilm', name => /\/(LICENSE|UPSTREAM\.md)$/.test(name))
-await protect('media-desk/toonflow/launcher.ts')
-// The canvas validates the provider template and rewrites its marked model list.
-await copyTree('media-desk/toonflow', name => /\/(provider\.ts|README\.md|LICENSE\.toonflow)$/.test(name))
 for (const name of ['LICENSE', 'README.md', 'UPSTREAM.txt']) await emit(`media-desk/${name}`, await readFile(path.join(root, 'media-desk', name)))
 await copyTree('locale')
 await copyTree('xiaohongshu-plugin/locale')

@@ -7,11 +7,15 @@
       },
       {
         "path": "app/android/app/build.gradle.kts",
-        "sha256": "de5583f5c51c31a26e671e86672ced2f0e67b13139d6245b86ac58f838b75e09"
+        "sha256": "23a27ce8e6d073bcb8c5dabddd9109527064a8b796e8ef1bad9a5c216d53ee9d"
       },
       {
         "path": "app/android/app/proguard-rules.pro",
         "sha256": "3b774437cd9dae6811b100e471f497378eaa788e54ae95672b85cee28f26b84a"
+      },
+      {
+        "path": "app/android/app/src/androidTest/AndroidManifest.xml",
+        "sha256": "78b7a167799b600acac5a68a9f48b0dafe13f2800efa547988ea8025f7ba43f6"
       },
       {
         "path": "app/android/app/src/androidTest/kotlin/io/github/ccch1mneyyy/dsh_app/companion/CompanionMapLedgerTest.kt",
@@ -40,6 +44,10 @@
       {
         "path": "app/android/app/src/androidTest/kotlin/io/github/ccch1mneyyy/dsh_app/phone/shell/AndroidShellDeviceProbe.kt",
         "sha256": "d817cee5a17a4f899131092b88c84ef6b518c256905a3c9b60f2370a11fa357b"
+      },
+      {
+        "path": "app/android/app/src/androidTest/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/GenerationWakeLockTest.kt",
+        "sha256": "b63441c9bedf496253972bc97856bc3942a237406902a45830f513dbe52ae1c0"
       },
       {
         "path": "app/android/app/src/main/AndroidManifest.xml",
@@ -1227,7 +1235,7 @@
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/AndroidBackgroundProtection.kt",
-        "sha256": "ab06a4df0ea19ed9791b288c51eee4139b617e4163d2e55b19f50b2d7fb18d96"
+        "sha256": "a11e64d35e7bafeb3088221bcbb313c3d91610e65834fd5def2b87ad420dc114"
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/AndroidGroupNames.kt",
@@ -1259,7 +1267,7 @@
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/DshService.kt",
-        "sha256": "72ac6ba57b1d1b88a38ba67d346f6dce01bb9980b151d275613046971b39a4d6"
+        "sha256": "8d66ca6cf1d55f9aec1b92bf38c7b53456563a304b39dea34814f7f579cab03a"
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/EngineUpgrade.kt",
@@ -1343,7 +1351,7 @@
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimePlugin.kt",
-        "sha256": "62b883435e37e8750db73f187861ea307b7c5f0e16cae1a4e4c74d32676272f8"
+        "sha256": "48480fec357157da6e2c158924e104171535046e0983c7454df9c32410d2aabd"
       },
       {
         "path": "app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/RuntimeProcessOwnership.kt",
@@ -3295,7 +3303,7 @@
       },
       {
         "path": "app/ios/Runner.xcodeproj/project.pbxproj",
-        "sha256": "5c3a03672b3e7923ad98019c1d025ff0d2c7ed15310f8c9fb69d163dc1878fc7"
+        "sha256": "9f7bbf2afd35f433f45310b6f51c07b71c7255cdd641c1488fc80074c53b0216"
       },
       {
         "path": "app/ios/Runner.xcworkspace/contents.xcworkspacedata",
@@ -3531,7 +3539,7 @@
       },
       {
         "path": "app/lib/app.dart",
-        "sha256": "a81855c7bb5c4e9ec682f630be320880d589908c66678d71d2f02eccef7191d8"
+        "sha256": "7114ed1a93a5ed23854cd4f9d6d548ee7cf29db781413ebe985559a07f50a577"
       },
       {
         "path": "app/lib/companion/companion_agent_phone_tools.dart",
@@ -3563,7 +3571,7 @@
       },
       {
         "path": "app/lib/diagnostics/error_sync.dart",
-        "sha256": "41599495536451f0ddc095f23a3622f6cc085ed5ba696c4124204d06a2c3bbec"
+        "sha256": "34a51ae5622f4cdd4a1e40ea5ae18e73fc73eda3a173611162029562017c88bb"
       },
       {
         "path": "app/lib/knowledge/knowledge_import_page.dart",
@@ -3611,23 +3619,23 @@
       },
       {
         "path": "app/lib/l10n/app_en.arb",
-        "sha256": "bbccb0f845d677a9720e829c5909d62414cdc80d743abe486e371d24615afeee"
+        "sha256": "6fe1f5da0ba2b5ef2df354eb2dc34c1448dead08fe6415a14f83dbfe072cfdaa"
       },
       {
         "path": "app/lib/l10n/app_zh.arb",
-        "sha256": "6c2d305212cccb571facb485742d65daa569f0ae067b77affb815903cf7620b3"
+        "sha256": "1dab97d5727a2a7570fc8090fc147697e452064b499b2d30c8c8ed93cbc2e31b"
       },
       {
         "path": "app/lib/l10n/gen/app_localizations.dart",
-        "sha256": "7573e9c8d32b1f32fce2c10217594c3954c434e6491a9f7ff62efa3804a3f351"
+        "sha256": "6982296e6c9179dd55c8bb5ab121f9a955d9a4e707acc1c045f9270c488dc554"
       },
       {
         "path": "app/lib/l10n/gen/app_localizations_en.dart",
-        "sha256": "ccd4f2e227a69c623bb13b6e8cecf1cb543f5c1e8bfe72bfa421146c26a3d20a"
+        "sha256": "f35d3af4fe7d1c7d672813dad3b994f89e2a42c5650b7eb90ce3896208e754c3"
       },
       {
         "path": "app/lib/l10n/gen/app_localizations_zh.dart",
-        "sha256": "f50ce7c23e7185d57a0a19063b56b82c78256939f3de5eb3425cccc2988845ea"
+        "sha256": "4be4b2130a28f189a7552a39b7c5aff20515ab0d7682170e7a8d0ac5f83798ce"
       },
       {
         "path": "app/lib/l10n/parts/a11y_restore_en.arb",
@@ -3691,11 +3699,11 @@
       },
       {
         "path": "app/lib/l10n/parts/deepoperation_en.arb",
-        "sha256": "5e899844e83ea52518800b1a97592ccecf83b04326291af25e7ddafdc808c368"
+        "sha256": "1714c5993a2d56d2c7134978693fd4fbc8d8540793743b3df98f237282be2668"
       },
       {
         "path": "app/lib/l10n/parts/deepoperation_zh.arb",
-        "sha256": "7e1670000dfff4bafb7201bca8883eee9840a28bf0c0b4bee49187a280d807b1"
+        "sha256": "0a252966922517db64551160307e94ed60d2427d4123d0d22e0e19fe3d8ed7db"
       },
       {
         "path": "app/lib/l10n/parts/engine_en.arb",
@@ -4078,6 +4086,14 @@
         "sha256": "7899d95a55cf75e8828f67a9933d8718589c14c043798272df1862d95244ad7d"
       },
       {
+        "path": "app/lib/runtime/android_background_turns.dart",
+        "sha256": "dab2c29824f264cc13eb478d97353ed6239402e6e9a81001cced29d5d989dab5"
+      },
+      {
+        "path": "app/lib/runtime/local_background_work.dart",
+        "sha256": "1e4612e7ea23c299856b656e029565926cf6db717e7dc716df4fbb19ef0e816a"
+      },
+      {
         "path": "app/lib/runtime/runtime_bridge.dart",
         "sha256": "997f7f1809cbacdc716f4f0cd3257e32960818c90f34d3aa7c8a3d326f7bd9c0"
       },
@@ -4207,7 +4223,7 @@
       },
       {
         "path": "app/lib/state/relay_management_client.dart",
-        "sha256": "150fb0aa26198f82504906d1113a7e3c70232977676589a5b49cc29d3b788c7c"
+        "sha256": "23f579592aca76e2e75f16300bda8f0ea1675ecd2d741b3a2f0fb75d059c6384"
       },
       {
         "path": "app/lib/state/session_backup_state.dart",
@@ -4243,7 +4259,7 @@
       },
       {
         "path": "app/lib/state/studio_engine_startup.dart",
-        "sha256": "67c3e41709e9cee15f66cdb5ba52e2bccd111983ad4977ec002c1fd44a832525"
+        "sha256": "92f1ba435cc029ce352cb734c0f961b666d1cb6f5e092bbe5fe46af30862d1b4"
       },
       {
         "path": "app/lib/state/studio_workspace_identity.dart",
@@ -4251,7 +4267,7 @@
       },
       {
         "path": "app/lib/state/trend_boards_state.dart",
-        "sha256": "816b72c2627a157f0bc8b1e1d2a33f70537c70ecf2acbe1a75e29b2d4f2d5fdf"
+        "sha256": "2d476964c13385835f53864ea633aac6c608811b8c888c962a3f5e774882273c"
       },
       {
         "path": "app/lib/state/trend_detail_state.dart",
@@ -4339,7 +4355,11 @@
       },
       {
         "path": "app/lib/ui/chat/artifact_preview.dart",
-        "sha256": "6dedf721bda8dbe79d2ba4e9e897d2b043ac7d0c3ca5a3543fe9c9aba367d49a"
+        "sha256": "9aa6dac39447a0f3c7442c53ce2cdd331b3d71213db79700a3bc1062e7ba5aeb"
+      },
+      {
+        "path": "app/lib/ui/chat/balance_widgets.dart",
+        "sha256": "4c4be67b0217c974be088b2c8991d583d3577baecbbe68a282f9d0c7d70174e5"
       },
       {
         "path": "app/lib/ui/chat/chat_header.dart",
@@ -4347,7 +4367,7 @@
       },
       {
         "path": "app/lib/ui/chat/chat_list.dart",
-        "sha256": "14487cd93420b4118369425d8d309e0bddd6c18b6bb01159e1a09f8f1ce44ad7"
+        "sha256": "d499cf1dd9233ede1d373389a43e66b2271d570ce3f95bd3ee32816dd9488959"
       },
       {
         "path": "app/lib/ui/chat/chat_rows.dart",
@@ -4359,11 +4379,23 @@
       },
       {
         "path": "app/lib/ui/chat/chat_screen.dart",
-        "sha256": "8ed53d6a1d44f44cf5422bd50a11ab732ca0967bfde8a22c47e39edcdca9d5fe"
+        "sha256": "2226529e699a85564fc9b98f94a78edfce8ac9fdc30da215fad3ece8c4c69752"
       },
       {
         "path": "app/lib/ui/chat/composer.dart",
-        "sha256": "96e3fda8693bccd8cc137f093016fedf6546ae5644e3acc27aa0d3611288b3fb"
+        "sha256": "0f25a736d50e0e561ea2c85ee1e31db5f0cf0f6ad1a6f956b082afb27c276646"
+      },
+      {
+        "path": "app/lib/ui/chat/composer_toast.dart",
+        "sha256": "898ec150bd4aa1ecc4ad08e9cb6f813c3938abfffff34f18e05902b34f23be78"
+      },
+      {
+        "path": "app/lib/ui/chat/dock/goal_sheet.dart",
+        "sha256": "eb0e113b8703a8c6f2c0de706031c3fcac23caaefa019ce6ad52647a725d0142"
+      },
+      {
+        "path": "app/lib/ui/chat/dsh_ui/dsh_ui_block.dart",
+        "sha256": "af184a4f3ed274b89c3c0d620292d1863d4f9fe672d8e8a0e2027a5e89d9c888"
       },
       {
         "path": "app/lib/ui/chat/empty_state.dart",
@@ -4375,7 +4407,7 @@
       },
       {
         "path": "app/lib/ui/chat/media/media_card.dart",
-        "sha256": "fd8c2d11b3666d7784d33d648e4609959e0edec01d1c000d5d53ab936f029ac9"
+        "sha256": "70d44ea703e2ec9e8bc3588d4039db41fdcbf421c45fbbf1344d1d7493b76c31"
       },
       {
         "path": "app/lib/ui/chat/media/media_generation_grid.dart",
@@ -4387,11 +4419,11 @@
       },
       {
         "path": "app/lib/ui/chat/media/media_video_viewer.dart",
-        "sha256": "81f98cfd56d5b22cc5126293611d64b30b9919fb29457f5732d1e94bb61d6483"
+        "sha256": "d66de897dd926cc1d8925d6033bf0f825f1718a4d675a55e516acc2fdf08a5a2"
       },
       {
         "path": "app/lib/ui/chat/model_sheet.dart",
-        "sha256": "b48e57eb1b7265b4189cb1b1c263ae12a484b7046c5706f415a64d896ce08955"
+        "sha256": "3f2578c6ce5d2770e4903dd115fa0b2bbf45405650e128beaf10c5db05185046"
       },
       {
         "path": "app/lib/ui/chat/render/markdown_body.dart",
@@ -4399,7 +4431,7 @@
       },
       {
         "path": "app/lib/ui/chat/studio_model_picker.dart",
-        "sha256": "fef95d36deb0b373d5820cfe6ffeeb020153f1a8c2be6a8fede45d0d89d8ee12"
+        "sha256": "1ebd3b8c150a5667047fb26b5b7ed75640541012450a375ae0db4bc352901ded"
       },
       {
         "path": "app/lib/ui/chat/tool_view.dart",
@@ -4426,6 +4458,10 @@
         "sha256": "64a9a33311b1acf7d4c3e524da58f8d6b2ad3250d3515f8d454e0fa4a7d389b2"
       },
       {
+        "path": "app/lib/ui/chat/widgets/image_actions.dart",
+        "sha256": "53d113b26fca5d009fa12afb4a61aba005420bc816f2c5666b7cd756addce027"
+      },
+      {
         "path": "app/lib/ui/chat/widgets/inline_activity_status.dart",
         "sha256": "7ab4ffc89cd627fe7c94f3e4ab0971d48c4fa0205f7db987c58d2e511f4e4a40"
       },
@@ -4434,12 +4470,16 @@
         "sha256": "faa7b76d6d3b38f3adbafb1fa8c3c3c7d1dc3d5e71341b32885929e126f3f2f0"
       },
       {
+        "path": "app/lib/ui/chat/widgets/phone_skill_banner.dart",
+        "sha256": "286b571e60c5e1faa669e36f4e12825d30fdd6ba70e0391c48d201f2566279d7"
+      },
+      {
         "path": "app/lib/ui/chat/widgets/plus_action_art.dart",
         "sha256": "49814e9c1f7aa2f2381c6a38e13eb4884b4c08225e8eac369ed29cc524f0a550"
       },
       {
         "path": "app/lib/ui/chat/widgets/plus_panel.dart",
-        "sha256": "be23beeac6a21715e47fafe60571d3b1333d147fb001afd2a32aa4738c4469d8"
+        "sha256": "46f8e6ac888bcac8f0baa3410bef8b2b77ef783483e638d5c5c642ae6a804fe7"
       },
       {
         "path": "app/lib/ui/chat/widgets/thinking_pill.dart",
@@ -4455,11 +4495,15 @@
       },
       {
         "path": "app/lib/ui/chat/widgets/web_search_activity.dart",
-        "sha256": "7e092ac1566eafe1283f5630eb5d3d2b102c9394aa44b4f3097949342a421c31"
+        "sha256": "51c0d2fed5682996a6bd32468c24d6e457cf2ca62359911ca8ee0b528c78f488"
       },
       {
         "path": "app/lib/ui/common/app_sheet.dart",
         "sha256": "74f465a02d7d8295ea83079be12f5a837136833cf773ee0a3fece40802134865"
+      },
+      {
+        "path": "app/lib/ui/common/brief_notice.dart",
+        "sha256": "7d93dc0d5021fe2d734d0927209fa401f781cf640c4dca8beb55f277457bfbac"
       },
       {
         "path": "app/lib/ui/common/do_handwriting.dart",
@@ -4474,6 +4518,10 @@
         "sha256": "6254da397ef1dcd1136f2b002c9fb5ef7c30568584c735e41cc78638ef63446f"
       },
       {
+        "path": "app/lib/ui/common/edge_fade.dart",
+        "sha256": "fbee0964cc0cdfaed75afe5ce38cfd9580242c716b0939f288efceef2a31c082"
+      },
+      {
         "path": "app/lib/ui/common/segmented_pill.dart",
         "sha256": "0a13f95cc5e092f59f1bbb93120f75fa8b071e255ab02027a659c3773d3533f4"
       },
@@ -4484,6 +4532,10 @@
       {
         "path": "app/lib/ui/common/typing_indicator.dart",
         "sha256": "00ad6e79cc5287c57fd68ba138ce401a734711417216f553f7a6c61554acda71"
+      },
+      {
+        "path": "app/lib/ui/common/undo_notice_window.dart",
+        "sha256": "65881e22c6063dd408d3ead77631c879a7616c24951f635ae65a8b28bf1710e2"
       },
       {
         "path": "app/lib/ui/companion/companion_page.dart",
@@ -4554,6 +4606,10 @@
         "sha256": "9ed802f3f74c143a696eb341a792b6b9a53f9d0beb3a2ed9da99c1548c5764c8"
       },
       {
+        "path": "app/lib/ui/notify/background_pause_host.dart",
+        "sha256": "d1142d48438637022b8467dcaeffcb56daaa18fad7d10c9affc3f66d54ff0611"
+      },
+      {
         "path": "app/lib/ui/onboarding/local_install.dart",
         "sha256": "4f85c4881f7b2a300a9a110cbfd37bbf433826a5da2686e07e23b6e07bc507f7"
       },
@@ -4563,7 +4619,7 @@
       },
       {
         "path": "app/lib/ui/onboarding/welcome_page.dart",
-        "sha256": "ee132ee27c0ac34475c42ab5e7b827dd79efd841154cd82edc34a180031e75ca"
+        "sha256": "8f95325fe948c3bf70a73c21d2d98c56370f5881c8e4bcb03a9483289be3b3af"
       },
       {
         "path": "app/lib/ui/pets/pet_perch.dart",
@@ -4603,7 +4659,7 @@
       },
       {
         "path": "app/lib/ui/remote/deepoperation_login_sheet.dart",
-        "sha256": "03b5d1f76026b09a6337eefc8fa82ac25f7aaab2d195ab0b60c047a33358681d"
+        "sha256": "05eec8862bc3db54012f2165d98212b0cba184bd00648269086c5c5d11697c76"
       },
       {
         "path": "app/lib/ui/remote/deepoperation_pair_page.dart",
@@ -4690,12 +4746,16 @@
         "sha256": "b6cbf3403711c7736518315391e04261aab9b52bc6a4afece4b83f09065cf0ab"
       },
       {
+        "path": "app/lib/ui/settings/installation_statistics_switch.dart",
+        "sha256": "9a693c82b5e4030ca23736eb7c2b1ab6256360e2fd9623424d34f34aba92106c"
+      },
+      {
         "path": "app/lib/ui/settings/interface_page.dart",
         "sha256": "1f9670b2037a0bdc036c07c656b3c6b1f29f3b51172316050f99d396a6c26d79"
       },
       {
         "path": "app/lib/ui/settings/privacy_page.dart",
-        "sha256": "0a2f92d02d5ba517aa22924ff4a8dd0ba474785bfbb1d714e7457cfadb60966f"
+        "sha256": "6560f323c1d037d8043f4e2c354693282177732bcf2c8567bab2f55fc2f483df"
       },
       {
         "path": "app/lib/ui/settings/quick_panel_items_sheet.dart",
@@ -4754,16 +4814,28 @@
         "sha256": "9d7ec6ddd709f3333131d1830a263cd59b55c344aa46bc184c90d21cf80f6a6e"
       },
       {
+        "path": "app/lib/ui/shell/drawer/archive_notice.dart",
+        "sha256": "72d4426f29698af0e1da648a52e6f51c60daa9a607d98ffa491e13a4ebe6981d"
+      },
+      {
+        "path": "app/lib/ui/shell/drawer/drawer_actions.dart",
+        "sha256": "27234b07fd295c1be824b150138cddb1fbc8e2ce6820f23e32e2ec28df5e8180"
+      },
+      {
         "path": "app/lib/ui/shell/drawer/drawer_list.dart",
         "sha256": "200d2885456f0e2d7ef8cf7c7fa2b062297f40247343f16352b3b9e5d8310ed2"
       },
       {
         "path": "app/lib/ui/shell/drawer/session_deletion.dart",
-        "sha256": "014928da73134641981f1c8e8e37b80b13a1e610db6d64e4a715462cc8c3729a"
+        "sha256": "cd873749768699ef45a09999615e7add445dd209a77ff146de320ff38febb19c"
+      },
+      {
+        "path": "app/lib/ui/shell/drawer_drag.dart",
+        "sha256": "a6b04b9704af4631ee0f98a40f2088ab6ce6bcdcb1e4318014a5a6798bb4e701"
       },
       {
         "path": "app/lib/ui/shell/home_shell.dart",
-        "sha256": "45889d924c924d825dc031856c201fa107d06b5857c197a0a2bacaa91682bca7"
+        "sha256": "29e8efcf102820f16563fef66fee1d1fa96dab9c59e2ac8c56e959fb1c6d5bd7"
       },
       {
         "path": "app/lib/ui/shell/page_frame.dart",
@@ -4775,15 +4847,15 @@
       },
       {
         "path": "app/lib/ui/shell/root_gate.dart",
-        "sha256": "2498291cc086d26af762fc42c5d9a30996e9232ab8e537cf73ed9579b5531b10"
+        "sha256": "f299f5b3ed69a04add14ab53bd31ea7b88dcb21828b2464239a502c3bc041d92"
       },
       {
         "path": "app/lib/ui/shell/session_search_page.dart",
-        "sha256": "ab5304dc485c8ff2293cbcfb4d396812f75d456a9d323a619fdc974b0d1f9958"
+        "sha256": "c2df16a16debcc87c5d9df63a7723a833a8b94ee05f7122c661da7122627f53b"
       },
       {
         "path": "app/lib/ui/shell/sessions_drawer.dart",
-        "sha256": "ee43b9f2c3329825c7933d0dbe58de4d8b4e197518c43705d054463f1afa5a2b"
+        "sha256": "29a07ca1dd6a580e7cdd1696e493467fa6ef6baf9ade2223e1d2d5777e0f72a3"
       },
       {
         "path": "app/lib/ui/shell/studio_drawer_mark.dart",
@@ -4839,7 +4911,7 @@
       },
       {
         "path": "app/lib/ui/studio/studio_phone_chat.dart",
-        "sha256": "9c5b5b75aa9c61edef091e4344cd2a3f6e63568de21ada8793f371211500977a"
+        "sha256": "f8ac65dd30f5166e8f2356c668edea5800f5fd6ba08503a81bdbcc55987f676f"
       },
       {
         "path": "app/lib/ui/studio/studio_relay_config.dart",
@@ -4875,11 +4947,11 @@
       },
       {
         "path": "app/lib/ui/trends/trend_boards_page.dart",
-        "sha256": "0f4f745cf3a546a6a633eb26db4d9e8775fd6df31d25fe4ec131822e604aeaf7"
+        "sha256": "fd1b332003c3c864fb2766a8e7bbc45371e9b2ee5542ccb92a3235f86737a520"
       },
       {
         "path": "app/lib/ui/trends/trend_detail_page.dart",
-        "sha256": "c6a6c39c3836717f80038bebb8a4c32fc9278b85147ee2d87ff3b5b8e30f76dc"
+        "sha256": "3b11b21b13c1ffccfb4043bb477e532aac466ee64a9ebf8639d4f579f3c4fbdc"
       },
       {
         "path": "app/lib/ui/update/update_launch_check.dart",
@@ -4936,6 +5008,10 @@
       {
         "path": "app/lib/update/update_config.dart",
         "sha256": "8329a29effc793aa25c0e1d666ac39e170ff1a83de21c36db3f3f321f2467f18"
+      },
+      {
+        "path": "app/lib/usage/installation_statistics.dart",
+        "sha256": "b1631e14e0b7060d7a52708283dcc84b7fa5303c914750ee559f3cdcba5193a6"
       },
       {
         "path": "app/lib/usage/usage_net.dart",
@@ -5010,6 +5086,10 @@
         "sha256": "7febd7aba778f737bd6e116a092edfa571ca5d1694d11a7dfb1f6e595439e507"
       },
       {
+        "path": "app/test/chat/chat_features_test.dart",
+        "sha256": "2be81f702e331761e8b72a3bd4b92d372cbb179426bbab69d75d26f716a8eccd"
+      },
+      {
         "path": "app/test/chat/chat_header_geometry_test.dart",
         "sha256": "67ce29824766284965f9e46bd3942df7f5fce735ea76ddcc6c8f6e76d5c6320f"
       },
@@ -5022,6 +5102,86 @@
         "sha256": "87e8b71b1187be8d4a636c08eab626e25ace8fda52e8c3dd4286e0caf2ec2079"
       },
       {
+        "path": "app/test/chat/composer_insert_flow_test.dart",
+        "sha256": "0fea61f3702fa76b6f7fe10edd102d10797712fba9370dda0924d767d5570855"
+      },
+      {
+        "path": "app/test/chat/composer_toast_test.dart",
+        "sha256": "4b1bb01e77c88358af4f52f0b8d9c9d68a0bf911fe93465903e69c83761c1821"
+      },
+      {
+        "path": "app/test/chat/dsh_ui/dsh_ui_block_test.dart",
+        "sha256": "b720d02a47eea8bfaa52a3647fcec349419de11c4a0605846f1fbd9547e88eac"
+      },
+      {
+        "path": "app/test/chat/dsh_ui/goldens/dsh_ui_states_dark.png",
+        "sha256": "92d64fd676ba9c011c94020b167145d5bf6691d61c955b66f7e5e0f92a622475"
+      },
+      {
+        "path": "app/test/chat/dsh_ui/goldens/dsh_ui_states_light.png",
+        "sha256": "8b5592367f4193d8605a643f9d63b348bbe4d4971efb6ee5ffdf9f872fc92248"
+      },
+      {
+        "path": "app/test/chat/fork_toast_test.dart",
+        "sha256": "cc7add0fb6ed5185c40170a17ac1427d90a8491ddcd374c6461862b6a02ee815"
+      },
+      {
+        "path": "app/test/chat/goldens/fork_toast_dark.png",
+        "sha256": "db0948ee7677c807ad145336fa5ebffb48c62a8f29cd5e6aef6c248dd443650d"
+      },
+      {
+        "path": "app/test/chat/goldens/fork_toast_light.png",
+        "sha256": "0e568fd4e7b04b27bfd01c2097bd3e1a73156d5e31ad3525881f2de11cf23f0c"
+      },
+      {
+        "path": "app/test/chat/goldens/model_empty_dark.png",
+        "sha256": "f7f23c4d68b3f162e1196cd2e329a4c480725191548c8228e01cb9df11129f3b"
+      },
+      {
+        "path": "app/test/chat/goldens/model_empty_light.png",
+        "sha256": "e1ea08548affeb4f7ef3fbcd55bf4baf24c5334ae235c87356bcdd2228261a7f"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_channels_dark.png",
+        "sha256": "c057274ff76cef78107a5201bd0ff7d539fc6e99c1c872023f4038f70759f038"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_channels_light.png",
+        "sha256": "3086914562f36d648e83564fb8a8eba0240a09171152b6e52d7f8abb8d81ab3a"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_crowded_dark.png",
+        "sha256": "04d683293713a30f7d8a03eec4d7c5e95cccccb707fb4fcd5ba07b4a5a6b03f9"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_crowded_light.png",
+        "sha256": "95f52cf51995ac2f0c6a4c423a98833a64916dbea9e6bf81513b731bc8babdb8"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_dark.png",
+        "sha256": "0f8b85b7b5ccc2066c0e9c8b9c35b92f654b43d290616ad0af4fbb9c99ef931c"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_light.png",
+        "sha256": "b004132628a133c09f73da9c4679976098919635f3617fa3a454600d1cf3e2f3"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_no_effort_dark.png",
+        "sha256": "04357bc12e59badd227c8b1b8209e219d059d3fb71b78da035e671ba5526ac83"
+      },
+      {
+        "path": "app/test/chat/goldens/model_sheet_no_effort_light.png",
+        "sha256": "b8b7a9f394db09e8a3f9ad7ac87a5790ea75827640516eb9b7d00b56a8cc8833"
+      },
+      {
+        "path": "app/test/chat/model_sheet_test.dart",
+        "sha256": "7f8dd7ae995a8a8dc89ed39d77296b453727cd6d29f99591b9b6f48215615621"
+      },
+      {
+        "path": "app/test/chat/new_chat_options_test.dart",
+        "sha256": "9617b0885ba52be729ff7ef7e66825262164bce4a4f8126a246d8fb7e6ccf2ec"
+      },
+      {
         "path": "app/test/chat/plus_panel_semantics_action_test.dart",
         "sha256": "f38724d10ceb5d07885a38c8a905a3bd873f10654b0df5a138088ac7039e8cbc"
       },
@@ -5031,7 +5191,7 @@
       },
       {
         "path": "app/test/chat/startup_send_test.dart",
-        "sha256": "ce3754f0ba456789df933cde6b9550d2740c8a7dbae62d71ea2daa6c51ebcd0e"
+        "sha256": "7bbd7e4a4b4f03117d06d63d5f6a99da9cd23ef9b1c044634923f30ecf9e56ad"
       },
       {
         "path": "app/test/chat/stream_geometry_test.dart",
@@ -5039,11 +5199,11 @@
       },
       {
         "path": "app/test/chat/studio_activity_test.dart",
-        "sha256": "f090d03129d3b88b2a9e398fa1a4894e79ff41fbc8fe862ab8c28e0ebe51937d"
+        "sha256": "bcc4006eafd21e10783a57f105c32e75cfde43c3f01319d8f6ecadf45dc0f0da"
       },
       {
         "path": "app/test/chat/studio_workspace_design_test.dart",
-        "sha256": "bc355907e35b2866d30e09bb04925f4649097d6b1af71a6891b9a7ba9c86bea2"
+        "sha256": "cd83f6163dc8d842963c322f75b4ed4ab70ff3eeef331e129eed4494909d014d"
       },
       {
         "path": "app/test/chat/tool_view_test.dart",
@@ -5051,7 +5211,15 @@
       },
       {
         "path": "app/test/chat/trend_boards_flow_test.dart",
-        "sha256": "5e353518ccd1a99bc7d9eef75797f93f914e2ab6f907d8f41c0d599af6ac41cf"
+        "sha256": "0e3cd9b1bc2c5c3f9cf1bcbf16c93beef67fd888c319420a268150249a93a713"
+      },
+      {
+        "path": "app/test/common/brief_notice_test.dart",
+        "sha256": "7a082588b012991cd251b3de6d58ca7ea0274b0bb0e81513f637a8c97b3a8b2a"
+      },
+      {
+        "path": "app/test/common/notice_queue_test.dart",
+        "sha256": "66b328c5ace400c77ea374f3a8725b2e8291783b63a377b396cd03d643cfc9ac"
       },
       {
         "path": "app/test/diagnostics/app_error_log_test.dart",
@@ -5059,11 +5227,23 @@
       },
       {
         "path": "app/test/diagnostics/error_sync_consent_test.dart",
-        "sha256": "94a26dab46572337271979b9c0aaf6682d73781210843aa408dce90775d19ae5"
+        "sha256": "aa7f87bff711226759a32714ad919d10ea39e1a05b0b22c2b50bf6349a733265"
+      },
+      {
+        "path": "app/test/drawer/folder_undo_lifecycle_test.dart",
+        "sha256": "37760db963fb3ad09934f0c6975135bb617a692f66f5f7b4216ec045312d2177"
+      },
+      {
+        "path": "app/test/features/schedule_editor_test.dart",
+        "sha256": "8f6a8877800bccd8532f30045933737305e74ccb60f64d57c176e8c61c5a00ad"
       },
       {
         "path": "app/test/knowledge/knowledge_import_test.dart",
         "sha256": "d66c81202ea3f460f7ebaae42ee2e0533d03b9d444bc060e4686a62b6f3db652"
+      },
+      {
+        "path": "app/test/landscape/landscape_geometry_test.dart",
+        "sha256": "590f16cf1de9020eeb8a8b7ca24576536a3d6bcda0bd43ab203e24a861fe5896"
       },
       {
         "path": "app/test/launch/launch_cold_test.dart",
@@ -5115,7 +5295,7 @@
       },
       {
         "path": "app/test/performance/performance_state_test.dart",
-        "sha256": "5d4c3f28250f8749d1e881ed7f87f5bc8682a7ff95cd1c079f856f1e9b33850a"
+        "sha256": "4f2aa1a5e503642bf4be2958b45ff31ac9ed30114ff03300bd7e649888b1bcd0"
       },
       {
         "path": "app/test/pets/paper_pip_test.dart",
@@ -5151,7 +5331,11 @@
       },
       {
         "path": "app/test/remote/deepoperation_auto_connect_test.dart",
-        "sha256": "1aacb88caff42dde917fad9d251b777dbca685dbb2eb28aa444198fad7e1cc1d"
+        "sha256": "dd0da8ced3c68cfd0c81b2d74ddde4af1685c116d320127b920e81bb50d61160"
+      },
+      {
+        "path": "app/test/remote/deepoperation_privacy_login_test.dart",
+        "sha256": "be66b0d4b5cbdd1fc5db7909a7af15b37ee2990a5dcab190d013bcd3b25497a8"
       },
       {
         "path": "app/test/remote/knowledge_sag2_test.dart",
@@ -5207,11 +5391,11 @@
       },
       {
         "path": "app/test/remote/studio_model_refresh_test.dart",
-        "sha256": "1e8782eeb5bc51dc3c1d1f1f19ea565056a9907ffb6af8d764bb12c2f16b5b19"
+        "sha256": "ef2b6ba1c993cdcd9836adbbb7ef23834745311897f975347f3d9ececb0e3c5e"
       },
       {
         "path": "app/test/remote/studio_motion_test.dart",
-        "sha256": "2e551f42f6fd776d845721015460bbf7fbeee1ae3967cbd357da567215741921"
+        "sha256": "d6553ebdd32c13d5da39e88e5313ae1213fe617060e4ca9d716f5cd76a2487ed"
       },
       {
         "path": "app/test/remote/studio_newapi_test.dart",
@@ -5226,8 +5410,16 @@
         "sha256": "8ee367d1aff285a9404ce3e43931fab775d8b3afb06c82ce6dc4b611824219fa"
       },
       {
+        "path": "app/test/runtime/android_background_turns_test.dart",
+        "sha256": "7296b215bda2d4c260942f363030b12c8a4e9b5088e1a91a253858c6f4db0d9f"
+      },
+      {
         "path": "app/test/search/archive_browser_test.dart",
         "sha256": "c4bbf53dc82a51a76c97e9c41017fc4290daf8a96188f0081eeb580fb9aa4092"
+      },
+      {
+        "path": "app/test/session/conversation_panel_test.dart",
+        "sha256": "bb6294983373bdfb902291db4fbcb223dfb28cc7e7cfeee80e4c741d087bfada"
       },
       {
         "path": "app/test/settings/app_icon_picker_test.dart",
@@ -5274,6 +5466,10 @@
         "sha256": "2aa9b2bb2d993a8cf89941bceb4dc16939be37f33f6096473111f67686e57d84"
       },
       {
+        "path": "app/test/shell/quick_panel_test.dart",
+        "sha256": "86d8f6c97c0b06a68ea04bfabf884e082062ca196abbb1672e2288b2733bf641"
+      },
+      {
         "path": "app/test/shell/studio_drawer_mark_test.dart",
         "sha256": "e69eba1cafde92fdf9bad325c22ea402d9d7530a8eae951479d8073bd54b9921"
       },
@@ -5295,7 +5491,7 @@
       },
       {
         "path": "app/test/state/drawer_delete_test.dart",
-        "sha256": "d846d6bea9a904c3801b68623a6e25d6bc0b651ac6705e59800e0e0780ddb582"
+        "sha256": "cbb0a4459b579249921a9bcebfdc04c7e0a2fb44599b8db65b1b9ce490513d45"
       },
       {
         "path": "app/test/state/read_list_account_detach_test.dart",
@@ -5311,7 +5507,7 @@
       },
       {
         "path": "app/test/state/studio_engine_startup_test.dart",
-        "sha256": "6fb3e0c53a2bfdc3048fe612bf202d5bf49f4886c059a57cd01808c4e8e90aa1"
+        "sha256": "3c7193d0603302580e9d047b6fa7cd57d9e35431473e85978ac44ed5ec355517"
       },
       {
         "path": "app/test/state/ui_mode_state_test.dart",
@@ -5352,6 +5548,10 @@
       {
         "path": "app/test/usage/goldens/usage_notice_light.png",
         "sha256": "12f2105baae4afcc3a0e0cbf32455116d4db0e577fdfe1bd1b91006def32b5a7"
+      },
+      {
+        "path": "app/test/usage/installation_statistics_test.dart",
+        "sha256": "b129ca3cfa11bdcc27d8955eb868b91d1aba040d45415fa2134fc843c9759f0f"
       },
       {
         "path": "app/test/usage/ohos_device_contract_test.dart",
@@ -5439,7 +5639,7 @@
       },
       {
         "path": "packages/dsh_remote/lib/src/account/remote_account.dart",
-        "sha256": "305aa39864769f738c78bcf21c77b4a73685b065c892a3e3ee630fb2d115f5c2"
+        "sha256": "2eba16186583eb93066cf21e5c2965a01bb33fa32a94bb3ec4aea6fb8031424e"
       },
       {
         "path": "packages/dsh_remote/lib/src/carrier/tunnel_carrier.dart",
@@ -5447,7 +5647,7 @@
       },
       {
         "path": "packages/dsh_remote/lib/src/server/server_api.dart",
-        "sha256": "b966db2d99dd52b3670e8f12b1bc9894202ebc27350b7dd6829e005b6f35e1f3"
+        "sha256": "08564544a27eed0e7b63bcc5d9e66994a7ee7a89a4f7d6d23c52550eb6116544"
       },
       {
         "path": "packages/dsh_remote/lib/src/transport/relay_transport.dart",
@@ -5459,7 +5659,7 @@
       },
       {
         "path": "packages/dsh_remote/test/account_restore_test.dart",
-        "sha256": "a187c29f351e396b20e018372ff043359576ec1c4da0013c91d5e443bb49598c"
+        "sha256": "3db309e324bcf6a7ff60eb61023f63e1945547c524400a25ded904fbee6d7e61"
       },
       {
         "path": "packages/dsh_remote/test/deepoperation_pair_test.dart",
@@ -5479,7 +5679,7 @@
       },
       {
         "path": "packages/dsh_remote/test/support/fake_remote.dart",
-        "sha256": "57b4c042723fbab0e29a63e6fd9954437b3e86a6eacc0aaaeaf8923bac77a279"
+        "sha256": "6dca37a24583cec1fff36e4351220692c8e2ed7c0798cfbf1d3dcc3af8313d92"
       },
       {
         "path": "runtime/build-runtime.sh",

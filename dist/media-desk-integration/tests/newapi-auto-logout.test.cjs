@@ -2,10 +2,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const source = fs.readFileSync(require('node:path').join(__dirname, '../client.js'), 'utf8')
+const syncVersion = Number(source.match(/const currentChatSyncVersion = (\d+)/)[1])
 const start = source.indexOf('    function isExpiredNewApiSession(')
 const end = source.indexOf('    let updateRemote', start)
 assert.ok(start >= 0 && end > start)
-function makeHarness(mode, initialAccount = { id: 42, username: 'tester', chatSyncVersion: 2, catalogVersion: 6, chatRoutesManaged: true }) {
+function makeHarness(mode, initialAccount = { id: 42, username: 'tester', chatSyncVersion: syncVersion, catalogVersion: 7, chatRoutesManaged: true }) {
   let cursor = 0, effects = [], timers = [], state = [], calls = [], removeCount = 0, account = initialAccount, revision = 1, selfCalls = 0
   const loginRequest = Promise.withResolvers()
   const configurationRequest = Promise.withResolvers()
@@ -24,16 +25,18 @@ function makeHarness(mode, initialAccount = { id: 42, username: 'tester', chatSy
   const modelForm = { subscribe() {}, getSnapshot: () => ({ status: 'ready', writable: true }) }
   const scope = {
     createDoHandwriting: require('../shared/do-handwriting.js').createDoHandwriting,
-    currentChatSyncVersion: 2, currentCatalogVersion: 6, Menu: 'menu', MenuItemButton: 'menuitem',
+    currentChatSyncVersion: syncVersion, currentCatalogVersion: 7, Menu: 'menu', MenuItemButton: 'menuitem',
     React, h: React.createElement, createPortal: content => content, document: { body: {} }, form, modelForm, Date, Number, Array, Error, Promise, newApiBase: 'https://token.aikna.cn', setInterval: fn => { timers.push(fn); return timers.length }, clearInterval: () => {},
     newApiSession: mode === 'access-expired' ? { id: 42, token: 'old', expiresAt: Date.now() + 600000 } : null,
     newApiNotice: '', withNewApiLock: async fn => fn(), newApiAccount: user => ({ id: user.id, username: user.username }), formatNewApiBalance: () => 'balance',
     subscribeNewApiRemote() {}, newApiRemote: { deepImageNewApi: {} },
-    async writeChatRoutes() { removeCount++ },
-    async configureNewApi() {
-      if (mode === 'successful-login' || mode === 'pending-configuration') {
-        account = { id: 42, username: 'tester' }; revision++
+    async removeAccountChatRoutes() { removeCount++ },
+    async configureNewApi(bundle, _form, _credentials, _modelForm, expectedId) {
+      calls.push('sync:' + (expectedId ?? 'new'))
+      if (mode !== 'configuration-failure') {
+        account = { ...account, id: 42, username: 'tester', chatSyncVersion: syncVersion, catalogVersion: 7 }; revision++
         if (mode === 'pending-configuration') await configurationRequest.promise
+        scope.newApiSession = { id: account.id, token: bundle.access_token, expiresAt: bundle.access_expires_at * 1000, catalogSynced: true, rememberPassword: bundle.remember_password === true }
         return { chats: 1, images: 1, videos: 1, audios: 1, workflowSummary: '' }
       }
       throw new Error('配置失败')
@@ -47,17 +50,16 @@ function makeHarness(mode, initialAccount = { id: 42, username: 'tester', chatSy
       }
       if (path === '/api/user/login') {
         if (mode === 'pending-login') return loginRequest.promise
-        if (mode === 'configuration-failure' || mode === 'successful-login' || mode === 'pending-configuration') return { data: { user: { id: 42 }, access_token: 'session' } }
+        if (mode === 'configuration-failure' || mode === 'successful-login' || mode === 'pending-configuration') return { data: { user: { id: 42 }, access_token: 'session', access_expires_at: Date.now() / 1000 + 600 } }
         throw new Error('用户名或密码错误')
       }
       if (mode === 'expired' || mode === 'revoked') throw new Error('登录会话已失效，请重新登录。')
       if (mode === 'offline') throw new Error('网络不可用')
-      if (path === '/api/user/auth/refresh') return { data: { user: { id: 42 }, access_token: 'renewed', access_expires_at: Date.now() / 1000 + 600, remember_password: mode === 'auto-enabled' } }
+      if (path === '/api/user/auth/refresh') return { recoveredLogin: mode === 'password-recovered', data: { user: { id: 42 }, access_token: 'renewed', access_expires_at: Date.now() / 1000 + 600, remember_password: mode === 'auto-enabled' } }
       if (path === '/api/user/self') { if (mode === 'access-expired' && !selfCalls++) throw new Error('登录会话已失效，请重新登录。'); return { data: { id: 42, username: 'tester' } } }
       if (path === '/api/status') return { data: {} }
       throw new Error('Unexpected request')
     },
-    syncExistingChat: async () => 0,
   }
   vm.runInNewContext(source.slice(start, end) + '\nglobalThis.Login = NewApiLogin; globalThis.Monitor = NewApiSessionMonitor; globalThis.notices = OperationNotices; globalThis.setGateway = value => { openPluginGateway = value }', scope)
   function render(background = false, props = {}) { cursor = 0; effects = []; return scope.Login({ form, credentials: {}, modelForm, modelReady: true, account, onBusyChange() {}, background, ...props }) }
@@ -74,6 +76,11 @@ function logoutMenuItem(tree) {
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flat(Infinity).flatMap(nodes)]
 ;(async () => {
   const signedOut = makeHarness('valid', null)
+  assert.ok(!nodes(signedOut.render()).some(node => node.type?.name === 'InstallationConsent'), 'login/install page has no installation-statistics option')
+  const older = makeHarness('valid', { id: 42, username: 'tester', chatSyncVersion: syncVersion - 1, catalogVersion: 7, chatRoutesManaged: true })
+  older.render(true); older.effects.forEach(effect => effect()); await settle()
+  assert.equal(older.calls.filter(call => call === 'sync:42').length, 1, 'a restored older login automatically resyncs once')
+  assert.equal(older.account.chatSyncVersion, syncVersion)
   signedOut.renderMonitor(); signedOut.effects[0]()
   let navigated = false
   signedOut.scope.setGateway(() => { navigated = true })
@@ -147,10 +154,22 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.c
   offline.setMode('valid'); offline.timers[0](); await settle()
   assert.equal(offline.account.id, 42)
   assert.ok(offline.calls.includes('/api/user/self'))
-  assert.equal(offline.revision, 1, 'background validation must not modify settings')
+  assert.equal(offline.calls.filter(call => call === 'sync:42').length, 1, 'the first successful restore must sync even with current schema versions')
+  const syncedRevision = offline.revision
+  offline.scope.newApiSession.expiresAt = 0
+  offline.timers[0](); await settle()
+  assert.equal(offline.revision, syncedRevision, 'ordinary access renewal must not rewrite the catalog')
   assert.ok(nodes(offline.render()).some(node => node.children.includes('已登录')), 'background recovery completes valid authentication')
   offline.setMode('revoked'); offline.timers[0](); await settle()
   assert.equal(offline.account, null, 'background validation detects revoked accounts with an unexpired access token')
+
+  const recovery = makeHarness('valid')
+  recovery.render(true); recovery.effects[0](); recovery.effects[1](); await settle()
+  recovery.scope.newApiSession.expiresAt = 0
+  recovery.setMode('password-recovered'); recovery.timers[0](); await settle()
+  assert.equal(recovery.calls.filter(call => call === 'sync:42').length, 2, 'actual password recovery refreshes the model configuration')
+  recovery.timers[0](); await settle()
+  assert.equal(recovery.calls.filter(call => call === 'sync:42').length, 2)
 
   const stale = makeHarness('access-expired')
   stale.render(); stale.effects[0](); await settle()
@@ -198,5 +217,16 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.c
   remembered.render(false, { loginRequest: request }); remembered.effects.at(-1)()
   rememberInput = nodes(remembered.render(false, { loginRequest: request })).find(node => node.type === 'input' && node.props.type === 'checkbox')
   assert.equal(rememberInput.props.checked, false, 'loading account preferences must not overwrite an explicit checkbox choice')
+  remembered.setMode('configuration-failure')
+  let reauthenticated = false
+  const reauthProps = { loginRequest: request, onAuthenticated() { reauthenticated = true } }
+  await remembered.render(false, reauthProps).props.onSubmit({ preventDefault() {} })
+  assert.equal(reauthenticated, false, 'same-account login waits for model sync')
+  assert.equal(remembered.account.id, 42)
+  assert.equal(remembered.calls.includes('/api/user/auth/forget'), false)
+  remembered.setMode('successful-login')
+  await remembered.render(false, reauthProps).props.onSubmit({ preventDefault() {} })
+  assert.equal(remembered.calls.at(-1), 'sync:42')
+  assert.equal(reauthenticated, true)
   console.log('Automatic logout checks passed: expired, offline recovery, access renewal and failed login.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

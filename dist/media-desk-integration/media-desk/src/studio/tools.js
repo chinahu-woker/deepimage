@@ -1,0 +1,237 @@
+import { importReferenceVideo } from './reference-video.js'
+import { promptPage } from '../prompt-document.js'
+import { randomUUID } from 'node:crypto'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { studioExecutionContext,bindStudioExecution } from './agent-context.js'
+import { studioError } from './repository.js'
+import { CREATIVE_METHODS,creativeMethod } from './skills.js'
+import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
+
+const object = {type:'object',additionalProperties:true}
+const text = description => ({type:'string',description})
+
+export function registerStudioTools(ctx,service,{publish=true}={}) {
+  const repository=service.repository
+  let pipeline
+  service.creativeTools = new Map()
+  function register(name,description,parameters,handler) {
+    const tool = defineTool({name:`studio_${name}`,description,parameters,timeoutMs:300_000,
+      output:{schema:object,render:(_args,value) => [{type:'text',text:JSON.stringify(value)}]},
+      async execute(args,run) {
+        const scope=studioExecutionContext(run)
+        if (!scope || scope.runtime !== service.runtime) throw studioError('PROJECT_SCOPE','请从项目创作工作台发起操作。',403)
+        run.signal.throwIfAborted()
+        return handler(scope.projectId,args,run,scope)
+      }})
+    service.creativeTools.set(tool.name,tool)
+    if (publish) ctx.tools.register(tool)
+  }
+  register('project','读取当前创作项目、作品、素材、任务、收费确认与模型清单。',{},async (id,_args,_run,scope) => {
+    const project=await service.project(id)
+    const thread=scope.input?.threadId || 'main'
+    const {artifacts:projectArtifacts,...projectData}=project
+    const models={}
+    for(const [kind,adapter] of Object.entries({image:service.desk.imageAdapter,video:service.desk.video?.adapter,audio:service.desk.audioAdapter})) {
+      models[kind]=(await (adapter?.listCanvas?.() || adapter?.list?.()) || []).map(({id,label,unavailableReason,mode,videoRatios,durationResolutionMap,audio})=>({id,label,unavailableReason,mode,videoRatios,durationResolutionMap,audio}))
+    }
+    return {canvasId:scope.input?.canvasId,selectedModels:scope.input?.mediaSelection || {},models,
+      selection:scope.input?.selectedNodeIds || [],selectedNodes:scope.input?.canvasSelection || [],resourceReferences:scope.input?.resourceReferences || [],
+      ...projectData,runs:(project.runs || []).filter(row=>row.threadId === thread).map(({id,status,createdAt})=>({id,status,createdAt})),
+      approvals:(project.approvals || []).filter(row=>!row.runId || row.threadId === thread),
+      delegations:(project.delegations || []).filter(row=>repository.ownsThreadRun(id,thread,row.runId)),
+    }
+  })
+  register('request_document','分页读取本轮用户消息原文。offset 从 0 开始，使用返回的 nextOffset 读取下一页，null 表示全文结束。',{
+    offset:{type:'integer'},
+  },async (_id,args,_run,scope) => promptPage(scope.input?.message || '',args.offset))
+  register('reference_video','下载一条公开参考视频，用本地 FFmpeg 截取指定秒段并存入当前项目素材库。返回经 FFprobe 核对的原片和片段信息，以及供剪辑或画面分析使用的资源版本。', {
+    url:{type:'string',required:true,description:'B 站、抖音的作品链接或短链，或 HTTPS MP4/MOV/WebM 文件直链'},
+    startSeconds:{type:'number',description:'起点，默认 0 秒'},endSeconds:{type:'number',description:'终点，默认原片结束'},
+    mute:{type:'boolean',description:'移除音轨，默认保留原音'},
+  },(id,args,run,scope)=>importReferenceVideo(service,id,args,scope.runId,run.signal))
+  register('skill','查询并分页读取适配后的创作技能。包含广告、短剧、海报、PPT、宣传视频、网页/UI、剪辑及 JarvisHub 创作方法参考；执行始终使用当前 studio_* 工具与收费确认。',{
+    action:{type:'string',enum:['list','read'],required:true},id:text('目录中的技能 ID'),query:text('按名称或内容搜索'),offset:{type:'integer'},limit:{type:'integer'},
+  },async(_id,args)=>args.action === 'read' ? creativeMethod(args.id,args) : {skills:CREATIVE_METHODS.filter(skill=>!args.query || (skill.id+' '+skill.description+' '+skill.method).toLowerCase().includes(args.query.toLowerCase())).map(({method,...skill})=>skill)})
+  register('delegate','把明确的一个创作阶段交给项目内的专业创作角色。explore/plan 只读；media 制作指定阶段；codegen 保存网页/UI；critic 只看指定版本实际画面，须逐次确认费用。不得嵌套。resources 必须指定固定版本；超过六页需通过 pageIds 明确范围。',{
+    action:{type:'string',enum:['run','list'],required:true},role:{type:'string',enum:['explore','plan','media','critic','codegen']},objective:text('本阶段完整目标、约束与交付要求'),facts:text('已核实的事实与用户限制'),
+    skills:{type:'array',items:{type:'string'}},resources:{type:'array',items:{type:'object',additionalProperties:false,properties:{resourceId:{type:'string',required:true},versionId:{type:'string',required:true}}}},pageIds:{type:'array',items:{type:'string'}},frameTimes:{type:'array',items:{type:'number'},description:'视频采样秒数，每次最多 6 帧；省略时只看三个采样帧，不能代替完整视频审查'},
+  },async(id,args,run,scope)=>args.action === 'list' ? {delegations:service.team.list(id).filter(row=>repository.ownsThreadRun(id,scope.input?.threadId,row.runId))} : service.team.delegate(id,args,run,scope))
+  register('web','保存可编辑网页/UI 作品。html 为页面内容，css/js 分开保存；预览在隔离 iframe 中运行，不能访问宿主，CSP 限制外部脚本、fetch 和表单。图片通过 assets 的固定资源版本引用，代码中使用 studio-resource://resourceId/versionId。update 必须有 baseRevision。export 返回独立 HTML 文件；preview 返回实际预览内容。',{
+    action:{type:'string',enum:['list','read','create','update','preview','export'],required:true},documentId:text('网页作品 ID'),title:text('标题'),html:text('HTML 内容'),css:text('CSS'),js:text('JavaScript'),baseRevision:{type:'integer'},
+    viewport:{type:'object',additionalProperties:false,description:'作品设计视口，以 CSS 像素指定宽高；手机、横屏及自定义尺寸均适用。',properties:{width:{type:'integer',required:true},height:{type:'integer',required:true}}},
+    assets:{type:'array',items:{type:'object',additionalProperties:false,properties:{resourceId:{type:'string',required:true},versionId:{type:'string',required:true}}}},
+  },async(id,args)=>{
+    if(args.action === 'list')return {documents:service.web.nodes(id)}
+    if(args.action === 'read')return {document:service.web.read(id,args.documentId)}
+    if(args.action === 'preview')return {html:await service.web.preview(id,service.web.read(id,args.documentId))}
+    if(args.action === 'export')return service.web.export(id,args.documentId)
+    const document=service.web.save(id,{...args,id:args.action === 'update' ? args.documentId : undefined})
+    return {document,artifacts:[service.web.capture(id,document)]}
+  })
+  register('document','海报/PPT 作品工具。create/update 接受 content={pages:[{id,width,height,background,notes,elements:[{id,type:text|image|shape|table,x,y,width,height,text?,fontSize?,fill?,src?,rows?}]}]}。update 必须带 baseRevision；export 支持 pptx/pdf/png/svg。',{
+    action:{type:'string',enum:['list','read','create','update','undo','redo','export'],required:true},documentId:text('作品 ID'),kind:{type:'string',enum:['poster','presentation']},title:text('标题'),content:object,
+    baseRevision:{type:'integer'},format:{type:'string',enum:['pptx','pdf','png','svg']},
+  },async (id,args,run) => {
+    if (args.action === 'list') return {documents:repository.documents(id)}
+    if (args.action === 'read') {
+      const document=repository.document(id,args.documentId)
+      if (!document) throw studioError('DOCUMENT_NOT_FOUND','找不到作品。',404)
+      return {document}
+    }
+    if (args.action === 'create' || args.action === 'update') {
+      if (args.action === 'update' && !Number.isInteger(args.baseRevision)) throw studioError('REVISION_REQUIRED','请先读取作品并提供 baseRevision。',409)
+      const document=await service.saveDocument(id,{...args,id:args.action === 'update' ? args.documentId : undefined})
+      return {document,artifacts:[service.objects.document(id,document)]}
+    }
+    if (args.action === 'export') return service.export(id,args.documentId,args.format || 'pptx',run.signal)
+    const document=repository.undoDocument(id,args.documentId,args.action === 'redo',args.baseRevision)
+    repository.event(id,'document.changed',{document})
+    return {document,artifacts:[service.objects.document(id,document)]}
+  })
+  register('resource','读取当前项目的统一作品与素材版本。list 返回资源身份；read 可指定 versionId 读取当时的内容快照和原素材，省略则读取当前版本。修改仍使用原文档、画布或时间线工具，保持原对象身份。',{
+    action:{type:'string',enum:['list','read'],required:true},resourceId:text('资源 ID'),versionId:text('固定版本 ID'),offset:{type:'integer',description:'正文分页起点'},limit:{type:'integer',description:'正文分页长度，最多 8000 字'},
+  },async (id,args)=>args.action === 'list' ? {resources:(await service.project(id)).resources} : {resource:await service.objects.text(id,args.resourceId,args.versionId,args.offset,args.limit)})
+  register('composition','组织广告、短剧、海报、PPT、宣传视频作品。成员是带 role 的 resourceId/versionId 引用，不复制素材；修改作品须带 baseRevision。内容修订仍更新原资源，再明确选用新版本。',{
+    action:{type:'string',enum:['list','read','create','update'],required:true},compositionId:text('作品 ID'),kind:{type:'string',enum:['advertisement','drama','poster','presentation','promo','web','collection']},title:text('作品名称'),attributes:object,
+    members:{type:'array',items:{type:'object',additionalProperties:false,properties:{role:text('成员用途'),resourceId:{...text('资源 ID'),required:true},versionId:{...text('版本 ID'),required:true}}}},baseRevision:{type:'integer'},
+  },async(id,args)=>{
+    if(args.action === 'list')return {compositions:service.objects.compositions(id)}
+    if(args.action === 'read')return {composition:service.objects.composition(id,args.compositionId)}
+    const composition=service.objects.saveComposition(id,{...args,id:args.action === 'update' ? args.compositionId : undefined})
+    return {composition,artifacts:composition.members.map(member=>({...service.objects.reference(id,member.resourceId,member.versionId),role:member.role}))}
+  })
+  register('canvas','读取或修改共享画布。read 返回节点、连线和 revision。apply 支持 add_node/update_node/delete_nodes/connect/disconnect/auto_layout，需 baseRevision。调用 native 前先 describe（name 可选）读取当前原生工具的精确参数；未知节点先 findCanvasNodes，getCanvasNodes/getNodeTools 必须提供 nodeIds。节点业务操作先 getNodeTools 获取实际函数定义。修改需 baseRevision，保留人工编辑和原生撤销。',{
+    action:{type:'string',enum:['read','describe','apply','native'],required:true},ops:{type:'array',items:object},baseRevision:{type:'string'},requestId:text('幂等请求编号'),name:text('原画布工具名'),args:object,
+  },async (id,args,run,scope) => {
+    if (args.action === 'read') return service.readCanvas(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+    if (args.action === 'apply') {
+      return service.applyCanvas(id,{...args,requestId:args.requestId || run.callId,canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId},run.signal)
+    }
+    const allowed=new Set(['getCanvas','getCanvasNodes','getCanvasEdges','findCanvasNodes','getNodeTools','addNode','nodeTools','connectNodes','disconnectEdges','deleteNodes','moveNodes','renameNodes','selectionAction','fitCanvas','arrangeCanvas','addCanvas','switchCanvas','workflowTemplateSnapshot','workflowChainSnapshot','insertWorkflowTemplate'])
+    if(args.action === 'describe') {
+      if(args.name && !allowed.has(args.name))throw studioError('INVALID_TOOL','不支持的画布工具。')
+      const target=await service.desk.toonflow.canvasTarget(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+      const result=await service.desk.toonflow.call('studio:describe',{names:args.name ? [args.name] : [...allowed]},target,{signal:run.signal})
+      return result.details
+    }
+    if (!allowed.has(args.name)) throw studioError('INVALID_TOOL','不支持的画布工具。')
+    const target=await service.desk.toonflow.canvasTarget(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+    const readOnly=isReadOnlyCanvasTool(args.name,args.args)
+    if(!readOnly && typeof args.baseRevision !== 'string')throw studioError('REVISION_REQUIRED','请先读取画布并提供 baseRevision。',409)
+    let nativeArgs=args.args || {}
+    if(args.name === 'nodeTools' && ['node:setVideo','node:setImage','node:setAudio'].includes(nativeArgs.name) && /^media-desk\/files\//.test(nativeArgs.args?.path || '')) {
+      const asset=service.workspace.listAssets(id).find(row=>row.filePath === nativeArgs.args.path)
+      if(!asset)throw studioError('ASSET_NOT_FOUND','找不到当前项目的素材，请从项目素材库重新选择。',404)
+      const {path}=await service.canvasFiles.materializeAsset(id,asset.id)
+      nativeArgs={...nativeArgs,args:{...nativeArgs.args,path}}
+    }
+    return await service.desk.toonflow.call(readOnly ? args.name : 'studio:checked',readOnly ? nativeArgs : {name:args.name,args:nativeArgs,baseRevision:args.baseRevision},target,{signal:run.signal}) || {}
+  })
+  register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头用 shots 逐项填写；每项独立报价、确认和提交。',{
+    nodeId:text('单个生成节点 ID'),modelId:text('当前目录中的模型 ID'),
+    shots:{type:'array',items:{type:'object',additionalProperties:false,properties:{
+      nodeId:{...text('生成节点 ID'),required:true},modelId:{...text('当前目录中的模型 ID'),required:true},
+    }}},
+  },async (id,args,run,scope) => {
+    const shots=args.shots || [{nodeId:args.nodeId,modelId:args.modelId}]
+    if (!shots.length || shots.length > 50 || shots.some(shot=>!shot.nodeId || !shot.modelId) ||
+        new Set(shots.map(shot=>shot.nodeId)).size !== shots.length || (args.shots && (args.nodeId || args.modelId))) {
+      throw studioError('INVALID_ARGUMENT','请为每个镜头提供一个不同的节点编号与对应模型。')
+    }
+    const approvals=[],issues=[]
+    for (const shot of shots) {
+      run.signal.throwIfAborted()
+      service.runtime.beforePaidRequest(scope)
+      try {
+        const existing=repository.approvals(id).find(row=>row.runId === scope.runId && row.status === 'pending' &&
+          (row.binding.nativeInput?.nodeId || row.binding.nodeId) === shot.nodeId &&
+          [row.binding.modelId,row.binding.nativeInput?.modelId].includes(shot.modelId))
+        const approval=existing || await service.generate(id,{...shot,runId:scope.runId,canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId})
+        if (!approval?.id) throw studioError('PREPARATION_PENDING','请核对原节点的生成准备状态。')
+        approvals.push(approval)
+      } catch (error) {
+        if(shots.length === 1 || run.signal.aborted)throw error
+        issues.push({nodeId:shot.nodeId,code:error.code,message:error.message})
+      }
+    }
+    if (!approvals.length)throw studioError('GENERATION_PREPARATION_FAILED',issues.map(row=>row.nodeId+'：'+row.message).join('；'),422)
+    const checkpoint=repository.getRun(scope.runId).checkpoint || {}
+    const pendingIds=repository.approvals(id).filter(row=>row.runId === scope.runId && row.status === 'pending').map(row=>row.id)
+    const remaining=(checkpoint.generationIssues || []).filter(issue=>!shots.some(shot=>shot.nodeId === issue.nodeId))
+    repository.updateRun(scope.runId,{status:'awaiting_approval',checkpoint:{...checkpoint,approvalId:pendingIds[0],approvalIds:pendingIds,generationIssues:[...remaining,...issues]}})
+    run.concludeTurn()
+    return {status:'awaiting_approval',approval:approvals[0],approvals,issues}
+  })
+  register('motion','将当前海报/PPT 的指定版本渲染为广告或宣传动效视频。使用本地 HyperFrames 渲染器，不调用收费生成模型。原页面仍可编辑；每页淡入与切换，render 返回任务，status 查询实际产物与校验结果。',{
+    action:{type:'string',enum:['render','status','cancel'],required:true},documentId:text('主视觉/幻灯片作品编号'),baseRevision:{type:'integer'},pageSeconds:{type:'number'},fps:{type:'integer'},requestId:text('渲染任务 UUID'),
+  },async (id,args,_run,scope) => args.action === 'render' ? {job:service.motion.start(id,{...args,runId:scope.runId})} : args.action === 'cancel' ? {job:service.motion.cancel(id,args.requestId)} : {jobs:args.requestId ? [service.motion.get(id,args.requestId)] : service.motion.list(id)})
+  register('wait_approval','收费操作准备完成后暂停当前 Harness 轮次，等待用户确认。',{},async (id,_args,run) => {
+    const approvals=repository.approvals(id).filter(row => row.status === 'pending' && row.runId === studioExecutionContext(run).runId)
+    if(!approvals.length)throw studioError('APPROVAL_NOT_FOUND','当前没有等待确认的操作。',409)
+    run.concludeTurn()
+    return {status:'awaiting_approval',approvals}
+  })
+  register('workflow','读取或运行当前项目的 ComfyUI 工作流。先 describe 读取精确字段；start 的每次提交均需要收费确认，复查任务使用 status，禁止用新编号重复提交未决任务。',{
+    action:{type:'string',enum:['list','describe','start','status'],required:true},workflowId:text('目录中的工作流编号'),inputs:object,requestId:text('原任务编号，start 可省略'),nodeId:text('关联当前画布节点'),
+  },async (id,args,run,scope) => {
+    const workflows=service.desk.workflows
+    if(args.action === 'list')return workflows.list()
+    if(args.action === 'describe')return workflows.describe(args.workflowId,run.signal)
+    if(args.action === 'status') {
+      const {item}=await service.project(id)
+      const task=item.workflowRuns?.find(row => row.requestId === args.requestId)
+      if(!task)throw studioError('TASK_NOT_FOUND','找不到当前项目的原工作流任务。',404)
+      return {task}
+    }
+    const approvalId=scope.dispatches?.get(run.callId)?.approvalId
+    if(!approvalId)throw studioError('APPROVAL_REQUIRED','请先确认这次工作流提交。',409)
+    return workflows.start({id,workflowId:args.workflowId,inputs:args.inputs || {},requestId:args.requestId || randomUUID(),canvasId:scope.input?.canvasId,nodeId:args.nodeId,studioRunId:scope.runId},[],undefined,run.signal,service.workflowGuard(id,approvalId,scope,run.callId))
+  })
+  register('inspect','检查项目产物或执行受控本地修复。layout 需 documentId/baseRevision；reindex_assets 重建项目素材索引；transcode_media 为 assetId 生成兼容副本，保留原素材；clear_render_cache 重建指定 jobId 的本地渲染缓存；recover_jobs 核对原任务；restart_renderer 重启当前项目画布。',{
+    action:{type:'string',enum:['check','repair']},documentId:text('作品 ID'),webDocumentId:text('网页作品 ID；检查脚本语法和固定素材，不替代实际交互/视觉核验'),nodeIds:{type:'array',items:{type:'string'}},timelineId:text('剪辑工程 ID'),
+    repair:{type:'string',enum:['layout','recover_jobs','restart_renderer','reindex_assets','transcode_media','clear_render_cache']},baseRevision:{type:'integer'},assetId:text('当前项目素材编号'),jobId:text('当前项目本地渲染任务 UUID'),
+  },async (id,args,run) => args.action === 'repair' ? service.repair(id,{...args,action:args.repair},run.signal) : service.inspect(id,args,run.signal))
+  register('timeline','操作当前项目的 FreeCut 时间线。list/read 返回工程；create 从节点装配工程；native 使用现有剪辑原语 inspectTimeline/previewTimeline/editTimeline 等，保留原生片段和效果结构。',{
+    action:{type:'string',enum:['list','read','create','native','export'],required:true},timelineId:text('工程 ID'),nodeIds:{type:'array',items:{type:'string'}},title:text('工程标题'),args:object,
+  },async (id,args,run,scope) => {
+    if (args.action === 'list') return {timelines:await service.timelines.list(id)}
+    if (args.action === 'read') return {timeline:await service.timelines.read(id,args.timelineId)}
+    if (args.action === 'create') return service.timelines.create(id,{...args,canvasId:scope.input?.canvasId},run.signal)
+    if(args.action === 'export')return service.timelines.export(id,args.args || {},scope.input || {},run.signal)
+    return service.timelines.native(id,args.args || {},scope.input || {},run.signal)
+  })
+  register('execute_approved','执行用户已经确认的指定收费操作。仅接受有效且未使用的 approvalId；参数和输入版本由服务端锁定。',{
+    approvalId:{...text('用户已确认的收费确认 ID'),required:true},
+  },async (id,{approvalId},run,scope) => {
+    const approval=repository.approval(id,approvalId)
+    if (!approval || approval.status !== 'approved' || (approval.runId && approval.threadId !== (scope.input?.threadId || 'main'))) throw studioError('APPROVAL_REQUIRED','该收费操作尚未确认或已经使用。',409)
+    if (approval.binding.type === 'node-generation') return service.executeGeneration(id,approvalId)
+    if (approval.binding.type !== 'harness-tool') throw studioError('INVALID_APPROVAL','不支持的收费确认。')
+    const previous=scope.approvedId
+    scope.approvedId=approvalId
+    let tools
+    try {
+      if (scope.invoke && service.creativeTools.has(approval.binding.tool)) {
+        const result = await scope.invoke(approval.binding.tool,approval.binding.args)
+        if (result.isError) throw studioError('APPROVED_TOOL_FAILED',result.error?.message || '操作未完成。',409)
+        return {result:result.value}
+      }
+      if (scope.invoke) throw studioError('LEGACY_APPROVAL','这条确认使用旧版工具，请在画布重新核对生成参数。',409)
+      pipeline ||= new ToolExecutionPipeline(ctx)
+      tools=await ctx.tools.resolve({agent:run.agent,modelSelection:run.agent.model?.current?.() || run.agent.options,signal:run.signal})
+      service.runtime.beforePaidRequest(scope)
+      const callId=randomUUID(),release=bindStudioExecution({agent:run.agent,callId},scope)
+      let result
+      try {
+        const prepared=await pipeline.prepare({name:approval.binding.tool,arguments:approval.binding.args,agent:run.agent,callId,rootCallId:run.rootCallId,parent:run.token,signal:run.signal,toolSet:tools})
+        const outcome=prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
+        result=await pipeline.complete(prepared.exec,outcome)
+      }finally{release()}
+      if (result.isError) throw studioError('APPROVED_TOOL_FAILED',result.error?.message || '已确认操作未完成。',502)
+      for(const context of result.additionalContexts || [])run.deferContext(context)
+      if(result.concludesTurn)run.concludeTurn()
+      return {result:result.value,content:result.content}
+    } finally { tools?.dispose?.(); scope.approvedId=previous }
+  })
+}

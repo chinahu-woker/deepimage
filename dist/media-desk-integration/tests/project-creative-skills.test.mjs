@@ -97,13 +97,16 @@ test('project chat skills stay project-scoped and load current skill content for
   await store.mutate('fixture', state => {
     state.items = [{ id: 'project-a', title: '项目 A' }, { id: 'project-b', title: '项目 B' }]
   })
-  const skillDir = join(home, 'skills', 'official-demo')
+  const authored = 'creative-' + 'b'.repeat(32)
+  const skillDir = join(home, 'skills', authored)
   await mkdir(skillDir, { recursive: true })
-  const writeSkill = content => writeFile(join(skillDir, 'SKILL.md'), `---\nname: official-demo\ndescription: 官方示例\n---\n${content}`)
-  await writeFile(join(skillDir, '.deepoperation-skill.json'), JSON.stringify({ slug: 'official-demo', version: '1.0.0' }))
+  const writeSkill = content => writeFile(join(skillDir, 'SKILL.md'), [
+    '---', 'name: ' + authored, 'description: 短片示例', '---',
+    '```deepoperation-video', '{"label":"短片示例"}', '```', content,
+  ].join('\n'))
   await writeSkill('原始写法')
 
-  const builtin = { name: 'builtin', description: '内置', content: '内置写法', source: 'runtime', invocation: { userInvocable: true } }
+  const builtin = { name: 'deepoperation-visual', description: '内置', content: '内置写法', source: 'runtime', invocation: { userInvocable: true } }
   const hidden = { ...builtin, name: 'hidden', invocation: { userInvocable: false } }
   const registry = { list: async () => [builtin, hidden], get: async name => [builtin, hidden].find(row => row.name === name) }
   const modelRequests = []
@@ -155,7 +158,8 @@ test('project chat skills stay project-scoped and load current skill content for
             const { video } = JSON.parse(request.messages[0].content[0].text)
             response = { title: '视频灵感', body: '开场设计', script: '开场：' + video.description, tags: [] }
           }
-          else if (request.system.includes('用户用一句话管理')) response = { reply: '这是工作台回复', ops: [] }
+          else if (request.system.includes('用户用一句话管理')) response = { mode:'workbench', reply:'这是工作台回复', ops:[] }
+          else if (request.system.includes('workbench 管理灵感')) response = { mode:'read_skill', feature:'workbench' }
           else {
             const { currentMessage } = JSON.parse(request.messages[0].content[0].text)
             if (currentMessage === '把第1镜缩短到3秒') response = { action: 'edit_shots', edits: [{ number: 1, fields: { seconds: 3 } }] }
@@ -860,19 +864,19 @@ test('project chat skills stay project-scoped and load current skill content for
 
   const catalog = await request('project/creative-skills')
   assert.equal(catalog.status, 200)
-  assert.deepEqual(catalog.body.skills, [{ name: 'builtin', description: '内置' }, { name: 'official-demo', description: '官方示例' }])
-  assert.ok(catalog.body.choices.some(choice => choice.kind === 'style' && choice.id === 'preset_drama_mystery'))
+  assert.deepEqual(catalog.body.skills, [{ name: 'deepoperation-visual', description: '内置', label:'图片与视频生成' }, { name: authored, description: '短片示例', label:'短片示例' }])
+  assert.ok(!catalog.body.choices.some(choice => choice.id === 'preset_drama_mystery'))
   assert.equal((await request('project/creative-skills', undefined, 'guest')).status, 403)
   assert.equal((await request('project/creative-skill', { id: 'project-a', name: '../invalid' })).status, 400)
   assert.equal((await request('project/creative-skill', { id: 'project-a', name: 'hidden' })).status, 409)
-  assert.equal((await request('project/creative-skill', { id: 'project-a', name: 'builtin' }, 'guest')).status, 403)
-  assert.equal((await request('project/creative-skill', { id: 'project-a', name: 'builtin' })).status, 200)
+  assert.equal((await request('project/creative-skill', { id: 'project-a', name: 'deepoperation-visual' }, 'guest')).status, 403)
+  assert.equal((await request('project/creative-skill', { id: 'project-a', name: 'deepoperation-visual' })).status, 200)
 
-  const selected = await request('project/creative-skill', { id: 'project-a', name: 'official-demo' })
+  const selected = await request('project/creative-skill', { id: 'project-a', name: authored })
   assert.equal(selected.status, 200)
   assert.equal(selected.body.canUndo, true)
-  assert.deepEqual(selected.body.state.items, [{ id: 'project-a', title: '项目 A', creativeSkillName: 'official-demo' }, { id: 'project-b', title: '项目 B' }])
-  assert.equal((await new Store().read()).items[0].creativeSkillName, 'official-demo')
+  assert.deepEqual(selected.body.state.items, [{ id: 'project-a', title: '项目 A', creativeSkillName: authored }, { id: 'project-b', title: '项目 B' }])
+  assert.equal((await new Store().read()).items[0].creativeSkillName, authored)
 
   await writeSkill(`更新后的写法\n调用 publish_xiaohongshu_draft。\n${'字'.repeat(5000)}超限尾部`)
   const input = { creative: true, focusId: 'project-a', message: '聊聊开场的写法' }
@@ -903,21 +907,20 @@ test('project chat skills stay project-scoped and load current skill content for
 
   await request('chat', { ...input, focusId: 'project-b' })
   assert.equal(JSON.parse(modelRequests.at(-1).messages[0].content[0].text).creativeSkill, undefined)
-  const turn = { models: { text: { provider: 'fixture', model: 'alternate' } }, skill: { kind: 'skill', id: 'builtin' } }
+  const turn = { models: { text: { provider: 'fixture', model: 'alternate' } }, skill: { kind: 'skill', id: 'deepoperation-visual' } }
   const single = await request('chat', { ...input, turn })
   assert.equal(single.status, 200)
   assert.equal(single.body.answer.engine, 'alternate')
   assert.equal(single.body.model, 'fixture')
-  assert.deepEqual(single.body.state.chat.at(-2).turnTags, [{ key: 'text', text: 'Alternate' }, { key: 'skill', text: '/builtin' }])
+  assert.deepEqual(single.body.state.chat.at(-2).turnTags, [{ key: 'text', text: 'Alternate' }, { key: 'skill', text: '图片与视频生成' }])
   assert.equal(JSON.parse(modelRequests.at(-1).messages[0].content[0].text).creativeSkill.body, '内置写法')
-  assert.equal(single.body.state.items[0].creativeSkillName, 'official-demo')
+  assert.equal(single.body.state.items[0].creativeSkillName, authored)
   await request('chat', { ...input, turn: { models: {}, skill: null } })
   assert.equal(modelRequests.at(-1).selection.model, 'fixture')
   assert.equal(JSON.parse(modelRequests.at(-1).messages[0].content[0].text).creativeSkill, undefined)
   const style = await request('chat', { ...input, turn: { skill: { kind: 'style', id: 'preset_drama_mystery' } } })
-  assert.equal(style.status, 200)
-  assert.equal(JSON.parse(modelRequests.at(-1).messages[0].content[0].text).style.name, '悬疑推理')
-  assert.equal(style.body.state.items[0].styleId, undefined)
+  assert.equal(style.status, 409)
+  assert.equal((await store.read()).items[0].styleId, undefined)
   assert.equal((await request('chat', { ...input, turn }, 'guest')).status, 403)
   const image = await request('chat', { ...input, message: '生成参考图', turn: { models: { image: 'chosen-image' } } })
   assert.deepEqual(image.body.answer.errors, [])
@@ -957,6 +960,10 @@ test('project chat skills stay project-scoped and load current skill content for
   assert.equal(homepageReply.body.answer.text, '这是工作台回复')
   assert.equal(homepageReply.body.answer.engine, 'alternate')
   assert.equal(homepageReply.body.model, 'fixture')
+  const callsAfterHome = modelRequests.length
+  assert.equal(callsAfterHome, callsBeforeHome + 2)
+  assert.doesNotMatch(modelRequests[callsBeforeHome].system, /add_item/)
+  assert.match(modelRequests[callsBeforeHome + 1].system, /add_item/)
 
   const creationOperation = {
     ops: [{ op: 'add_item', title: '雨景', body: '每镜 6 秒，横屏雨景', videoIntent: 'inspiration' }],
@@ -977,10 +984,10 @@ test('project chat skills stay project-scoped and load current skill content for
   const project = first.body.state.items.find(item => item.id === id).videoProject
   assert.equal(project.ratio, '16:9')
   assert.equal(project.shots[0].seconds, 6)
-  assert.equal(modelRequests.length, callsBeforeHome + 2)
+  assert.equal(modelRequests.length, callsAfterHome + 1)
   const duplicate = await request('chat', start)
   assert.match(duplicate.body.answer.errors[0], /已有分镜/)
-  assert.equal(modelRequests.length, callsBeforeHome + 2)
+  assert.equal(modelRequests.length, callsAfterHome + 1)
   const beforeClear = duplicate.body.state
   await request('chat/clear', { itemId: id, through: first.body.answer.id })
   const afterPartial = await store.read()

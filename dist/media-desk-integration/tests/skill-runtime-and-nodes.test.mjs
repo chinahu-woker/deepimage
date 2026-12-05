@@ -149,6 +149,11 @@ test('runCanvasAgent injects skillRuntime and supports remote-htmlArtifactNode a
     store: fakeStore,
     receipts: [],
   }, async (_ctx, { user }) => {
+    if (round === 0 && !JSON.parse(user).skillRuntime) {
+      assert.equal(JSON.parse(user).selectedStyleSkill, 'frontend-slides')
+      assert.doesNotMatch(user, /先列大纲再输出单页可翻页 HTML/)
+      return { model: 'test-model', text: JSON.stringify({mode:'read_skill',skill:'frontend-slides'}) }
+    }
     round += 1
     if (round === 1) {
       seenContext = JSON.parse(user)

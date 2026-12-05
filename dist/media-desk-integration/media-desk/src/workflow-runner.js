@@ -35,14 +35,17 @@ function project(state, id) {
 }
 
 export class WorkflowRunner {
-  constructor({ store, catalog, key, fetcher = fetch, detail = fetchWorkflowDetail, onSaved }) {
-    Object.assign(this, { store, catalog, key, fetcher, detail, onSaved })
+  constructor({ store, catalog, key, fetcher = fetch, detail = fetchWorkflowDetail, onSaved,onUpdated }) {
+    Object.assign(this, { store, catalog, key, fetcher, detail, onSaved,onUpdated })
     this.polls = new Map()
     this.timers = new Map()
     this.canvasConnections = new Map()
     this.previewDetails = new Map()
     if (store.root) this.local = new LocalComfyUI(store.root,fetcher)
     this.closed = false
+    this.shutdown=new AbortController()
+    this.submissions=new Set()
+    this.notifications=new Set()
   }
   list() {
     const catalog = this.catalog()?.workflows
@@ -89,7 +92,7 @@ export class WorkflowRunner {
   }
   async remote(path, key, body) {
     const res = await this.fetcher(relay + path, { method: body ? 'POST' : 'GET', redirect: 'error',
-      signal: AbortSignal.timeout(45000), headers: { Authorization: 'Bearer ' + key, ...(body && { 'content-type': 'application/json' }) },
+      signal: AbortSignal.any([this.shutdown.signal,AbortSignal.timeout(45000)]), headers: { Authorization: 'Bearer ' + key, ...(body && { 'content-type': 'application/json' }) },
       ...(body && { body: JSON.stringify(body) }) })
     if (!res.ok) {
       const data = await res.json().catch(() => null)
@@ -112,15 +115,21 @@ export class WorkflowRunner {
     if (updated.nodeId && values.status !== 'completed' && (values.status || Object.hasOwn(values,'error'))) {
       void this.notifySaved(id, updated)
     }
+    await this.onUpdated?.(id,updated)
     return updated
   }
-  async notifySaved(id, run) {
+  notifySaved(...args) {
+    const task=this.notifySavedNow(...args).finally(()=>this.notifications.delete(task))
+    this.notifications.add(task)
+    return task
+  }
+  async notifySavedNow(id, run) {
     const key = JSON.stringify([id, run.requestId])
     const connectionId = this.canvasConnections.get(key)
     if (['completed','failed','unknown'].includes(run.status)) this.canvasConnections.delete(key)
     try { await this.onSaved?.(id, run, connectionId) } catch { /* The saved result can sync when the canvas reconnects. */ }
   }
-  async startCanvas(body, canvas, signal) {
+  async startCanvas(body, canvas, signal, guard) {
     const { id, canvasId, nodeId, connectionId, references, inputs } = body
     const validId = value => typeof value === 'string' && !!value && value.length <= 256
     if (typeof id !== 'string' || !validId(canvasId) || !validId(nodeId) ||
@@ -155,9 +164,15 @@ export class WorkflowRunner {
         body = { ...body, inputs:Object.fromEntries(bound) }
       }
     }
-    return this.start({ ...body, connectionId:target.connectionId }, [], undefined, signal)
+    return this.start({ ...body, connectionId:target.connectionId }, [], undefined, signal,guard)
   }
-  async start({ id, workflowId, inputs, requestId, expectedAccountId, expectedQuote, canvasId, nodeId, connectionId }, turnReferences = [], userTurn, signal, guard) {
+  start(...args) {
+    if(this.closed)return Promise.reject(errorWith(409,'工作流服务正在关闭，未提交新的任务。'))
+    const task=this.startOperation(...args).finally(()=>this.submissions.delete(task))
+    this.submissions.add(task)
+    return task
+  }
+  async startOperation({ id, workflowId, inputs, requestId, expectedAccountId, expectedQuote, canvasId, nodeId, connectionId,studioRunId }, turnReferences = [], userTurn, signal, guard) {
     signal?.throwIfAborted()
     if (!userTurn && (!taskPattern.test(requestId || '') || typeof requestId !== 'string')) throw errorWith(400, '缺少有效的请求编号。')
     const local = typeof workflowId === 'string' && workflowId.startsWith(localComfyAccount + '-')
@@ -238,6 +253,7 @@ export class WorkflowRunner {
       guard?.authorize(item)
       fresh = true
       const row = { requestId, signature, accountId, workflowId, name: spec.name, status: 'submitting', createdAt: Date.now(),
+        ...(studioRunId && {studioRunId}),
         ...(local && {localPort,localPromptId}),
         ...(canvasId && { canvasId, nodeId }), ...(configuration && { configuration }),
         ...(sourceManifest?.length && {sourceManifest}) }
@@ -259,14 +275,15 @@ export class WorkflowRunner {
       throw error
     }
     if (nodeId && connectionId) this.canvasConnections.set(JSON.stringify([id, requestId]), connectionId)
-    if (nodeId) void this.notifySaved(id, run)
     let taskId, warning
     try {
+      try {await guard?.beforeDispatch?.()}catch(error){error.definiteRejection=true;throw error}
+      if(nodeId)void this.notifySaved(id,run)
       if (local) ({taskId,warning} = await this.local.submit(workflowId,prepared,localPromptId))
       else taskId = (await (await this.remote('/autodl-comfyui/v2/workflows/' + workflowId,key,{inputs:prepared,quote})).json()).task_id
       if (typeof taskId !== 'string' || !taskPattern.test(taskId)) throw new Error('工作流服务未返回有效的任务编号。')
     } catch (e) {
-      const rejected = e.status >= 400 && e.status < 500 && ![408, 409].includes(e.status)
+      const rejected = e.definiteRejection || e.status >= 400 && e.status < 500 && ![408, 409].includes(e.status)
       if (local && !rejected) return this.recoverLocalReceipt(id,run,e.message)
       const check = local ? '提交结果待核对，请查看本机 ComfyUI 队列。' : '提交结果待核对，请查看中转站任务记录。'
       return this.update(id,requestId,{status:rejected ? 'failed' : 'unknown',error:rejected ? e.message : check + e.message})
@@ -299,9 +316,14 @@ export class WorkflowRunner {
     timer.unref?.()
     this.timers.set(k, timer)
   }
-  async recover() {
+  recover() {
+    const task=this.recoverNow().finally(()=>this.submissions.delete(task));this.submissions.add(task);return task
+  }
+  async recoverNow() {
     await this.local?.ready
+    if(this.closed)return
     for (const item of (await this.store.read()).items) for (const run of item.workflowRuns || []) {
+      if(this.closed)return
       if (run.status === 'submitting' && !run.taskId) {
         if (run.localPromptId) { await this.recoverLocalReceipt(item.id,run); continue }
         const where = run.accountId === localComfyAccount ? '本机 ComfyUI 队列' : '中转站任务记录'
@@ -315,7 +337,7 @@ export class WorkflowRunner {
     this.schedule(id,saved)
     return saved
   }
-  stop() { this.closed = true; for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear(); this.canvasConnections.clear() }
+  async stop() { this.closed = true;this.shutdown.abort(); for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear(); this.canvasConnections.clear();await Promise.allSettled([...this.submissions,...this.polls.values()]);await Promise.allSettled([...this.notifications]) }
   async status(id, requestId) {
     const k = JSON.stringify([id, requestId])
     if (!this.polls.has(k)) this.polls.set(k, this.poll(id, requestId).finally(() => this.polls.delete(k)))

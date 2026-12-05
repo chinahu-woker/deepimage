@@ -1,0 +1,19 @@
+{
+  "harness": "0.2.2-rc.5",
+  "realContextWindow": 1000000,
+  "observedRequestTokens": 708079,
+  "defaultThreshold": 800000,
+  "newThreshold": 65536,
+  "retainedTokens": 16384,
+  "summaryOutputCap": 4096,
+  "syntheticBeforeTokens": 507982,
+  "syntheticAfterTokens": 18318,
+  "nativeCompactionCommitted": true,
+  "originalEventsUnchanged": true,
+  "currentInstructionPreserved": true,
+  "pendingToolCallPreserved": true,
+  "mainReasoningAndOutputUnchanged": true,
+  "unrelatedProviderPolicyUnchanged": true,
+  "liveProfilesEdited": false,
+  "providerRequestsMade": 0
+}

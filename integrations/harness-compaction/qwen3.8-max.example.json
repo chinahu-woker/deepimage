@@ -1,0 +1,13 @@
+{
+  "auto": true,
+  "modelPolicies": [
+    {
+      "provider": "YOUR_HARNESS_PROVIDER_ID",
+      "model": "qwen3.8-max",
+      "thresholdRatio": 0.065536,
+      "retainTokens": 16384,
+      "headroomTokens": 8192,
+      "maxTokens": 4096
+    }
+  ]
+}

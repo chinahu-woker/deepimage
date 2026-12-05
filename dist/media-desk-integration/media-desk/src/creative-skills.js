@@ -1,5 +1,7 @@
+import { STUDIO_SKILL_LABELS, isAuthoredCreativeSkill, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
 import { getUserInvocableSkill, isSkillName } from '../../src/skill-manager.js'
 import { creativeSkillMetadata } from '../../src/skill-download.js'
+import { styleToVoice } from './style.js'
 import { tr } from './i18n.js'
 import { MAX_STORYBOARD_SHOTS } from './settings.js'
 
@@ -20,15 +22,50 @@ export function creativeVideoDefaults(raw) {
   return Object.keys(result).length ? result : undefined
 }
 
+function unavailableSkill() {
+  return Object.assign(new Error(tr('请选择可用的创作技能。')), {status:409, code:'CREATIVE_SKILL_REQUIRED'})
+}
+
+export async function listAutomaticProjectSkills(registry) {
+  const entries = (await registry?.list() || []).filter(entry => entry.invocation?.modelInvocable)
+  const eligible = await Promise.all(entries.map(async entry => {
+    if (Object.hasOwn(STUDIO_SKILL_LABELS, entry.name)) return entry
+    if (isAuthoredCreativeSkill(entry.name) && creativeSkillMetadata((await registry.get(entry.name))?.content)) return entry
+  }))
+  return eligible.filter(Boolean)
+}
+
+export async function getProjectCreativeSkill(registry, name, {automatic = false, maxLength = Infinity} = {}) {
+  if (!Object.hasOwn(STUDIO_SKILL_LABELS, name) && !isAuthoredCreativeSkill(name)) throw unavailableSkill()
+  const skill = automatic ? await registry?.get(name) : await getUserInvocableSkill(registry, name, maxLength)
+  if (!skill?.content?.trim()) throw Object.assign(new Error(tr('所选对话技能已不可用。请在项目中重新选择或清除。')), {status:409})
+  if (automatic && !skill.invocation?.modelInvocable) throw unavailableSkill()
+  const metadata = isAuthoredCreativeSkill(name) && creativeSkillMetadata(skill.content)
+  if (!isProjectCreativeSkill({name:skill.name, label:metadata?.label})) throw unavailableSkill()
+  return {skill, metadata}
+}
+
+export async function resolveProjectSkillChoice(choice, store, loadCreativeSkill) {
+  if (choice == null) return {}
+  const {kind, id} = choice
+  if (typeof id !== 'string' || !id || id.length > 250) throw unavailableSkill()
+  if (kind === 'skill') {
+    const creativeSkill = await loadCreativeSkill({creativeSkillName:id})
+    return {creativeSkill, tag:creativeSkill.label || '/' + creativeSkill.name}
+  }
+  if (kind === 'style') {
+    const style = (await store.read()).styles?.find(row => row.id === id && isCreativeStyleSkill(row))
+    if (style) return {styleId:id, tag:style.name, creativeSkill:{kind:'style', name:id, label:style.name, body:styleToVoice(style)}}
+  }
+  throw unavailableSkill()
+}
+
 export async function loadProjectCreativeSkill(registry, name, automatic = false) {
   if (name == null) return undefined
-  const skill = automatic ? await registry?.get(name) : await getUserInvocableSkill(registry, name)
-  if (automatic && !skill?.invocation?.modelInvocable) throw new Error('此技能不支持自动调用。')
-  if (!skill?.content.trim()) throw Object.assign(new Error(tr('所选对话技能已不可用。请在项目中重新选择或清除。')), { status: 409 })
-  const metadata = /^creative-[a-f\d]{32}$/.test(skill.name) && creativeSkillMetadata(skill.content)
+  const {skill, metadata} = await getProjectCreativeSkill(registry, name, {automatic})
   const videoDefaults = creativeVideoDefaults(metadata?.defaults)
   return { name: skill.name, description: skill.description.slice(0, 500), body: (metadata?.body || skill.content).trim().slice(0, 4800),
-    ...(metadata?.label && {label:metadata.label}), ...(videoDefaults && {videoDefaults}) }
+    ...(STUDIO_SKILL_LABELS[skill.name] ? {label:STUDIO_SKILL_LABELS[skill.name]} : metadata?.label ? {label:metadata.label} : {}), ...(videoDefaults && {videoDefaults}) }
 }
 
 export async function setProjectCreativeSkill(store, registry, id, name) {

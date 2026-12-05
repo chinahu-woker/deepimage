@@ -1,3 +1,4 @@
+import { STUDIO_SKILL_LABELS } from '../media-desk/src/studio/skill-labels.js'
 import { Service } from '@deepseek-ai/cordis'
 import { creativeSkillMetadata, installedSkills } from './skill-download.js'
 
@@ -18,12 +19,12 @@ export async function listUserInvocableSkills(registry) {
   const installed = new Map(local.map(item => [item.name, item]))
   const result = entries.filter(item => item.invocation.userInvocable).map(({ name, description, source }) => {
     const match = source === 'user-dsh' ? installed.get(name) : undefined
-    return { name, description, source: match?.source || source, ...(match?.coverUrl ? { coverUrl: match.coverUrl } : {}), ...(match?.label && {label:match.label}) }
+    return { name, description, source: match?.source || source, ...(match?.preview && {preview:match.preview}), ...(match?.coverUrl ? { coverUrl: match.coverUrl } : {}), ...(STUDIO_SKILL_LABELS[name] ? {label:STUDIO_SKILL_LABELS[name]} : match?.label ? {label:match.label} : {}) }
   })
-  for (const { name, description, source, coverUrl, label } of local) {
+  for (const { name, description, source, coverUrl, preview, label } of local) {
     if (registered.has(name)) continue
     registered.add(name)
-    result.push({ name, description, source, ...(coverUrl ? { coverUrl } : {}), ...(label && {label}) })
+    result.push({ name, description, source, ...(preview && {preview}), ...(coverUrl ? { coverUrl } : {}), ...(label && {label}) })
   }
   return result
 }
@@ -35,7 +36,7 @@ export async function getUserInvocableSkill(registry, name, maxContentLength = I
   if (!skill.invocation.userInvocable) return null
   if (skill.content.length > maxContentLength) throw new Error('技能内容过长，无法预览。')
   const metadata = /^creative-[a-f\d]{32}$/.test(name) && creativeSkillMetadata(skill.content)
-  return { name: skill.name, description: skill.description, content: skill.content, source: skill.source, ...(metadata?.label && {label:metadata.label}) }
+  return { name: skill.name, description: skill.description, content: skill.content, source: skill.source, ...(STUDIO_SKILL_LABELS[name] ? {label:STUDIO_SKILL_LABELS[name]} : metadata?.label ? {label:metadata.label} : {}) }
 }
 
 export class DeepOperationSkills extends Service {

@@ -1,3 +1,4 @@
+import '../common/brief_notice.dart';
 import 'dart:math' as math;
 
 import 'package:dsh_client/dsh_client.dart';
@@ -485,7 +486,7 @@ class _SearchBody extends ConsumerWidget {
         await unarchiveSession(ref, session.sessionId);
         if (context.mounted && owned()) onPick(session.sessionId);
       } catch (_) {
-        if (context.mounted && owned()) messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRestoreFailed)));
+        if (context.mounted && owned()) messenger?.showTopNotice(appL10n.shellRestoreFailed);
       }
     } finally {
       deletionOwner?.close();

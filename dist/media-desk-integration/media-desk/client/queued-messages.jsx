@@ -1,10 +1,12 @@
+import { MAX_PROJECT_MESSAGE, isPromptDocument } from '../src/prompt-document.js'
+import { PromptDocument } from './prompt-document.jsx'
 import React from 'react'
 import { updateQueuedChat } from './desk.js'
 import { t } from './i18n.js'
 import { Icon, IconButton } from './ui.jsx'
 
 export function QueuedMessages({ itemId, threadId, activity }) {
-  const waiting = activity?.waiting || []
+  const waiting = (activity?.waiting || []).filter(row=>!row.internal)
   const [edit, setEdit] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -36,7 +38,7 @@ export function QueuedMessages({ itemId, threadId, activity }) {
         if (row.id === edit?.id) {
           const canSave = !busy && row.mode === 'queue' && row.text === edit.original && !!edit.text.trim()
           return <li key={row.id} className="is-editing">
-            <textarea autoFocus rows={2} maxLength={12000} value={edit.text} aria-label={t('编辑待处理消息')}
+            <textarea autoFocus rows={2} maxLength={MAX_PROJECT_MESSAGE} value={edit.text} aria-label={t('编辑待处理消息')}
               readOnly={busy} onChange={event => setEdit({ ...edit, text: event.target.value })}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -50,7 +52,7 @@ export function QueuedMessages({ itemId, threadId, activity }) {
         }
         return <li key={row.id}>
           <Icon name="clock" size={14} />
-          <span className="md-queued-text" title={row.text}>{row.text}</span>
+          {isPromptDocument(row.text) ? <PromptDocument text={row.text}/> : <span className="md-queued-text" title={row.text}>{row.text}</span>}
           {row.mode === 'steer' ? <small>{t('正在引导')}</small> : <>
             {!row.briefReplyTo && !activity.active?.briefReplyTo && <button type="button" className="md-queued-steer"
               disabled={!activity.active || busy || activity.steering || !!edit}

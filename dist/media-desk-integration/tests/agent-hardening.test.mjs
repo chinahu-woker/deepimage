@@ -49,7 +49,8 @@ test('agentTools evicts rejected paidCalls and rejects unknown tools instead of 
         info: async () => ({ provider: 'img-1', model: 'm1', apiKey: 'k', baseUrl: 'https://example.com' }),
         generate: async () => {
           attempts++
-          if (attempts === 1) throw new Error('transient network error')
+          if (attempts === 1) throw Object.assign(new Error('provider rejected request'), { status: 400 })
+          if (attempts === 2) throw new Error('transient network error')
           return { buffer: Buffer.from('png'), ext: '.png' }
         },
       },
@@ -62,10 +63,14 @@ test('agentTools evicts rejected paidCalls and rejects unknown tools instead of 
       store, desk, workflowRunner, item: { id: 'p1', title: '测试项目', body: '' },
       instruction: '生成一张图片', turnId: 'turn-1',
     })
+    await assert.rejects(() => run('generateMedia', { kind: 'image', prompt: '一只猫' }), /provider rejected request/)
     await assert.rejects(() => run('generateMedia', { kind: 'image', prompt: '一只猫' }), /transient network error/)
-    const second = await run('generateMedia', { kind: 'image', prompt: '一只猫' })
-    assert.equal(second.status, 'completed')
+    // 结果不确定的失败不能在同一轮再次提交扣费。
+    await assert.rejects(() => run('generateMedia', { kind: 'image', prompt: '一只猫' }), /transient network error/)
     assert.equal(attempts, 2)
+    const second = await run('generateMedia', { kind: 'image', prompt: '另一只猫' })
+    assert.equal(second.status, 'completed')
+    assert.equal(attempts, 3)
 
     await assert.rejects(() => run('nonExistentTool', { foo: 1 }), /未知的工具操作/)
     assert.equal(workflowStarts, 0)
@@ -110,7 +115,8 @@ test('runCanvasAgent home mode resolves prompt schema conflict, skips video guid
     assert.equal(res.mode, 'done')
     assert.ok(!seenSystem.includes('{"reply":"给用户的一句话回复"'), 'conflicting workbench JSON schema should be stripped')
     assert.ok(!seenSystem.includes('H3'), 'H3 video writing guide should not bloat non-video home turns')
-    assert.equal(seenUser.history, undefined, 'home mode should not duplicate history already inside workbench.user')
+    assert.deepEqual(seenUser.history, [{role:'user',text:'hi'}])
+    assert.equal(seenUser.workbench, undefined, 'home should only send detailed workbench context after reading its skill')
 
     // Verify consecutive identical read-only calls terminate early instead of spinning 18 rounds
     let rounds = 0
@@ -128,16 +134,22 @@ test('runCanvasAgent home mode resolves prompt schema conflict, skips video guid
   }
 })
 
-test('creative-router workbenchChatTurn parses JSON ops via extractJson without ReferenceError', async () => {
+test('creative-router workbenchChatTurn reads the workbench skill and applies its JSON ops without a workflow runner', async () => {
   const root = await mkdtemp(join(tmpdir(), 'router-hardening-'))
   try {
     const store = new Store(root)
     await store.read()
+    const systems = []
+    let focusedId
     const ctx = {
       get: key => key === 'llm' ? {
         prepareCall: async () => ({
-          async *stream() {
-            yield { type: 'text-delta', text: '{"reply":"已记录灵感","ops":[{"op":"add_item","title":"新灵感","body":"内容"}],"actions":[]}' }
+          async *stream({system}) {
+            systems.push(system)
+            const change = focusedId ? { op:'update_item', id:focusedId, title:'开箱计划' } : { op:'add_item', title:'新灵感', body:'内容' }
+            const step = system.includes('add_item') ? { mode:'workbench', reply:'已记录灵感', ops:[change], actions:[] }
+              : { mode:'read_skill', feature:'workbench' }
+            yield {type:'text-delta',text:JSON.stringify(step)}
           },
         }),
       } : key === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'test', model: 'm1' }) } : null,
@@ -157,13 +169,19 @@ test('creative-router workbenchChatTurn parses JSON ops via extractJson without 
       workflowTurnKind: () => null,
       taskProgressTurn: () => false,
     })
-    const result = await router.workbenchChatTurn(ctx, store, { planning: new Set(), settings: { read: async () => ({ image: {} }) } }, {
+    const desk = { planning: new Set(), settings: { read: async () => ({ image: {} }) } }
+    const result = await router.workbenchChatTurn(ctx, store, desk, {
       message: '记个想法：明天拍开箱',
       useQuickCommands: false,
       inferBrief: false,
     })
     assert.equal(result.answer.text, '已记录灵感')
-    assert.ok(result.state.items.some(row => row.title === '新灵感'))
+    focusedId = result.state.items.find(row => row.title === '新灵感').id
+    const edited = await router.workbenchChatTurn(ctx, store, desk, {
+      message:'把当前项目改名为开箱计划', focusId:focusedId, useQuickCommands:false, inferBrief:false,
+    })
+    assert.equal(edited.state.items.find(row => row.id === focusedId).title,'开箱计划')
+    assert.deepEqual(systems.map(system => system.includes('add_item')), [false,true,false,true])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -179,4 +197,118 @@ test('creativeApprovalCostRows forwards priced non-video costs into summarizeApp
   const summary = summarizeApprovalCosts(rows)
   assert.deepEqual(summary.totals, [{ unit: 'cny', low: 710, high: 710 }])
   assert.deepEqual(summary.unknown, {})
+})
+
+test('media resolution, natural video editing intent, canvas reconnect, limit clamping, and batch confirmation recovery', async () => {
+  const { writeFile } = await import('node:fs/promises')
+  const { randomUUID } = await import('node:crypto')
+  const { resolveProjectMediaSrc } = await import('../media-desk/src/creative-video-splitter.js')
+  const { roughCutIntent } = await import('../media-desk/src/project-input.js')
+  const { prepareRoughCut } = await import('../media-desk/src/freecut-rough-cut.js')
+
+  const root = await mkdtemp(join(tmpdir(), 'agent-resilience-'))
+  try {
+    const store = new Store(root)
+    await store.read()
+    await writeFile(join(store.filesDir, 'f_screen.mov'), 'dummy-mov-bytes')
+    const projectItem = {
+      id: 'it_demo',
+      title: '产品介绍',
+      materials: [{ id: 'm1', kind: 'video', src: 'media-desk/files/f_screen.mov', title: '录屏2026-11-29 12.52.36.mov' }],
+      videoProject: { toonflow: { canvasId: 'main.json' }, shots: [] },
+    }
+    await store.mutate('seed', s => { s.items.push(projectItem) }, { undoable: false })
+
+    // 1. Resolve local project media by title with spaces, @mention, deepoperation alias, and single-video fallback
+    assert.equal(resolveProjectMediaSrc(store, projectItem, '录屏2026-11-29 12.52.36.mov'), 'media-desk/files/f_screen.mov')
+    assert.equal(resolveProjectMediaSrc(store, projectItem, '@录屏2026-11-29 12.52.36.mov'), 'media-desk/files/f_screen.mov')
+    assert.equal(resolveProjectMediaSrc(store, projectItem, 'deepoperation/f_screen.mov'), 'media-desk/files/f_screen.mov')
+    assert.equal(resolveProjectMediaSrc(store, projectItem, '录屏'), 'media-desk/files/f_screen.mov')
+    assert.equal(resolveProjectMediaSrc(store, projectItem, '介绍视频.mp4'), 'media-desk/files/f_screen.mov')
+
+    // 2. Natural Chinese video editing intent + automatic project video pickup
+    assert.equal(roughCutIntent('帮我剪辑介绍视频'), 'materials')
+    assert.equal(roughCutIntent('帮我剪辑产品介绍视频'), 'materials')
+    assert.equal(roughCutIntent('@录屏2026-11-29 12.52.36.mov帮我剪辑产品介绍视频'), 'materials')
+    assert.equal(roughCutIntent('@录屏2026-11-29 12.52.36.mov 帮我剪辑产品视频'), 'materials')
+    assert.equal(roughCutIntent('帮我剪辑选中的视频'), 'selection')
+    assert.equal(roughCutIntent('/deepoperation-visual 帮我剪辑介绍视频'), undefined)
+    assert.equal(roughCutIntent('剪辑用第1镜 V1、第2镜 V2'), undefined)
+    assert.equal(roughCutIntent('把当前剪辑另存为抖音 9:16'), undefined)
+
+    const cutResult = await prepareRoughCut({
+      store,
+      body: { focusId: 'it_demo', turnId: randomUUID(), message: '帮我剪辑介绍视频', canvasId: 'main.json' },
+      source: 'materials',
+    })
+    assert.equal(cutResult.answer.roughCut.clips.length, 1)
+    assert.equal(cutResult.answer.roughCut.clips[0].title, '录屏2026-11-29 12.52.36.mov')
+
+    // 3. Canvas mid-turn disconnect auto-reconnect + limit clamping + batch confirmation graceful recovery + recoverable tool error
+    let currentConn = 'conn-stale'
+    let droppedOnce = false
+    const seenFindLimits = []
+    const canvas = {
+      store,
+      async canvasTarget(id, canvasId) {
+        assert.equal(id, 'it_demo')
+        return { connectionId: currentConn, directory: root, canvasId: canvasId || 'main.json' }
+      },
+      async call(tool, args, target) {
+        if (tool === 'findCanvasNodes' && !args.selectedOnly && !droppedOnce) {
+          droppedOnce = true
+          currentConn = 'conn-fresh'
+          throw new Error('视频画布页面已断开，请重新调用 getAppState')
+        }
+        if (tool === 'findCanvasNodes' && !args.selectedOnly) {
+          assert.equal(target.connectionId, 'conn-fresh')
+          seenFindLimits.push(args.limit)
+        }
+        return { details: { nodes: [] } }
+      },
+    }
+
+    const steps = [
+      // Round 1: tries multi-node paid generation under confirmBatch -> gets graceful warning instead of hard crash
+      {
+        mode: 'tools',
+        calls: [
+          { tool: 'nodeTools', args: { nodeId: 'v1', name: 'node:generateVideo', args: {} } },
+          { tool: 'nodeTools', args: { nodeId: 'v2', name: 'node:generateVideo', args: {} } },
+        ],
+      },
+      // Round 2: calls findCanvasNodes with oversized limit:200 (triggers stale connection auto-reconnect + clamping) and recoverable inspectMedia failure
+      {
+        mode: 'tools',
+        calls: [
+          { tool: 'findCanvasNodes', args: { query: 'shot', limit: 200 } },
+          { tool: 'inspectMedia', args: { src: 'https://example.com/remote.mp4' } },
+        ],
+      },
+      { mode: 'done', reply: '方案已准备好，请确认后再批量生成。' },
+    ]
+    let seenPrompts = []
+    const agentReply = await runCanvasAgent({}, canvas, {
+      store,
+      desk: { relayRequest: true },
+      item: projectItem,
+      canvasId: 'main.json',
+      confirmBatch: true,
+      receipts: [],
+      listSkills: async () => [],
+      message: '帮我准备两个镜头的视频方案',
+    }, async (_ctx, req) => {
+      seenPrompts.push(JSON.parse(req.user))
+      return { model: 'test', text: JSON.stringify(steps.shift()) }
+    })
+
+    assert.equal(agentReply.mode, 'done')
+    assert.match(agentReply.reply, /确认后再批量生成/)
+    assert.deepEqual(seenFindLimits, [100])
+    assert.equal(seenPrompts[0].localProjectMedia?.[0]?.src, 'media-desk/files/f_screen.mov')
+    assert.ok(seenPrompts[1].results.some(r => /确认方案/.test(r.warning || '')))
+    assert.ok(seenPrompts[2].results.some(r => r.tool === 'inspectMedia' && /仅支持检查本地项目媒体文件/.test(r.error || '')))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

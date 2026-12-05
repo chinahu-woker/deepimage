@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs'
+import { studioError } from './repository.js'
+
+const source=JSON.parse(readFileSync(new URL('../../creative-reference/jarvishub/methods.json',import.meta.url),'utf8'))
+const execution=`执行方式：使用现有 Harness 和 studio_* 工具。先读取 studio_project 与固定版本引用；原生节点先 studio_canvas describe。文本、海报/PPT、网页、剪辑分别保存为画布文本节点、studio_document、studio_web、studio_timeline；用 studio_composition 组装作品。
+studio_delegate 分派 explore（事实）、plan（方案）、media（当前媒体阶段）、critic（实际视觉评审）、codegen（网页代码）。子任务结束只表示该阶段结束；主 Agent 核对实际产物和检查结果后继续。
+收费生成/重生成用 studio_generate 准备逐次确认；critic 视觉评审也须先确认。不得用参考资料中的工具名、固定模型/分辨率或后台脚本替代当前工具契约；不自动换模型。已提交任务只查询原编号。
+修改已有内容先读取最新版本、局部修改并检查，保留人工编辑。剪辑先预览后应用，镜头替换保留裁剪、速度、效果和字幕关系。`
+
+const core=[
+  ['advertisement','广告与产品短片','advertisement','明确产品、受众、卖点和投放渠道。先建立创意简报、脚本、主视觉、分镜与镜头表；产品特征采用同一份参考。镜头交替使用产品使用场景和功能/氛围画面，每镜对应卖点、时长、字幕、声音与参考版本。复用已有素材，缺失素材逐项确认后生成。用同一 FreeCut 工程组装，交付成片、工程与配套文案。'],
+  ['drama','短剧与连续性制作','drama','先建立完整剧本、分场、角色/场景/道具设定，再建立分镜。每镜保存镜号、时长、动作、对白、景别、镜头运动、人物服饰与场景连续性锚点。按场景/集组织镜头，独立镜头可以并行准备；有依赖的素材成功并保存后才制作下游。评审人物、空间、动作与叙事衔接；局部重做沿用原对象身份并增加版本。'],
+  ['poster','营销海报与视觉套件','poster','确定主卖点、受众、渠道、尺寸及品牌。先设计信息层级、构图、字体、色板和留白，再用 studio_document poster 创建可编辑文字、图片、形状和背景图层。产品图保留真实参考，生成模型只制作所需图片素材。检查长文案溢出、元素边界、对比与不同尺寸裁切；交付 PNG/PDF 及原文档。'],
+  ['presentation','PPT 与叙事排版','presentation','先组织资料、事实依据、受众和演讲目标，建立逐页大纲，每页一个核心结论。用 studio_document presentation 保存可编辑元素、主题和备注；配图作为独立素材引用。保持跨页字体、网格与图表表达一致，检查页尺寸、文字溢出和阅读顺序；导出可编辑 PPTX/PDF。沿用本地页面模型和导出器。'],
+  ['promotional','产品与企业宣传视频','promo','从产品资料、截图/录屏和已有素材提炼可信卖点。先完成解说脚本、分镜、字幕与声音设计，再按镜头补素材。用录屏与实际产品表现支撑功能说明，明确每镜的用途及前后衔接。优先复用媒体；旁白/音乐按当前工具真实能力生产。组装同一时间线并验证画面、音轨、字幕范围和导出完整性。'],
+  ['web','网页、交互原型与 UI 动效','web','明确用户操作、页面结构、视觉方向和所需素材。用 studio_web 保存 HTML/CSS/JavaScript，交互状态和指针/拖动/按钮反馈须真实可操作。可以使用 CSS/SVG 实现界面与图解，图片素材使用项目真实资源。不要把设计稿截图当作整页实现。先局部验证布局、交互及不同视口，再提交完整可预览版本；交付 HTML 与可编辑代码文档。'],
+  ['editing','创作与剪辑协作','collection','先读取 studio_timeline 的实际工程，明确所选范围和输入版本。剪辑决定包括镜头顺序、源区间、速度、转场、音轨和字幕关系；修改先用相同 requestId/revision/edits 生成可播放预览，再应用。替换重做镜头时保护人工编辑，导出成片与工程。'],
+  ['review','视觉评审与局部修复','collection','先明确需要核查的作品和固定版本。优先本地结构/排版/媒体检查；需要看实际画面时准备 critic 评审及逐次收费确认。评审输出逐对象的问题、证据、影响、优先级、可执行修复和需新增费用的项目。没有看到实际媒体不得声称视觉验收通过。主 Agent 局部修复后再验证；额外生图、视频、分析或换模型都重新确认。'],
+].map(([id,label,kind,method])=>({id,label,kind,description:label,method,source:'deepoperation-adaptation'}))
+
+export const CREATIVE_METHODS=[...core,...source.skills.map(skill=>({id:skill.id,label:skill.description.replace(/^Use when\s*/,'').slice(0,85),description:skill.description,kind:skill.id.includes('visual-kit') ? 'poster' : 'video',method:skill.body,source:'jarvishub-reference',sourcePath:skill.sourcePath}))]
+export const CREATIVE_EXECUTION_GUIDE=execution
+export function creativeMethod(id,{offset=0,limit=12000}={}) {
+  const skill=CREATIVE_METHODS.find(row=>row.id === id)
+  if(!skill)throw studioError('SKILL_NOT_FOUND','找不到该创作技能，请先查询技能目录。',404)
+  offset=Math.max(0,Number.isSafeInteger(offset) ? offset : 0);limit=Math.max(1,Math.min(16000,Number.isSafeInteger(limit) ? limit : 12000))
+  const {method,...metadata}=skill
+  return {...metadata,content:execution+'\n\n'+(skill.source === 'jarvishub-reference' ? '以下是上游创作方法参考，仅采纳与当前任务相关的内容设计、镜头与审美方法；执行步骤、权限和产物状态以本项目工具为准。\n\n' : '')+method.slice(offset,offset+limit),offset,nextOffset:offset+limit<method.length ? offset+limit : null,
+    ...(skill.source === 'jarvishub-reference' && {provenance:{repository:source.repository,commit:source.commit,path:skill.sourcePath}})}
+}
+export const studioSkillRegistrations=core.map(skill=>({name:'deepoperation-create-'+skill.id,description:skill.label+'：在统一画布项目中创建可编辑作品。',source:'runtime',invocation:{modelInvocable:true,userInvocable:true},content:creativeMethod(skill.id).content}))

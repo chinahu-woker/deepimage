@@ -1,9 +1,10 @@
+import { clientAddress,ipRegion,normalizeAddress } from './client-address.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, MAX_DEVICE_NAME_LENGTH } from '@dsh-remote/protocol'
-import { ApiError, Store, hash, type Device } from './store.js'
+import { ApiError, Store, deviceRecoveryPath, hash, type Device } from './store.js'
 import { NewApi } from './newapi.js'
 import type { CloudChat } from './cloud.js'
 import { RelayAdministration,safeLogRoute } from './administration.js'
@@ -36,7 +37,8 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     res.setHeader('Referrer-Policy', 'no-referrer')
     const requestId=randomUUID(),started=performance.now()
     res.setHeader('X-Request-Id',requestId)
-    res.once('finish',()=>administration?.log({requestId,at:new Date().toISOString(),method:req.method??'GET',route:safeLogRoute(req.url??'/'),status:res.statusCode,code:String(res.getHeader('X-Error-Code')??''),durationMs:Math.round(performance.now()-started)}))
+    const ip=clientAddress(req,config.trustedProxyIp)
+    res.once('finish',()=>administration?.log({requestId,ip,at:new Date().toISOString(),method:req.method??'GET',route:safeLogRoute(req.url??'/'),status:res.statusCode,code:String(res.getHeader('X-Error-Code')??''),durationMs:Math.round(performance.now()-started)}))
     counters.requests++
     void route(req, res).catch(error => {
       const e = error instanceof ApiError ? error : error instanceof z.ZodError ? new ApiError('INVALID_MESSAGE') : new ApiError('INTERNAL_ERROR', 500)
@@ -47,9 +49,12 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     })
   })
   let administration:RelayAdministration|undefined
-  const gatewayLogger=config.adminRepository?new Logger('relay','info',(line,event)=>{
-    administration?.log({requestId:randomUUID(),at:event.ts,method:'WS',route:'/ws/v1/connect',status:event.level==='error'?500:event.level==='warn'?400:101,code:event.event.toUpperCase().replace(/[^A-Z0-9_]/g,'_'),durationMs:0})
-    if(event.level==='warn'||event.level==='error')process.stderr.write(line+'\n')
+  const gatewayLogger=config.adminRepository?new Logger('relay','info',(_line,event)=>{
+    const {remoteAddress,status,...detail}=event.meta
+    administration?.log({requestId:randomUUID(),at:event.ts,method:'WS',route:'/ws/v1/connect',
+      ip:normalizeAddress(remoteAddress),status: typeof status==='number'?status:event.level==='error'?500:event.level==='warn'?400:101,
+      code:typeof detail.code==='string'?detail.code:event.event.toUpperCase(),durationMs:0})
+    if(event.level==='warn'||event.level==='error')process.stderr.write(JSON.stringify({...event,meta:detail})+'\n')
   }):undefined
   const checks = new Map<string, Promise<void>>()
   async function ensureActive(owner: string) {
@@ -68,14 +73,15 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     }
     await check
   }
-  const gateway = new Gateway(server, store, url.origin, { logLevel: 'warn',logger:gatewayLogger,authorize:ensureActive })
+  const gateway = new Gateway(server, store, url.origin, { trustedProxyIp:config.trustedProxyIp,logLevel: 'warn',logger:gatewayLogger,authorize:ensureActive })
   administration=config.adminRepository?new RelayAdministration(config.adminRepository,config.newApi,url.origin,()=>({
     ...counters,...gateway.metrics,connections:gateway.peers.size,
     storageReady:store.ready,uptimeSeconds:Math.floor(process.uptime()),memoryBytes:process.memoryUsage.rss(),
     monitoring:gateway.telemetry.snapshot(),
+    connectedDevices:store.connectedDeviceCount(),
     onlineDevices:[...gateway.peers.values()].map(peer=>{
-      const {descriptor,lastSeenAt}=store.get(peer.id)
-      return {name:descriptor.name,role:descriptor.role,platform:descriptor.platform,version:peer.version,connectedAt:lastSeenAt,rttMs:Date.now()-peer.lastPong<=2*gateway.heartbeatIntervalMs?peer.rttMs??null:null}
+      const {descriptor}=store.get(peer.id)
+      return {name:descriptor.name,role:descriptor.role,platform:descriptor.platform,version:peer.version,ip:peer.ip,region:ipRegion(peer.ip),connectedAt:peer.connectedAt,rttMs:Date.now()-peer.lastPong<=2*gateway.heartbeatIntervalMs?peer.rttMs??null:null}
     }),
   }),config.reloadPush,config.pushStatus,ensureActive):undefined
   let checking = false
@@ -126,12 +132,8 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     if (!publicAdminAsset && ((req.headers.origin && req.headers.origin !== url.origin) || req.headers['sec-fetch-site'] === 'cross-site')) throw new ApiError('AUTH_INVALID', 403)
     if (method === 'GET' && ['/health', '/ready'].includes(path)) { json(res, store.ready ? 200 : 503, { status: store.ready ? 'ok' : 'unavailable' }); return }
     if (!store.ready) throw new ApiError('STORAGE_UNAVAILABLE', 503)
-    let address = req.socket.remoteAddress ?? ''
-    if (config.trustedProxyIp && address.replace(/^::ffff:/, '') === config.trustedProxyIp) {
-      const forwarded = req.headers['x-forwarded-for']
-      if (typeof forwarded !== 'string' || !isIP(forwarded)) throw new ApiError('INVALID_MESSAGE')
-      address = forwarded
-    }
+    const address = clientAddress(req,config.trustedProxyIp)
+    if (!address) throw new ApiError('INVALID_MESSAGE')
     const authenticatedOwner = store.credentialOwner(bearer(req))
     const anonymous = 'ip:' + address
     const refresh = method === 'POST' && path === '/api/v1/auth/refresh'
@@ -161,9 +163,17 @@ export function createRemoteServer(config: { accountActive?: (owner: string) => 
     if (method === 'GET' && path === '/api/v1/auth/me') { json(res, 200, { account: owner(req) }); return }
     if (method === 'POST' && path === '/api/v1/devices/register') {
       const account = owner(req), input = deviceRegistrationRequestSchema.parse(await body(req))
-      const registration = store.register(input.device, account)
-      if (input.device.role === 'client') config.cloud?.register(bearer(req), account, input.device.deviceId)
+      const registration = req.headers['x-device-recovery'] === '1' && input.device.role === 'client'
+        ? store.registerPhone(input.device, bearer(req)) : store.register(input.device, account)
+      if (input.device.role === 'client' && 'accessToken' in registration) config.cloud?.register(bearer(req), account, input.device.deviceId)
       await respond(res, registration); return
+    }
+    if (method === 'POST' && path === deviceRecoveryPath) {
+      const token = bearer(req), account = owner(req)
+      const input = z.object({ deviceId, challengeId: uuid, proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(await body(req))
+      const credentials = store.recoverPhone(token, input.deviceId, input.challengeId, input.proof)
+      config.cloud?.register(token, account, input.deviceId)
+      await respond(res, credentials); return
     }
     if (refresh) {
       try {

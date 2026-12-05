@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { buildSeed, migrateState } from './seed.js'
+import { StudioStateStorage } from './studio/state-storage.js'
 
 const MAX_UNDO = 30
 
@@ -78,12 +79,23 @@ export class Store {
     return () => this.listeners.delete(listener)
   }
 
+  useWorkspace(workspace) {
+    this.workspaceStorage = new StudioStateStorage(workspace,(before,desired,current) => revertChange(desired,before,current))
+    return this
+  }
+
   async notifySaved() {
     for (const listener of this.listeners) await listener()
   }
 
   async refresh(ensure = () => {}) {
     await mkdir(this.filesDir, { recursive: true })
+    if (this.workspaceStorage) {
+      this.state = await this.workspaceStorage.load(this.file,() => buildSeed(new Date()),migrateState)
+      this.undo = this.workspaceStorage.history()
+      ensure()
+      return
+    }
     let info = null
     try {
       info = await stat(this.file)
@@ -95,11 +107,28 @@ export class Store {
       await this.persist(ensure)
       return
     }
-    this.state = migrateState(JSON.parse(await readFile(this.file, 'utf8')))
+    const serialized = await readFile(this.file, 'utf8')
+    const original = JSON.parse(serialized)
+    if (original.items.some(item => item.dramaPipeline && !item.dramaPipeline.assetsMigrated && item.videoProject)) {
+      const backup = join(this.root,'state.before-drama-assets.json')
+      const exists = await stat(backup).then(() => true,error => { if (error.code === 'ENOENT') return false; throw error })
+      if (!exists) {
+        const temp = backup + '.' + process.pid + '.tmp'
+        await writeFile(temp,serialized,{mode:0o600})
+        ensure()
+        await rename(temp,backup)
+      }
+    }
+    this.state = migrateState(original)
     this.mtimeMs = info.mtimeMs
   }
 
   async persist(ensure = () => {}, serialized) {
+    if (this.workspaceStorage) {
+      ensure()
+      this.workspaceStorage.save(this.state)
+      return
+    }
     const tmp = `${this.file}.${process.pid}.tmp`
     await writeFile(tmp, serialized ?? JSON.stringify(this.state))
     ensure()
@@ -146,7 +175,7 @@ export class Store {
    * @param {{undoable?: boolean}} [options]
    * @returns {Promise<any>} mutate 的返回值。
    */
-  mutate(label, mutate, { undoable = true } = {}) {
+  mutate(label, mutate, { undoable = true, onWorkspaceCommit } = {}) {
     return this.run(async ensure => {
       await this.refresh(ensure)
       const before = undoable ? JSON.stringify(this.state) : null
@@ -158,19 +187,23 @@ export class Store {
         // 什么都没改的操作不占撤销位，免得用户点撤销却没反应
         if (serialized !== before) entry = { label, before, after: serialized }
       }
-      await this.persist(ensure, serialized)
-      if (entry) { this.undo.push(entry); if (this.undo.length > MAX_UNDO) this.undo.shift() }
+      if(this.workspaceStorage) {ensure();this.workspaceStorage.save(this.state,entry,onWorkspaceCommit && (() => onWorkspaceCommit(result)));this.undo=this.workspaceStorage.history()}
+      else {
+        await this.persist(ensure, serialized)
+        if (entry) { this.undo.push(entry); if (this.undo.length > MAX_UNDO) this.undo.shift() }
+      }
       return result
     }).then(async result => { await this.notifySaved(); return result })
   }
 
   undoLast() {
     return this.run(async ensure => {
-      const entry = this.undo.at(-1)
-      if (!entry) return null
       await this.refresh(ensure)
+      const entry = this.workspaceStorage ? this.workspaceStorage.lastUndo() : this.undo.at(-1)
+      if (!entry) return null
       this.state = revertChange(JSON.parse(entry.before), JSON.parse(entry.after), this.state)
-      await this.persist(ensure)
+      if(this.workspaceStorage) {ensure();this.workspaceStorage.save(this.state,{removeId:entry.id})}
+      else await this.persist(ensure)
       this.undo.pop()
       return entry.label
     }).then(async result => { await this.notifySaved(); return result })

@@ -48,10 +48,11 @@ export function redactWorkflowRequestText(text, key) {
 
 async function canvasWorkspace(store, item) {
   if (!store.root || !/^[\w-]+$/.test(item.id)) return
-  const base = resolve(store.root,'toonflow','workspaces')
-  const dir = join(base,item.id)
-  const root = await realpath(dir).catch(e => { if (e.code === 'ENOENT') return null; throw e })
-  if (root && root === join(await realpath(base),item.id)) return root
+  for(const base of [resolve(store.root,'projects'),resolve(store.root,'toonflow','workspaces')]) {
+    const dir = join(base,item.id)
+    const root = await realpath(dir).catch(e => { if (e.code === 'ENOENT') return null; throw e })
+    if (root && root === join(await realpath(base),item.id)) return root
+  }
 }
 
 async function canvasOutputMaterial(root,item,canvasId,node,outputId,output) {
@@ -69,7 +70,7 @@ async function canvasOutputMaterial(root,item,canvasId,node,outputId,output) {
     bytes:info.size,mtimeMs:info.mtimeMs,preview:previewUrl({itemId:item.id,id}),file }
 }
 
-export async function pinSelectedCanvasMedia(store,item,target,nodes,kind,{editing = false,library = false,keepBinding = false,
+export async function pinSelectedCanvasMedia(store,item,target,nodes,kind,{editing = false,library = false,keepBinding = false,analysis = false,
   selectedKinds = [],includeVisuals = false} = {}) {
   const root = await canvasWorkspace(store,item)
   if (!root || await realpath(target.directory).catch(()=>null) !== root) throw invalid('找不到发起消息的项目画布。')
@@ -108,7 +109,7 @@ export async function pinSelectedCanvasMedia(store,item,target,nodes,kind,{editi
   const missing = selectedKinds.filter(type=>!unique.some(row=>row.kind === type))
   if (missing.length) throw invalid('选区缺少可用的' + missing.map(type=>({image:'图片',video:'视频',audio:'音频'})[type]).join('、') + '，请重新选择。')
   if (!unique.length) throw invalid('选区没有符合要求的素材，请重新选择。')
-  const issue = !library && referenceLimitError(unique,{requireDuration:false,requireVisual:!selectedKinds.includes('audio')})
+  const issue = !library && !analysis && referenceLimitError(unique,{requireDuration:false,requireVisual:!selectedKinds.includes('audio')})
   if (issue) throw invalid(issue)
   if (unique.some(row=>row.bytes > workflowFileLimit)) throw invalid('单个画布参考素材最多 100 MB。')
   if (keepBinding) return rows
@@ -127,7 +128,7 @@ export async function canvasMaterials(store, item, {exportsOnly = false, exactEx
     signal?.throwIfAborted()
     for (const entry of await readdir(join(root,folder),{withFileTypes:true})) {
       const name = join(folder,entry.name)
-      if (entry.isDirectory() && !entry.name.startsWith('.') && !['assets','deepoperation','node_modules'].includes(entry.name)) yield* documents(name)
+      if (entry.isDirectory() && !entry.name.startsWith('.') && !['assets','deepoperation','node_modules','项目文件夹'].includes(entry.name)) yield* documents(name)
       else if (entry.isFile() && /\.json$/i.test(name)) yield name
     }
   }

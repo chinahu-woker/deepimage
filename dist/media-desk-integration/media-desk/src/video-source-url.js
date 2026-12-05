@@ -11,8 +11,29 @@ export function bilibiliVideoUrl(raw) {
   return { id, page, url: `https://www.bilibili.com/video/${id}/${page > 1 ? `?p=${page}` : ''}` }
 }
 
+export function isBilibiliShortLink(raw) {
+  try {
+    const url = new URL(raw)
+    return url.origin === 'https://b23.tv' && !url.username && !url.password && /^\/[A-Za-z0-9]{2,64}\/?$/.test(url.pathname)
+  } catch { return false }
+}
+
+export function isBilibiliPlaybackUrl(raw) {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password) return false
+    if (url.hostname.endsWith('.mcdn.bilivideo.cn') && url.port === '8082') return true
+    if (url.hostname.endsWith('.edge.mountaintoys.cn') && url.port === '4483') return true
+    return !url.port && ['bilivideo.com', 'bilivideo.cn', 'hdslb.com'].some(domain => url.hostname.endsWith('.' + domain))
+  } catch { return false }
+}
+
 export function canonicalVideoMaterialUrl(raw) {
   if (!raw) return null
+  if (isDouyinShortLink(raw) || isBilibiliShortLink(raw)) {
+    const {origin, pathname} = new URL(raw)
+    return origin + pathname
+  }
   const douyin = douyinVideoUrl(raw)
   if (douyin) return douyin.url
   try { return bilibiliVideoUrl(raw).url } catch { return null }
@@ -28,7 +49,7 @@ export function scriptSourceUrl(raw) {
   try {
     const url = new URL(raw)
     if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        (isDouyinShortLink(raw) || /\.(?:mp4|webm|mov|m4v)$/i.test(url.pathname))) {
+        /\.(?:mp4|webm|mov|m4v)$/i.test(url.pathname)) {
       url.hash = ''
       return url.href
     }

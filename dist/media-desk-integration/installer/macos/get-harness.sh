@@ -14,10 +14,11 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-/usr/bin/curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 900 \
-    'https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg' -o "$stage/harness.dmg"
+resources=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+archive="$resources/dsh-macos-arm64.dmg"
+[ -f "$archive" ] || { echo '离线安装包不完整，缺少官方 Harness 磁盘映像。' >&2; exit 1; }
 mkdir "$mount"
-/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$stage/harness.dmg" >/dev/null
+/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$archive" >/dev/null
 mounted=1
 app="$stage/DeepSeek Harness.app"
 /usr/bin/ditto "$mount/DeepSeek Harness.app" "$app"

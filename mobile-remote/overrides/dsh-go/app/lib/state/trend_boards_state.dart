@@ -1,26 +1,52 @@
 import 'dart:async';
 
-import 'package:dsh_remote/dsh_remote.dart' show RemoteApiException;
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'relay_management_client.dart';
+import 'studio_account_state.dart';
 
-final trendBoardsProvider = FutureProvider.autoDispose.family<List<TrendBoard>, String>((ref, owner) async {
+final trendBoardsProvider = StreamProvider.autoDispose.family<List<TrendBoard>, String>((ref, owner) {
   final stop = Completer<void>();
+  final controller = StreamController<List<TrendBoard>>();
+  final boards = <TrendBoard>[];
+  final account = ref.read(studioAccountProvider.notifier);
+  final revision = account.sessionRevision;
+  bool current() =>
+      !stop.isCompleted &&
+      ref.mounted &&
+      account.sessionRevision == revision &&
+      ref.read(studioAccountProvider).value?.identity == owner;
   ref.onDispose(stop.complete);
-  try {
-    final data = await relayManagementRequest(ref, owner, workbenchTrendsPath, abortTrigger: stop.future);
-    final sources = data['sources'];
-    if (sources is! List) throw const FormatException('Invalid trend boards');
-    return [for (final source in sources) TrendBoard.parse(source)];
-  } catch (error) {
-    if (kDebugMode && !stop.isCompleted) {
-      final failure = error is RemoteApiException ? '${error.code}, HTTP ${error.status ?? '-'}' : error.runtimeType;
-      debugPrint('Trend boards fetch failed ($failure).');
+  Future<void> load() async {
+    try {
+      final data = await relayManagementRequest(
+        ref,
+        owner,
+        workbenchTrendsPath,
+        abortTrigger: stop.future,
+        onTrendSource: (source) {
+          if (!current()) return;
+          boards.add(TrendBoard.parse(source));
+          controller.add(List.unmodifiable(boards));
+        },
+      );
+      if (!current()) return;
+      if (data.containsKey('sources')) {
+        final sources = data['sources'];
+        if (sources is! List) throw const FormatException('Invalid trend boards');
+        controller.add([for (final source in sources) TrendBoard.parse(source)]);
+      } else if (boards.isEmpty) {
+        controller.add(const []);
+      }
+    } catch (error, stack) {
+      if (current()) controller.addError(error, stack);
+    } finally {
+      unawaited(controller.close());
     }
-    rethrow;
   }
+
+  unawaited(load());
+  return controller.stream;
 }, retry: (_, _) => null);
 
 enum TrendBoardStatus { ready, stale, error }

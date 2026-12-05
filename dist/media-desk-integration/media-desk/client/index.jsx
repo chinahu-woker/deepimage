@@ -2,9 +2,8 @@
 import React from 'react'
 import brandMark from '../../assets/do-mark.svg'
 import { ProjectHome } from './projects.jsx'
-import { ChatDock } from './chat.jsx'
 import { ContentView } from './content.jsx'
-import { captureFiles, captureUrl, dispatchOps, getDesk, loadDesk, setDesk, undo, useDesk, watchProduction } from './desk.js'
+import { captureFiles, captureUrl, dispatchOps, getDesk, loadDesk, request, setDesk, undo, useDesk, watchProduction } from './desk.js'
 import { InsightsView } from './insights.jsx'
 import { loadPublishingPlanningAccounts, PublishingAccountPlanning } from './planning.jsx'
 import { StyleView } from './style.jsx'
@@ -17,6 +16,7 @@ import { Dialog, FormDialog, Icon, IconButton, Toast } from './ui.jsx'
 import { CreativeSkillDraftDialog } from './creativeSkillDraft.jsx'
 import { CreativeBatchCanvas } from './creativeBatchCanvas.jsx'
 import { CreativeTasks, CreativeTasksButton, useCreativeTasks } from './creativeTasks.jsx'
+import { hideCanvasSessions } from './harness-workspace-list.js'
 import { Loading } from './loading.jsx'
 
 export { relayVideoInputs } from '../../src/video-pricing.js'
@@ -140,7 +140,6 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
   const loginReturn = useDesk(s => s.loginReturn)
   const isLogin = selectedView === 'login'
   const view = isLogin ? loginReturn?.view || 'home' : selectedView
-  const dockOpen = useDesk(s => s.dockOpen)
   const canUndo = useDesk(s => s.canUndo)
   const settingsOpen = useDesk(s => s.settingsOpen)
   const gatewayRequest = useDesk(s => s.gatewayRequest)
@@ -178,10 +177,6 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     setVisitedPanels(old => old.includes('tools') ? old : [...old, 'tools'])
     setDesk({ view: 'tools', focusId: null })
   }, [settingsOpen])
-  // 窗口窄的时候对话栏会盖住内容，默认收起，需要时再打开
-  React.useEffect(() => {
-    if (narrow) setDesk({ dockOpen: false })
-  }, [narrow])
   React.useEffect(() => {
     const el = rootRef.current
     if (!el) return undefined
@@ -201,16 +196,14 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     return () => window.removeEventListener('keydown', onKey)
   }, [canUndo])
 
-  // 工作区有自己的对话栏
+  // 创作 Agent 只在项目画布中显示。
   const focused = useDesk(s => Boolean(s.focusId))
   const creationHome = view === 'home' && !focused
   const creativeTasks = useCreativeTasks(ready && creationHome && !isLogin)
   const external = view === 'publish' || view === 'tools'
-  const allowDock = view !== 'home' && !focused && !external
-  const showDock = dockOpen && allowDock
   const Active = VIEWS[view]
   return (
-    <div className={`md-root ${narrow ? 'is-narrow' : ''} ${width < 780 ? 'is-compact' : ''} ${showDock && !isLogin ? 'has-dock' : ''}`} ref={rootRef}>
+    <div className={`md-root ${narrow ? 'is-narrow' : ''} ${width < 780 ? 'is-compact' : ''}`} ref={rootRef}>
       <style>{css}</style>
       <div className="md-ambient" aria-hidden="true" />
       {isLogin && OperationLogin ? <main className="md-login-panel"><OperationLogin loginRequest={gatewayRequest} onAuthenticated={finishLogin} /></main> : null}
@@ -229,13 +222,12 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
           {canUndo && !external ? <IconButton icon="undo" label={t('撤销上一步')} onClick={undo} /> : null}
           {ready && creationHome && !isLogin && <CreativeTasksButton open={creativeTasks.open} onClick={creativeTasks.launch} />}
           <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
-          {allowDock && !showDock ? <button type="button" className="md-open-dock" onClick={() => setDesk({ dockOpen: true })}><Icon name="chat" size={15} />{t('助手')}</button> : null}
         </header>
         <main className="md-content">
           {error ? (
-            <div className="md-page"><p className="md-muted">{t('工作台加载失败：{error}', { error })}</p><button type="button" className="md-btn" onClick={loadDesk}>{t('重试')}</button></div>
+            <div className="md-page"><p className="md-muted" role="alert">{t('工作台加载失败：{error}', { error })}</p><button type="button" className="md-btn" onClick={loadDesk}>{t('重试')}</button></div>
           ) : ready ? <>
-            <div className="md-project-route" hidden={view !== 'home'}><ProjectHome active={creationHome} /></div>
+            <div className="md-project-route" hidden={view !== 'home'}><ProjectHome /></div>
             {Active ? <Active key={view} publishing={publishing} SkillManager={SkillManager} /> : null}
             {(visitedPanels.includes('content') || view === 'content') ? <div className="md-retained-content" hidden={view !== 'content'}><ContentView publishing={publishing} PlatformPost={PlatformPost} /></div> : null}
             {PublishWorkspace && (visitedPanels.includes('publish') || view === 'publish') ? <div className="md-integrated-panel md-account-page" hidden={view !== 'publish'}>
@@ -251,7 +243,6 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
         {creativeTasks.open && <CreativeTasks onClose={creativeTasks.close} />}
       </div>
       <div className="md-retained-ui" hidden={isLogin}>
-        {ready && showDock ? <ChatDock /> : null}
         {ready ? <CaptureDialog /> : null}
         {publishingPlanning ? <PublishingAccountPlanning target={publishingPlanning} onClose={() => setPublishingPlanning(null)} /> : null}
         <FormDialog />
@@ -271,6 +262,9 @@ function PanelIcon({ size = 24 }) {
 export const inject = ['slots']
 
 export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing } = {}) {
+  ctx.inject(['sessions'], child => {
+    child.effect(() => hideCanvasSessions(child,signal => request('chat/owned-sessions',undefined,{signal})), 'deepOperation: scope canvas conversations')
+  })
   const DeskPanel = () => <Desk DefaultModels={DefaultModels} PublishWorkspace={PublishWorkspace} PlatformPost={PlatformPost} OperationTools={OperationTools} OperationLogin={OperationLogin} SkillManager={SkillManager} publishing={publishing} />
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, DeskPanel))
   // 侧栏的名字只在注册时读一次，换语言时重新注册

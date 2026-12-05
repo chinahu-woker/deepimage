@@ -1,10 +1,10 @@
 import React from 'react'
 import { getDesk, loadDesk, openProjectChat, request } from './desk.js'
 import { t } from './i18n.js'
-import { Dialog, Icon, IconButton } from './ui.jsx'
+import { Dialog, Icon } from './ui.jsx'
 
 const statusLabels = {
-  active:'进行中', approval:'待确认', attention:'需要处理', completed:'已完成', paused:'已暂停',
+  active:'进行中', approval:'待确认', attention:'需要处理', completed:'已完成', paused:'已暂停', abandoned:'已放弃',
 }
 const kindLabels = {
   video:'分镜视频', workflow:'工作流批次', images:'组图', audio:'音频制作任务', batch:'视频方案批次',
@@ -55,16 +55,30 @@ function useTaskOrigin(itemId,beforeNavigate,onOpened) {
 const laneLabels = {storyboard:'分镜策划',visuals:'视觉素材',shots:'镜头生成',audio:'配音与音轨',
   review:'成片复核',editing:'FreeCut 剪辑组',delivery:'成片与交付包'}
 
-function TaskRow({row,onOpen,opening}) {
+function TaskRow({row,onOpen,opening,onAbandon,targeted}) {
+  const [confirming,setConfirming]=React.useState(false)
+  const [saving,setSaving]=React.useState(false)
+  const [error,setError]=React.useState('')
+  const submitting=React.useRef(false)
+  const element=React.useRef(null)
+  React.useEffect(()=>{if(targeted){element.current?.scrollIntoView({block:'nearest'});element.current?.focus({preventScroll:true})}},[targeted])
+  async function abandon(){
+    if(submitting.current)return
+    submitting.current=true;setSaving(true);setError('')
+    try{await onAbandon(row);setConfirming(false)}
+    catch(failure){setError(failure.message)}
+    finally{submitting.current=false;setSaving(false)}
+  }
   const kind = t(kindLabels[row.kind])
   const label = row.status === 'active' && row.waitingForCanvas ? '等待原画布连接' : statusLabels[row.status]
   const meta = [row.project,row.title && kind,t(label),!row.lanes?.length && row.total > 1 && t('{ready}/{total} 已完成',{ready:row.done,total:row.total}),
     row.status !== 'active' && row.active && t('还有步骤在后台运行'),
     !row.title && row.at > 0 && new Date(row.at).toLocaleString()].filter(Boolean).join(' · ')
-  return <li>
+  return <li ref={element} tabIndex={targeted ? -1 : undefined} className={targeted ? 'md-task-target' : undefined}>
     <div className="md-delivery-summary md-creative-task-summary">
       <strong>{row.title || kind}</strong>
       <small className="md-muted">{meta}</small>
+      {row.taskId && <small className="md-muted">{[row.canvasId?.replace(/\.json$/i,''),row.model,row.canLocate===false && t('原节点不可定位')].filter(Boolean).join(' · ')}</small>}
       {row.error && <small className="md-msg-error">{row.error}</small>}
       {Boolean(row.lanes?.length) && <dl className="md-task-lanes" aria-label={t('创作环节')}>
         {row.lanes.map(lane=><div key={lane.kind} className={lane.status === 'attention' ? 'needs-attention' : undefined}>
@@ -74,7 +88,15 @@ function TaskRow({row,onOpen,opening}) {
         </div>)}
       </dl>}
     </div>
-    <button type="button" className="md-btn is-small" disabled={opening} onClick={()=>onOpen(row.destination)}>{t('查看原任务')}</button>
+    <div className="md-task-actions">
+      {onAbandon && row.canAbandon && (confirming ? <>
+        <small>{t('放弃后停止本地等待，保留已有素材。服务商可能已接单或扣费。')}</small>
+        <button type="button" className="md-btn is-small" disabled={saving} onClick={()=>setConfirming(false)}>{t('返回')}</button>
+        <button type="button" className="md-btn is-small" disabled={saving} onClick={abandon}>{t(saving?'正在放弃…':'确认放弃')}</button>
+      </> : <button type="button" className="md-btn is-small" onClick={()=>{setError('');setConfirming(true)}}>{t('放弃任务')}</button>)}
+      {row.canLocate!==false && !(confirming && row.canAbandon) && <button type="button" className="md-btn is-small" disabled={opening} onClick={()=>onOpen(row.destination)}>{t(row.taskId ? '定位节点' : '查看原任务')}</button>}
+      {error && <small className="md-msg-error" role="alert">{error}</small>}
+    </div>
   </li>
 }
 
@@ -94,11 +116,13 @@ export function CreativeTaskProgress({message,beforeNavigate}) {
   </section>
 }
 
-export function CreativeTasks({itemId,onClose,beforeNavigate}) {
+export function CreativeTasks({itemId,targetId,onClose,beforeNavigate}) {
   const [tasks,setTasks] = React.useState(null)
   const [query,setQuery] = React.useState('')
   const [status,setStatus] = React.useState('')
   const [refresh,setRefresh] = React.useState(0)
+  const [notice,setNotice]=React.useState('')
+  const sequence=React.useRef(0)
   const [readError,setReadError] = React.useState('')
   const {opening,navigationError,openOrigin} = useTaskOrigin(itemId,beforeNavigate,onClose)
   React.useEffect(()=>{
@@ -106,8 +130,9 @@ export function CreativeTasks({itemId,onClose,beforeNavigate}) {
     let timer
     async function read() {
       try {
-        const result = await request('chat/tasks')
-        if (live) { setTasks(result.tasks); setReadError('') }
+        const epoch=sequence.current
+        const result = await request('chat/tasks'+(itemId ? '?itemId='+encodeURIComponent(itemId) : ''))
+        if (live && epoch===sequence.current) { setTasks(result.tasks); setReadError('') }
       } catch (error) {
         if (live) setReadError(error.message)
         if (error.status === 403) return
@@ -116,13 +141,23 @@ export function CreativeTasks({itemId,onClose,beforeNavigate}) {
     }
     read()
     return ()=>{ live = false; clearTimeout(timer) }
-  },[refresh])
+  },[itemId,refresh])
+
+  async function abandon(row) {
+    const receipt=await request('chat/tasks/abandon',{itemId:row.destination.itemId,taskId:row.taskId})
+    sequence.current++
+    setTasks(rows=>rows.map(task=>task.id===row.id ? {...task,status:'abandoned',active:false,canAbandon:false,abandoned:true,error:''} : task))
+    setNotice(t('已放弃「{name}」',{name:row.title || t(kindLabels[row.kind])}))
+    window.dispatchEvent(new CustomEvent('studio:task-abandoned',{detail:receipt}))
+    setRefresh(value=>value+1)
+  }
+  React.useEffect(()=>{if(targetId){setQuery('');setStatus('')}},[targetId])
 
   const search = searchKey(query)
   const shown = (tasks || []).filter(row=>matchingStatus(row,status) && (!search ||
     searchKey([row.title,row.project,t(kindLabels[row.kind])].filter(Boolean).join(' ')).includes(search)))
   const initialLoading = tasks === null && !readError
-  return <Dialog title={t('创作任务')} onClose={onClose} width={680} sectioned>
+  return <Dialog title={t(itemId?'任务队列':'创作任务')} onClose={onClose} width={680} sectioned>
     <div className="md-delivery-filters">
       <input type="search" aria-label={t('搜索任务或项目')} placeholder={t('搜索任务或项目')} value={query} onChange={event=>setQuery(event.target.value)} />
       <select aria-label={t('任务状态')} value={status} onChange={event=>setStatus(event.target.value)}>
@@ -132,31 +167,38 @@ export function CreativeTasks({itemId,onClose,beforeNavigate}) {
       {readError && <button type="button" className="md-btn is-small" onClick={()=>setRefresh(value=>value+1)}>{t('重试')}</button>}
     </div>
     <div className="md-delivery-results" aria-busy={initialLoading}>
+      {notice && <p role="status">{notice}</p>}
       {initialLoading && <p className="md-muted" role="status">{t('正在读取创作任务…')}</p>}
       {readError && <p className="md-msg-error" role="alert">{t('创作任务更新失败（{error}）',{error:readError})}</p>}
       {navigationError && <p className="md-msg-error" role="alert">{navigationError}</p>}
       {tasks && !shown.length && <p className="md-muted" role="status">{t(tasks.length ? '没有符合条件的创作任务。' : '暂无创作任务。')}</p>}
-      <ul>{shown.map(row=><TaskRow key={row.id} row={row} opening={opening} onOpen={openOrigin} />)}</ul>
+      <ul>{shown.map(row=><TaskRow key={row.id} row={row} opening={opening} onOpen={openOrigin} onAbandon={abandon} targeted={Boolean(targetId && row.taskId===targetId)} />)}</ul>
     </div>
   </Dialog>
 }
 
-export function useCreativeTasks(active) {
+export function useCreativeTasks(active,itemId) {
   const [open,setOpen] = React.useState(false)
   const trigger = React.useRef(null)
+  const [targetId,setTargetId]=React.useState(null)
+  React.useEffect(()=>{
+    if(!active || !itemId)return
+    const show=event=>{if(event.detail?.projectId===itemId){setTargetId(event.detail.taskId);setOpen(true)}}
+    window.addEventListener('studio:open-task-queue',show)
+    return ()=>window.removeEventListener('studio:open-task-queue',show)
+  },[itemId,active])
   React.useEffect(()=>{ if (!active) setOpen(false) },[active])
-  const launch = event => { trigger.current = event.currentTarget; setOpen(true) }
+  const launch = event => { trigger.current = event.currentTarget; setTargetId(null); setOpen(true) }
   function close(restoreFocus) {
     setOpen(false)
     if (restoreFocus !== false) queueMicrotask(()=>trigger.current?.focus())
   }
-  return {open:active && open,launch,close}
+  return {open:active && open,launch,close,targetId}
 }
 
 export function CreativeTasksButton({compact,open,onClick}) {
-  const label = t('创作任务')
-  return compact ? <IconButton icon="clock" label={label} aria-haspopup="dialog" aria-expanded={open} onClick={onClick} />
-    : <button type="button" className="md-btn md-creative-tasks-trigger" aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label} onClick={onClick}>
+  const label=t(compact?'任务队列':'创作任务')
+  return <button type="button" className={'md-btn md-creative-tasks-trigger'+(compact?' is-small':'')} aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label} onClick={onClick}>
       <Icon name="clock" size={16} /><span>{label}</span>
     </button>
 }

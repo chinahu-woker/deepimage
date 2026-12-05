@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/brief_notice.dart';
 import '../common/do_page_loading.dart';
 import '../../l10n/l10n.dart';
 import '../../pets/pet_signals.dart' show petHeadroomProvider;
@@ -60,8 +61,6 @@ import 'widgets/command_row.dart';
 import 'widgets/notice_row.dart';
 import 'widgets/question_card.dart';
 import 'widgets/stream_motion.dart';
-import 'widgets/inline_activity_status.dart';
-import 'widgets/stream_row.dart' show StreamRowFrame;
 import 'widgets/tool_row.dart';
 import 'widgets/turn_failure_text.dart' show modelRefusalCodes;
 import 'widgets/turn_footnote.dart';
@@ -967,36 +966,9 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     }
     final s = showingPreview ? ChatState(items: widget.preview!, loading: false, syncing: true) : live;
     if (widget.restoring && s.items.isEmpty) {
-      final color = Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .38);
-      Widget bar(double width, double height) => FractionallySizedBox(
-        widthFactor: width,
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
-          child: SizedBox(height: height),
-        ),
-      );
-      return ExcludeSemantics(
-        key: const ValueKey('chat-history-loading'),
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(20, widget.topInset + 20, 20, 0),
-              child: Column(
-                children: [
-                  Align(alignment: AlignmentDirectional.centerEnd, child: bar(.47, 42)),
-                  const SizedBox(height: 24),
-                  for (final width in [.84, .92, .65])
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Align(alignment: AlignmentDirectional.centerStart, child: bar(width, 12)),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
+      return Padding(
+        padding: EdgeInsets.only(top: widget.topInset, bottom: widget.bottomInset),
+        child: const DoPageLoading(key: ValueKey('chat-history-loading'), blurBackdrop: false),
       );
     }
     _running = s.running;
@@ -1136,18 +1108,10 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
                                 constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
                                 child: Padding(
                                   padding: EdgeInsets.fromLTRB(shapes.gutter, 10, shapes.gutter, 4),
-                                  child: _studioProgress
-                                      ? StreamRowFrame(
-                                          child: InlineActivityStatus(
-                                            icon: const Icon(AppIcons.chat),
-                                            label: context.l10n.chatReplying,
-                                            active: true,
-                                          ),
-                                        )
-                                      : const Align(
-                                          alignment: AlignmentDirectional.centerStart,
-                                          child: DoLoadingMark(),
-                                        ),
+                                  child: const Align(
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: DoLoadingMark(),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1510,13 +1474,7 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
       toast(text, actionLabel: appL10n.chatReturnToOriginal, onAction: back);
       return;
     }
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(text),
-        persist: false,
-        action: SnackBarAction(label: appL10n.chatReturnToOriginal, onPressed: back),
-      ),
-    );
+    messenger?.showTopNotice(text, actionLabel: appL10n.chatReturnToOriginal, onAction: back);
   }
 
   /// 「子代理 · …」: that child's conversation, once the host lists it.

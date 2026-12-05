@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { ApiError } from './store.js'
 import { BUILTIN_TREND_SOURCES, MAX_TREND_SOURCES, trendSourcesSchema } from './managed-trends.js'
 
+import { InstallationStatistics } from './installation-statistics.js'
+
 export const configFields = {
   pushEnabled: z.boolean().default(false), apnsEnv: z.enum(['DEV','PRODUCT']).default('PRODUCT'),
   androidAppKey: z.string().regex(/^\d*$/).max(32).default(''), androidAppSecret: z.string().max(256).default(''),
@@ -43,7 +45,7 @@ export function openConfig(raw: string, key: Buffer): RelayAdminConfig {
     return relayConfigSchema.parse(JSON.parse(Buffer.concat([cipher.update(Buffer.from(data,'base64')),cipher.final()]).toString('utf8')))
   } catch {throw new ApiError('CONFIGURATION_LOCKED',503)}
 }
-export type RequestLog={requestId:string; at:string; method:string; route:string; status:number; code:string; durationMs:number}
+export type RequestLog={requestId:string; at:string; method:string; route:string; status:number; code:string; durationMs:number; ip?:string|null}
 export const reportSchema=z.object({
   id:z.string().uuid(),at:z.string().datetime(),source:z.enum(['flutter','platform','session']),errorType:z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/),code:z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/),
   stack:z.string().max(4096).refine(v=>v.split('\n').length<=12&&v.split('\n').every(line=>/^package:(?:dsh_app|flutter)\/[A-Za-z0-9_/.\-]{1,160}\.dart:\d{1,7}:\d{1,7}$/.test(line)||line==='')),
@@ -51,7 +53,7 @@ export const reportSchema=z.object({
 }).strict()
 export const reportsSchema=z.object({installId:z.string().uuid(),reports:z.array(reportSchema).min(1).max(8)}).strict()
 export type AppReport=z.infer<typeof reportSchema>&{owner:string;install:string;fingerprint:string;receivedAt:string;resolved:boolean}
-export type LogQuery={before?:number;status?:number;errors?:boolean;route?:string}
+export type LogQuery={before?:number;status?:number;errors?:boolean;ip?:string;route?:string}
 
 /** Database contains ciphertext for configuration and content-free diagnostics only. */
 export class AdminRepository {
@@ -59,7 +61,9 @@ export class AdminRepository {
   private reports: AppReport[]=[]
   private settings?:{revision:number;encrypted:string}
   private serial=0
-  constructor(private pool?:Pool,private key?:Buffer,private defaults:RelayAdminConfig=relayConfigSchema.parse({})){}
+  readonly installations:InstallationStatistics
+  analytics(before?:number){return this.installations.snapshot(this.logs,before)}
+  constructor(private pool?:Pool,private key?:Buffer,private defaults:RelayAdminConfig=relayConfigSchema.parse({})){this.installations=new InstallationStatistics(pool)}
   static memory(key?:Buffer){return new AdminRepository(undefined,key)}
   async initialize(){if(this.pool)await this.pool.query(`
     CREATE TABLE IF NOT EXISTS deepoperation_admin_config(id integer PRIMARY KEY CHECK(id=1),revision bigint NOT NULL,ciphertext text NOT NULL);
@@ -67,7 +71,7 @@ export class AdminRepository {
     CREATE INDEX IF NOT EXISTS deepoperation_relay_log_at ON deepoperation_relay_log(at DESC);
     CREATE TABLE IF NOT EXISTS deepoperation_app_error(id uuid PRIMARY KEY,owner text NOT NULL,install text NOT NULL,fingerprint varchar(64) NOT NULL,at timestamptz NOT NULL,received_at timestamptz NOT NULL,source varchar(16) NOT NULL,error_type varchar(64) NOT NULL,code varchar(80) NOT NULL,stack text NOT NULL,version varchar(64) NOT NULL,platform varchar(16) NOT NULL,resolved boolean NOT NULL DEFAULT false);
     CREATE INDEX IF NOT EXISTS deepoperation_app_error_fingerprint ON deepoperation_app_error(fingerprint,received_at DESC);
-    CREATE INDEX IF NOT EXISTS deepoperation_app_error_received ON deepoperation_app_error(received_at DESC);`)}
+    CREATE INDEX IF NOT EXISTS deepoperation_app_error_received ON deepoperation_app_error(received_at DESC);`);await this.installations.initialize()}
   get editable(){return Boolean(this.key)}
   async config(){
     const row=this.pool?(await this.pool.query('SELECT revision,ciphertext FROM deepoperation_admin_config WHERE id=1')).rows[0]:this.settings&&{revision:this.settings.revision,ciphertext:this.settings.encrypted}
@@ -109,12 +113,12 @@ export class AdminRepository {
     return this.publicConfig()
   }
   async appendLog(log:RequestLog){
-    if(this.pool)await this.pool.query('INSERT INTO deepoperation_relay_log(request_id,at,method,route,status,code,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7)',[log.requestId,log.at,log.method,log.route,log.status,log.code,log.durationMs])
+    if(this.pool)await this.pool.query('INSERT INTO deepoperation_relay_log(request_id,at,method,route,status,code,duration_ms,ip) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.requestId,log.at,log.method,log.route,log.status,log.code,log.durationMs,log.ip??null])
     else{this.logs.unshift({...log,id:++this.serial});this.logs.length=Math.min(this.logs.length,2000)}
   }
   async listLogs(query:LogQuery={}){
-    if(!this.pool)return {items:this.logs.filter(r=>(!query.before||r.id<query.before)&&(!query.status||r.status===query.status)&&(!query.errors||r.status>=400)&&(!query.route||r.route.includes(query.route))).slice(0,50)}
-    const {rows}=await this.pool.query(`SELECT id,request_id AS "requestId",at,method,route,status,code,duration_ms AS "durationMs" FROM deepoperation_relay_log WHERE ($1::bigint IS NULL OR id<$1) AND ($2::int IS NULL OR status=$2) AND (NOT $3::boolean OR status>=400) AND ($4='' OR route LIKE '%'||$4||'%') ORDER BY id DESC LIMIT 50`,[query.before??null,query.status??null,query.errors??false,query.route??''])
+    if(!this.pool)return {items:this.logs.filter(r=>(!query.ip||r.ip===query.ip)&&(!query.before||r.id<query.before)&&(!query.status||r.status===query.status)&&(!query.errors||r.status>=400)&&(!query.route||r.route.includes(query.route))).slice(0,50)}
+    const {rows}=await this.pool.query(`SELECT host(ip) AS ip,id,request_id AS "requestId",at,method,route,status,code,duration_ms AS "durationMs" FROM deepoperation_relay_log WHERE ($1::bigint IS NULL OR id<$1) AND ($2::int IS NULL OR status=$2) AND (NOT $3::boolean OR status>=400) AND ($4='' OR route LIKE '%'||$4||'%') AND ($5::inet IS NULL OR ip=$5::inet) ORDER BY id DESC LIMIT 50`,[query.before??null,query.status??null,query.errors??false,query.route??'',query.ip??null])
     return {items:rows}
   }
   async ingest(owner:string,input:z.infer<typeof reportsSchema>){

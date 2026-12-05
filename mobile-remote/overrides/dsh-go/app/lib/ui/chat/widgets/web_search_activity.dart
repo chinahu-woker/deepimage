@@ -1,3 +1,4 @@
+import '../../common/brief_notice.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -125,60 +126,8 @@ class WebSearchLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final fill = colors.onSurface.withValues(alpha: .10);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 6,
-      children: [
-        if (query.isNotEmpty)
-          Text(query, maxLines: 4, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
-        ExcludeSemantics(
-          child: Column(
-            spacing: 6,
-            children: [
-              for (final width in [.84, .70])
-                Material(
-                  color: colors.surfaceContainerLow,
-                  shape: _sourceCardShape(colors),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                    child: Row(
-                      spacing: 9,
-                      children: [
-                        SizedBox.square(
-                          dimension: 24,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(color: fill, shape: BoxShape.circle),
-                          ),
-                        ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: 6,
-                            children: [
-                              for (final (fraction, height) in [(width, 9.0), (.40, 6.0)])
-                                FractionallySizedBox(
-                                  widthFactor: fraction,
-                                  child: SizedBox(
-                                    height: height,
-                                    child: DecoratedBox(
-                                      decoration: ShapeDecoration(color: fill, shape: const StadiumBorder()),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
+    if (query.isEmpty) return const SizedBox.shrink();
+    return Text(query, maxLines: 4, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall);
   }
 }
 
@@ -198,7 +147,7 @@ class _SourceCard extends StatelessWidget {
       // The platform can reject an otherwise valid URL.
     }
     if (!opened && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.studioSearchLinkFailed)));
+      ScaffoldMessenger.of(context).showTopNotice(context.l10n.studioSearchLinkFailed);
     }
   }
 

@@ -15,21 +15,26 @@ const responses = {
 }
 let accountId = 43, failMedia = true
 const scope = {
-  newApiBase: 'https://token.aikna.cn', Set, Number, String, Error, Array, Object, Promise,
+  crypto: require('node:crypto'), structuredClone, newApiBase: 'https://token.aikna.cn', Set, Number, String, Error, Array, Object, Promise,
   newApiSession: null,
   newApiRequest: async route => route === '/api/user/self' ? { data: { id: accountId } } : responses[route],
   defaults: () => ({}), newApiAccount: user => ({ id: user.id }),
 }
-vm.runInNewContext(source.slice(start, end) + '\nglobalThis.configureNewApi = configureNewApi; globalThis.syncExistingChat = syncExistingChat', scope)
+vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname, '../shared/chat-compaction-policy.js'), 'utf8').replace('export function', 'function'), scope)
+vm.runInNewContext(source.slice(start, end) + '\nglobalThis.configureNewApi = configureNewApi', scope)
 let modelRevision = 1
-const providers = { 'deepimage-newapi-42-chat': { api: 'openai-completions', baseURL: 'https://token.aikna.cn/v1', apiKeyEnv: 'DEEPIMAGE_NEWAPI_42', models: [{ id: 'old-chat' }] }, untouched: { apiKeyEnv: 'CUSTOM' } }
+let providers = { 'deepimage-newapi-42-chat': { api: 'openai-completions', baseURL: 'https://token.aikna.cn/v1', apiKeyEnv: 'DEEPIMAGE_NEWAPI_42', models: [{ id: 'old-chat' }] }, untouched: { apiKeyEnv: 'CUSTOM' } }
+let storedProviders = providers
 const modelForm = {
-  getSnapshot: () => ({ status: 'ready', writable: true, revision: modelRevision, value: { providers } }),
+  getSnapshot: () => ({ status: 'ready', writable: true, revision: modelRevision, value: { providers }, user: { providers: storedProviders } }),
   async mutate(ops, rev) {
     if (rev !== modelRevision) return false
     for (const op of ops) {
-      if (op.op === 'unset') delete providers[op.path[1]]
-      else providers[op.path[1]] = { defaultInput: ['text'], headers: {}, ...op.value }
+      if (op.path.length === 1) {
+        storedProviders = structuredClone(op.value)
+        providers = Object.fromEntries(Object.entries(op.value).map(([id, row]) => [id, { defaultInput: ['text'], headers: {}, ...row }]))
+      } else if (op.op === 'unset') { delete providers[op.path[1]]; delete storedProviders[op.path[1]] }
+      else { storedProviders[op.path[1]] = structuredClone(op.value); providers[op.path[1]] = { defaultInput: ['text'], headers: {}, ...op.value } }
     }
     modelRevision++; return true
   },
@@ -65,11 +70,13 @@ const credentials = { async set() { return { ok: true } } }
   failMedia = false
   await scope.configureNewApi({ access_token: 'a', access_expires_at: 9999999999, user: { id: 43 } }, form, credentials, modelForm)
   assert.equal(account.id, 43)
+  assert.equal(providers.untouched, undefined)
+  assert.equal(providers['deepimage-newapi-42-chat'], undefined)
   assert.deepEqual(providers['deepimage-newapi-43-chat'].headers, {})
   assert.equal(providers['deepimage-newapi-43-chat'].apiKeyEnv, 'DEEPIMAGE_NEWAPI_43')
   accountId = 42
   await scope.configureNewApi({ access_token: 'a', access_expires_at: 9999999999, user: { id: 42 } }, form, credentials, modelForm)
-  await scope.syncExistingChat({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm)
+  await scope.configureNewApi({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm, 42)
   assert.equal(originalImage.endpoint, 'https://custom.example/image')
   assert.equal(originalImage.requestBody.custom, true)
   assert.equal(account.chatRoutesManaged, true)
@@ -80,7 +87,7 @@ const credentials = { async set() { return { ok: true } } }
   assert.deepEqual(Array.from(synced.input), ['text', 'image'])
   responses['/api/pricing'].data[0] = { model_name: 'chat', supported_endpoint_types: ['openai'], tags: 'deepimage.context_window=65536,deepimage.max_output_tokens=4096,deepimage.input=text' }
   responses['/v1/models'].data[0] = { id: 'chat' }
-  await scope.syncExistingChat({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm)
+  await scope.configureNewApi({ access_token: 'a', user: { id: 42 } }, form, credentials, modelForm, 42)
   const tagSynced = providers['deepimage-newapi-42-chat'].models[0]
   assert.equal(tagSynced.contextWindow, 65536)
   assert.equal(tagSynced.maxTokens, 4096)

@@ -11,11 +11,16 @@ export async function textCatalog(ctx, settings, account) {
   const llm = ctx.get('llm')
   if (!llm) throw new Error('工作台文字模型服务不可用。')
   const chosen = currentTextRoute(ctx, (await settings.readRaw()).modelDefaults?.text || defaultSelection(ctx))
-  const providers = await llm.listProviders()
+  const synced = account?.modelSyncId
+  const configured = synced && ctx.get('settings')?.describe?.({ redactSecrets: true })?.find(form => form.ns === 'llm-pi-ai')?.value?.providers
+  const allowed = synced && (configured
+    ? new Map(Object.entries(configured).map(([id, profile]) => [id, new Set((profile.models || []).map(model => model.id))]))
+    : new Map())
+  const providers = (await llm.listProviders()).filter(provider => !allowed || allowed.has(provider.id))
   const results = await Promise.allSettled(providers.map(async provider => ({ provider, models: await llm.listModels(provider.id) })))
   const catalogs = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
   if (providers.length && !catalogs.length) throw new Error('无法读取任何文字模型服务商，请检查工作台模型配置和连接。')
-  const rows = catalogs.flatMap(({ provider, models }) => models.filter(model => !model.inputModalities || model.inputModalities.includes('text')).map(model => {
+  const rows = catalogs.flatMap(({ provider, models }) => models.filter(model => (!allowed || allowed.get(provider.id)?.has(model.id)) && (!model.inputModalities || model.inputModalities.includes('text'))).map(model => {
     const managed = account && ['chat', 'responses', 'anthropic', 'gemini'].some(kind => provider.id === `deepimage-newapi-${account.id}-${kind}`)
     const details = managed && account.modelDetails?.[model.id]
     return {

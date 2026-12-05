@@ -12,6 +12,7 @@ import 'companion/companion_residency.dart' show companionResidencyProvider;
 import 'pets/pet_overlay_bridge.dart' show petOverlayBridgeProvider;
 import 'l10n/l10n.dart';
 import 'performance/performance_state.dart';
+import 'runtime/local_background_work.dart';
 import 'performance/refresh_rate.dart';
 import 'state/app_info.dart';
 import 'notify/announcement_push.dart';
@@ -29,6 +30,7 @@ import 'ui/shell/root_gate.dart';
 import 'ui/theme/theme.dart';
 import 'ui_config/ui_config_state.dart';
 import 'usage/usage_stats.dart';
+import 'usage/installation_statistics.dart';
 
 class DshApp extends ConsumerStatefulWidget {
   const DshApp({super.key, this.home});
@@ -80,7 +82,11 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     ref.read(tileStyleProvider);
     // Anonymous usage statistics live as long as the app, in either 界面
     // (release builds: today is noted, and earlier days go out).
-    ref.read(usageStatsProvider);
+    if (AppInfo.deepOperationRelay) {
+      ref.read(installationConsent.notifier).setForeground(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
+    } else {
+      ref.read(usageStatsProvider);
+    }
     // 公测版: the star prompt counts time in front from launch, in either 界面.
     if (ref.read(starPromptGateProvider)) ref.read(starPromptProvider);
     // 伙伴小屋: her invitation ledger is read now, so it is known before the room opens.
@@ -96,6 +102,13 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (AppInfo.deepOperationRelay) {
+      ref.read(installationConsent.notifier).setForeground(state == AppLifecycleState.resumed);
+    }
   }
 
   /// 跟随系统: the system language changed while the app was open.
@@ -194,6 +207,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!AppInfo.remoteOnly || AppInfo.studioLocalRuntime) ref.watch(localBackgroundWorkProvider);
     ref.watch(companionAlwaysOnOwnerProvider);
     if (ref.watch(companionResidencyProvider).enabled) ref.watch(petOverlayBridgeProvider);
     // 刷新率设置改动时告诉原生;setMode 对同一个值不做任何事。

@@ -1,26 +1,48 @@
+import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import { ffprobePath, openFilmEnv, prepareMediaTools } from './openfilm-runtime.js'
 
+const exec = promisify(execFile)
 const sameModel = (a, b) => a.providerId === b.providerId && a.modelId === b.modelId
 const imageNodeType = 'remote-imageGenerationNode'
 const VIDEO_REF_LIMIT_BYTES = 24 * 1024 * 1024
+const VIDEO_REF_LIMIT_SECONDS = 15
 
-async function fileExceedsVideoLimit(store, target, pathOrSrc) {
+async function fileExceedsVideoLimit(store, target, pathOrSrc, signal) {
   if (typeof pathOrSrc !== 'string' || !pathOrSrc) return false
   const candidates = []
   if (store?.filesDir) candidates.push(join(store.filesDir, basename(pathOrSrc)))
-  if (target?.directory) candidates.push(resolve(target.directory, pathOrSrc))
+  if (target?.directory) {
+    const root = resolve(target.directory), file = resolve(root, pathOrSrc)
+    // 仅检查项目目录内的文件，拒绝绝对路径和 .. 越界。
+    if (file.startsWith(root + sep)) candidates.push(file)
+  }
   for (const file of candidates) {
     const info = await stat(file).catch(() => null)
-    if (info?.size > VIDEO_REF_LIMIT_BYTES) return true
+    if (!info?.isFile()) continue
+    if (info.size > VIDEO_REF_LIMIT_BYTES) return true
+    try {
+      await prepareMediaTools()
+      const probeSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000)
+      const { stdout } = await exec(ffprobePath, [
+        '-v', 'error', '-protocol_whitelist', 'file',
+        '-show_entries', 'format=duration:stream=duration',
+        '-of', 'json', file,
+      ], { env: openFilmEnv(), signal: probeSignal, timeout: 8_000, windowsHide: true })
+      const parsed = JSON.parse(stdout || '{}')
+      const duration = Number(parsed.format?.duration || parsed.streams?.[0]?.duration || 0)
+      if (duration > VIDEO_REF_LIMIT_SECONDS) return true
+    } catch { /* Non-fatal if ffprobe cannot inspect non-standard container. */ }
   }
   return false
 }
 
 export async function prepareShotVideo({ bridge, target, store, item, index, nodeId, signal, instruction, lockedModel, imageModel, checkPrerequisite, requireProjectOutput, receipts }) {
-  const node = async (id, name, args = {}) => (await bridge.call('nodeTools', { nodeId:id, name:'node:' + name, args }, target))?.details
-  const call = async (name, args) => (await bridge.call(name, args, target))?.details
+  const node = async (id, name, args = {}) => (await bridge.call('nodeTools', { nodeId:id, name:'node:' + name, args }, target, { signal }))?.details
+  const call = async (name, args) => (await bridge.call(name, args, target, { signal }))?.details
   let details = await node(nodeId, 'getConfig')
   const shot = item.videoProject.shots[index]
   let config = details?.config
@@ -31,8 +53,11 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
   }
   const other = config.other
   if (config.providerId === 'deepoperation') {
+    const briefTitle = (item.title || '').trim()
+    const briefBody = (item.body || '').trim()
+    const sourceText = !briefTitle ? briefBody : !briefBody || briefBody === briefTitle || briefBody.startsWith(briefTitle + '\n') ? (briefBody || briefTitle) : `${briefTitle}\n\n${briefBody}`
     const binding = { itemId:item.id, index, expectedPrompt:shot.prompt || shot.visual, expectedRatio:item.videoProject.ratio,
-      expectedDuration:shot.seconds, sourceText:[item.title, item.body].filter(Boolean).join('\n\n'),
+      expectedDuration:shot.seconds, sourceText,
       ...(shot.storyboardKey && {expectedShotKey:shot.storyboardKey}) }
     if (other?.itemId && (other.itemId !== item.id || Number(other.index) !== index)) throw new Error('视频节点已绑定其他分镜。')
     if (Object.keys(binding).some(key => other?.[key] !== binding[key])) {
@@ -55,7 +80,7 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
     if (edges.length) {
       const oversizedSources = new Set()
       for (const [src, srcNodeId] of Object.entries(item.videoProject?.toonflow?.materialVideoNodes || {})) {
-        if (edges.some(edge => edge.source === srcNodeId) && await fileExceedsVideoLimit(store, target, src)) {
+        if (edges.some(edge => edge.source === srcNodeId) && await fileExceedsVideoLimit(store, target, src, signal)) {
           oversizedSources.add(srcNodeId)
         }
       }
@@ -64,7 +89,7 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
       for (let i = 0; i < (live?.input?.videos || []).length; i++) {
         const video = live.input.videos[i]
         const origin = videoOrigins[i]
-        if (origin?.source && await fileExceedsVideoLimit(store, target, video?.path)) {
+        if (origin?.source && await fileExceedsVideoLimit(store, target, video?.path, signal)) {
           oversizedSources.add(origin.source)
         }
       }
@@ -73,7 +98,7 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
         await call('deleteEdges', { edgeIds: toRemove })
         details = await node(nodeId, 'getConfig')
         config = details?.config || config
-        receipts?.push({ kind: 'workspace', target: 'canvas', canvasId: target.canvasId, nodeId, text: '已自动断开第 ' + (index + 1) + ' 镜超过 24 MB 的原片连线' })
+        receipts?.push({ kind: 'workspace', target: 'canvas', canvasId: target.canvasId, nodeId, text: '已自动断开第 ' + (index + 1) + ' 镜超过 24 MB 或 15 秒的原片连线' })
       }
     }
   }
@@ -113,7 +138,7 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
       if (kind === 'image' && imageModel) await node(id, 'setConfig', { providerId:'deepoperation', modelId:imageModel })
       await node(id, action)
     }
-    receipts.push({ kind:'workspace', target:'canvas', canvasId:target.canvasId, nodeId:id, text:'查看' + label })
+    receipts?.push({ kind:'workspace', target:'canvas', canvasId:target.canvasId, nodeId:id, text:'查看' + label })
     const deadline = Date.now() + 15 * 60_000
     while (!ready()) {
       status = await read()
@@ -158,5 +183,5 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
   const applied = await node(nodeId, 'setConfig', { providerId:route.providerId, modelId:route.modelId, resolution:route.resolution,
     ratio:config.ratio, duration:config.duration, mode:route.mode })
   if (applied?.modeError) throw new Error(applied.modeError)
-  if (!sameModel(route, config)) receipts.push({ kind:'workspace', target:'canvas', canvasId:target.canvasId, nodeId, text:'第 ' + (index + 1) + ' 镜使用 ' + (route.label || route.modelId) })
+  if (!sameModel(route, config)) receipts?.push({ kind:'workspace', target:'canvas', canvasId:target.canvasId, nodeId, text:'第 ' + (index + 1) + ' 镜使用 ' + (route.label || route.modelId) })
 }

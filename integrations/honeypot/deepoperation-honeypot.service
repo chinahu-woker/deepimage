@@ -1,0 +1,18 @@
+[Unit]
+Description=deepOperation NewAPI Deception Honeypot & Forensic Evidence Collector
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env node /opt/deepoperation-honeypot/server.mjs
+WorkingDirectory=/opt/deepoperation-honeypot
+Environment=HONEYPOT_HOST=127.0.0.1
+Environment=HONEYPOT_PORT=14099
+Environment=HONEYPOT_LOG_DIR=/var/log/deepoperation-honeypot
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

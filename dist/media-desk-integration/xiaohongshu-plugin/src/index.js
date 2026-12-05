@@ -1,3 +1,4 @@
+import { registerToolSkills } from '../../src/tool-skills.js'
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
@@ -19,6 +20,10 @@ export function apply(ctx) {
   ctx.inject(['settings'], child => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
     child.inject(['tools'], tools => {
+      const register = registerToolSkills(tools, 'read_publishing_skill', {
+        xiaohongshu: { primary: 'save_xiaohongshu_draft', label: '小红书草稿、发布与互动', guide: 'For a request to create a Xiaohongshu note or posting task, compose a suitable title and body; keep the title within 20 Chinese characters (ASCII characters count as half). Unless the user asks for a text-only draft, call generate_image before saving; pass its real imageUrl or the exact JSON image attachment reference from the tool result to save_xiaohongshu_draft. For a request to publish or schedule, call list_xiaohongshu_accounts before saving: use the explicitly named account, or use the sole account if only one exists. If multiple accounts are ambiguous, ask which account to use; never guess. If no account is available, tell the user to add and log in to one. Only when the user explicitly requests publication or scheduling of this note, call publish_xiaohongshu_draft with the saved draft ID and the requested future time including timezone if applicable. A request to publish is not merely a request to prepare a draft. For search, recommendations, details, user profiles, videos, notifications, comments, replies, likes and favorites, discover the integrated upstream tools via xiaohongshu_mcp_capabilities and invoke them with xiaohongshu_mcp_call. Never send comments, replies, reactions, posts or delete sessions unless the user specifically requests that action. Do not automatically retry a timed-out or uncertain publishing or interaction request because it may already have taken effect. Never claim publication was confirmed when the tool only reports submission. If image generation fails, report the failure rather than inventing an image.' },
+        douyin: { primary: 'save_douyin_draft', label: '抖音草稿、发布与排期', guide: 'For Douyin post requests, call list_douyin_accounts and use the named account or the sole account; ask when ambiguous. For image posts use generate_image when requested and pass the exact image attachment reference into save_douyin_draft. For video use the exact user-provided or generated local video file path; never invent a media path. Save with save_douyin_draft; only call publish_douyin_draft when the user explicitly requests publication, passing scheduledAt with timezone when scheduling. Scheduled tasks require Harness running. An unknown result only means the publish operation was attempted, not that a request was accepted or a post was published. A blocked retry does not prove success. Never create a duplicate draft to retry an uncertain result; ask the user to check the creator center and resolve the original task. Douyin login is in the workspace.' },
+      })
       const saveDraft = defineTool({
         name: 'save_xiaohongshu_draft',
         description: 'Save a composed Xiaohongshu note as a draft in the Xiaohongshu workspace. Generate the requested image with generate_image first and pass its returned imageUrl or JSON-serialized attachment reference. This only saves a draft; it does not publish.',
@@ -67,8 +72,8 @@ export function apply(ctx) {
           }
         },
       })
-      tools.tools.register(saveDraft)
-      tools.tools.register(defineTool({
+      register('xiaohongshu', saveDraft)
+      register('xiaohongshu', defineTool({
         name: 'list_xiaohongshu_accounts',
         description: 'List Xiaohongshu workspace account labels and IDs. For a publishing request, select the account explicitly named by the user; if exactly one account exists, use it; if multiple accounts are ambiguous, ask the user. A label does not itself prove an active login.',
         parameters: {},
@@ -76,12 +81,12 @@ export function apply(ctx) {
         async execute() { return JSON.stringify((tools.settings.describe().find(item => item.ns === 'xiaohongshu-workspace')?.value?.accounts || []).map(({ id, name, handle }) => ({ id, name, handle }))) },
       }))
       tools.inject(['xiaohongshuPublisher'], child => {
-        child.tools.register(defineTool({
+        register('douyin', defineTool({
           name: 'list_douyin_accounts', description: 'List configured Douyin account labels and IDs. An account label does not prove an active session.', parameters: {},
           output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
           async execute() { return JSON.stringify(child.settings.describe().find(item => item.ns === 'xiaohongshu-workspace')?.value?.douyinAccounts || []) },
-        }))
-        child.tools.register(defineTool({
+        }), child)
+        register('douyin', defineTool({
           name: 'save_douyin_draft', description: 'Save a Douyin image or video post in the workspace. Media paths must be absolute local paths provided or produced for this request. For a generated image, use its exact JSON attachment reference. This does not publish.',
           parameters: {
             accountId: { type: 'string', required: true, description: 'Account ID from list_douyin_accounts.' }, kind: { type: 'string', required: true, description: 'image or video.' },
@@ -102,22 +107,22 @@ export function apply(ctx) {
               catch (error) { if (error?.code !== 'SETTINGS_CONFLICT' || attempt === 3) throw error }
             }
           },
-        }))
-        child.tools.register(defineTool({
+        }), child)
+        register('douyin', defineTool({
           name: 'publish_douyin_draft', description: 'Publish or schedule the specified saved Douyin draft once, only when the user explicitly requests publication. Scheduled tasks require Harness running. Never retry an uncertain result automatically.',
           parameters: { postId: { type: 'string', required: true, description: 'Draft ID returned by save_douyin_draft.' }, scheduledAt: { type: 'string', description: 'Optional future ISO 8601 time including timezone; omit for immediate publication.' } }, timeoutMs: 600000,
           output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
           async execute(args) { return (args.scheduledAt ? await child.xiaohongshuPublisher.scheduleDouyin(args.postId, args.scheduledAt) : await child.xiaohongshuPublisher.publishDouyin(args.postId)).message },
-        }))
-        child.tools.register(defineTool({
+        }), child)
+        register('xiaohongshu', defineTool({
           name: 'xiaohongshu_mcp_capabilities',
           description: 'Discover all tools and input schemas provided by the integrated xiaohongshu-mcp for the specified account. Use list_xiaohongshu_accounts to find its ID.',
           parameters: { accountId: { type: 'string', required: true, description: 'Existing account ID.' } },
           timeoutMs: 300000,
           output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
           async execute(args) { return JSON.stringify(await child.xiaohongshuPublisher.capabilities(args.accountId)) },
-        }))
-        child.tools.register(defineTool({
+        }), child)
+        register('xiaohongshu', defineTool({
           name: 'xiaohongshu_mcp_call',
           description: 'Call an integrated xiaohongshu-mcp tool using its discovered name and JSON arguments for a selected account. Publishing, commenting, replies, likes, favorites and deleting login data change the user account: perform them only when the user requests the specific action. Use the workspace for QR login.',
           parameters: {
@@ -132,8 +137,8 @@ export function apply(ctx) {
             try { input = JSON.parse(args.argumentsJson) } catch { throw new Error('工具参数必须是有效的 JSON 对象。') }
             return JSON.stringify(await child.xiaohongshuPublisher.invoke(args.accountId, args.toolName, input))
           },
-        }))
-        child.tools.register(defineTool({
+        }), child)
+        register('xiaohongshu', defineTool({
           name: 'publish_xiaohongshu_draft',
           description: 'Publish a saved Xiaohongshu draft now, or schedule it for a future time. Call only when the user explicitly asks to publish or schedule this specific note. The draft must have a selected account and image. Scheduled tasks run while Harness is running.',
           parameters: {
@@ -146,15 +151,7 @@ export function apply(ctx) {
             const result = args.scheduledAt ? await child.xiaohongshuPublisher.schedule(args.postId, args.scheduledAt) : await child.xiaohongshuPublisher.publish(args.postId)
             return result.message
           },
-        }))
-      })
-      tools.inject(['systemPrompt'], prompt => {
-        prompt.systemPrompt.section({ name: 'douyin:draft-workflow', order: 3110, text: () => 'For Douyin post requests, call list_douyin_accounts and use the named account or the sole account; ask when ambiguous. For image posts use generate_image when requested and pass the exact image attachment reference into save_douyin_draft. For video use the exact user-provided or generated local video file path; never invent a media path. Save with save_douyin_draft; only call publish_douyin_draft when the user explicitly requests publication, passing scheduledAt with timezone when scheduling. Scheduled tasks require Harness running. An unknown result only means the publish operation was attempted, not that a request was accepted or a post was published. A blocked retry does not prove success. Never create a duplicate draft to retry an uncertain result; ask the user to check the creator center and resolve the original task. Douyin login is in the workspace.' })
-        prompt.systemPrompt.section({
-          name: 'xiaohongshu:draft-workflow', order: 3100,
-          text: ({ scope }) => prompt.tools.get('save_xiaohongshu_draft', scope) === saveDraft
-            ? 'For a request to create a Xiaohongshu note or posting task, compose a suitable title and body; keep the title within 20 Chinese characters (ASCII characters count as half). Unless the user asks for a text-only draft, call generate_image before saving; pass its real imageUrl or the exact JSON image attachment reference from the tool result to save_xiaohongshu_draft. For a request to publish or schedule, call list_xiaohongshu_accounts before saving: use the explicitly named account, or use the sole account if only one exists. If multiple accounts are ambiguous, ask which account to use; never guess. If no account is available, tell the user to add and log in to one. Only when the user explicitly requests publication or scheduling of this note, call publish_xiaohongshu_draft with the saved draft ID and the requested future time including timezone if applicable. A request to publish is not merely a request to prepare a draft. For search, recommendations, details, user profiles, videos, notifications, comments, replies, likes and favorites, discover the integrated upstream tools via xiaohongshu_mcp_capabilities and invoke them with xiaohongshu_mcp_call. Never send comments, replies, reactions, posts or delete sessions unless the user specifically requests that action. Do not automatically retry a timed-out or uncertain publishing or interaction request because it may already have taken effect. Never claim publication was confirmed when the tool only reports submission. If image generation fails, report the failure rather than inventing an image.' : '',
-        })
+        }), child)
       })
     })
   })

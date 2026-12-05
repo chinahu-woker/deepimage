@@ -1,0 +1,21 @@
+{
+  "harness": "0.2.2-rc.5",
+  "pluginHook": true,
+  "nativeCordisServiceProxy": true,
+  "nativeSummarizer": true,
+  "realContextWindow": 1000000,
+  "newThreshold": 65536,
+  "retainedTokens": 16384,
+  "summaryOutputCap": 4096,
+  "syntheticBeforeTokens": 507982,
+  "syntheticAfterTokens": 18297,
+  "nativeCompactionCommitted": true,
+  "originalEventsUnchanged": true,
+  "currentInstructionPreserved": true,
+  "pendingToolCallPreserved": true,
+  "mainReasoningAndOutputUnchanged": true,
+  "livePolicyUpdateDidNotInterruptSummary": true,
+  "sharedNativeConfigUnchanged": true,
+  "liveProfilesEdited": false,
+  "providerRequestsMade": 0
+}

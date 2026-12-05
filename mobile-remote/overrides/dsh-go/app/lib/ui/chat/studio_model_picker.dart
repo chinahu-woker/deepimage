@@ -169,9 +169,6 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
         .where((e) => e.selectable && e.model.id == widget.selection?.model && e.group.id == widget.selection?.provider)
         .firstOrNull;
     final efforts = widget.selected?.efforts ?? const <ReasoningEffort>[];
-    final height = MediaQuery.sizeOf(context).height;
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    final cap = math.min(height * (height < 500 ? 0.90 : 0.78), 650.0) - 48;
     Widget tab(String text, bool selected, VoidCallback? onTap) => Semantics(
       selected: selected,
       child: TextButton(
@@ -302,108 +299,97 @@ class _StudioModelPickerState extends State<_StudioModelPicker> {
     }
 
     return Padding(
-      padding: EdgeInsets.only(bottom: keyboard),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: cap),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final compact = box.maxHeight < 380 * MediaQuery.textScalerOf(context).scale(1);
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 21)),
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final compact = box.maxHeight < 380 * MediaQuery.textScalerOf(context).scale(1);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 21)),
+                  ),
+                  IconButton(
+                    tooltip: l.commonClose,
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close, size: 20),
+                  ),
+                ],
+              ),
+              if (!compact) controls,
+              Expanded(
+                key: PageStorageKey(_scroll),
+                child: CustomScrollView(
+                  controller: _scroll,
+                  slivers: [
+                    if (compact) SliverToBoxAdapter(child: controls),
+                    if (visible.isEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          child: Text(l.searchNoResults),
                         ),
-                        IconButton(
-                          tooltip: l.commonClose,
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close, size: 20),
-                        ),
-                      ],
-                    ),
-                    if (!compact) controls,
-                    Flexible(
-                      key: PageStorageKey(_scroll),
-                      child: CustomScrollView(
-                        controller: _scroll,
-                        shrinkWrap: true,
-                        slivers: [
-                          if (compact) SliverToBoxAdapter(child: controls),
-                          if (visible.isEmpty)
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 16),
-                                child: Text(l.searchNoResults),
-                              ),
-                            ),
-                          SliverList.builder(
-                            itemCount: (visible.length + 1) ~/ 2,
-                            itemBuilder: (context, row) {
-                              final i = row * 2;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: IntrinsicHeight(
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      Expanded(child: card(i)),
-                                      const SizedBox(width: 8),
-                                      Expanded(child: i + 1 < visible.length ? card(i + 1) : const SizedBox()),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                          if (compact && efforts.isNotEmpty) SliverToBoxAdapter(child: depth),
-                        ],
                       ),
-                    ),
-                    if (!compact && efforts.isNotEmpty) depth,
-                    Row(
-                      spacing: 8,
-                      children: [
-                        TextButton(onPressed: _manageModels, child: Text(l.nearbyManageModels)),
-                        Expanded(
-                          child: AnimatedSwitcher(
-                            duration: AppMotion.of(context, AppMotion.quick),
-                            child: picked == null
-                                ? const SizedBox.shrink()
-                                : Text(
-                                    l.viewModelLabel(picked.name),
-                                    key: ValueKey((picked.group.id, picked.model.id)),
-                                    textAlign: TextAlign.center,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-                                  ),
+                    SliverList.builder(
+                      itemCount: (visible.length + 1) ~/ 2,
+                      itemBuilder: (context, row) {
+                        final i = row * 2;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: card(i)),
+                                const SizedBox(width: 8),
+                                Expanded(child: i + 1 < visible.length ? card(i + 1) : const SizedBox()),
+                              ],
+                            ),
                           ),
-                        ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colors.onSurface,
-                            foregroundColor: colors.surface,
-                            minimumSize: const Size(56, 38),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                          ),
-                          onPressed: picked != null ? widget.onSave : null,
-                          child: Text(l.commonSave),
-                        ),
-                      ],
+                        );
+                      },
                     ),
+                    if (compact && efforts.isNotEmpty) SliverToBoxAdapter(child: depth),
                   ],
-                );
-              },
-            ),
-          ),
-        ),
+                ),
+              ),
+              if (!compact && efforts.isNotEmpty) depth,
+              Row(
+                spacing: 8,
+                children: [
+                  TextButton(onPressed: _manageModels, child: Text(l.nearbyManageModels)),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.of(context, AppMotion.quick),
+                      child: picked == null
+                          ? const SizedBox.shrink()
+                          : Text(
+                              l.viewModelLabel(picked.name),
+                              key: ValueKey((picked.group.id, picked.model.id)),
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                            ),
+                    ),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colors.onSurface,
+                      foregroundColor: colors.surface,
+                      minimumSize: const Size(56, 38),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                    ),
+                    onPressed: picked != null ? widget.onSave : null,
+                    child: Text(l.commonSave),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

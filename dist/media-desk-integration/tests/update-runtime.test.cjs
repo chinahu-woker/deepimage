@@ -55,7 +55,10 @@ async function fixture(t) {
 
 test('a signed update installs, preserves the disabled state and persists success', async t => {
   const f = await fixture(t)
-  await f.install(f.plan, { run: f.installFiles })
+  await f.install(f.plan, { run: async (command, args) => {
+    assert.ok(args.includes('--ignore-scripts'), 'signed updates must not execute dependency build scripts')
+    return f.installFiles()
+  } })
   assert.equal(JSON.parse(await fs.readFile(path.join(f.root, 'package.json'))).version, '0.2.5')
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.profile, 'package.json'))).dsh.profile.bundles, ['other-plugin'])
   assert.equal((await readUpdateState(f.plan)).stage, 'succeeded')

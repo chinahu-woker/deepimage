@@ -8,13 +8,12 @@ import { applyOps } from './ops.js'
 import { itemMaterials } from './creative-materials.js'
 import { canvasMaterials, importCanvasMaterial, visibleMaterial } from './workflow-materials.js'
 import { runRelayModel, isAnalysisModel } from './relay-models.js'
-import { saveDramaStage, summarizeDramaPipeline } from './creative-drama-pipeline.js'
-import { buildDramaStagePrompt } from './creative-drama-prompts.js'
-import { groupStoryboardShots, inspectMediaFile, splitReferenceVideo } from './creative-video-splitter.js'
+import { dramaPipelineAction } from './creative-drama-pipeline.js'
+import { inspectMediaFile, splitReferenceVideo } from './creative-video-splitter.js'
 
 export const agentToolDescriptions = {
-  inspectMedia: '检查本地参考视频/音频的时长、体积（是否超过 24 MB / 15 秒上限）与画幅。参数：{src, projectId?}。处理长视频前先调用。',
-  splitReferenceVideo: '当参考视频超过 24 MB 或 15 秒时，按分镜时间码自动切片为短片段并按场景打组。参数：{src, projectId?, maxClipSeconds?, maxClips?, groupSize?}。',
+  inspectMedia: '检查本地参考视频/音频的时长、体积（是否超过 24 MB / 15 秒上限）与画幅。参数：{src, projectId?}，src 可传 media-desk/files/... 路径、素材标题或素材编号。处理长视频前先调用。',
+  splitReferenceVideo: '当参考视频超过 24 MB 或 15 秒时，按分镜时间码自动切片为短片段并按场景打组。参数：{src, projectId?, maxClipSeconds?, maxClips?, groupSize?}，src 可传路径或素材标题。',
   groupStoryboardShots: '将项目分镜按场景/视觉设定自动打组（默认每组 6 镜），便于多镜短剧分批预检与渲染。参数：{projectId?, groupSize?}。',
   dramaPipeline: '执行四阶段专业短剧工作流（script 剧本 -> bible 人物与场景设定 -> storyboard 分组分镜 -> render 分组渲染）。action=status|prompt|save_script|save_bible|save_storyboard，stage?，payload?，projectId?，groupSize?。',
   generateMedia: '首页直接生成媒体。kind=image/video/audio, prompt（配音填正文）, model?（准确 ID 或型号），title?，projectId?，视频可传 shotNumber（从 1 开始）、ratio、seconds、resolution。结果保存到用户指定项目或新建项目。',
@@ -41,7 +40,7 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
       return store ? (await store.read()).items.find(row => row.id === item.id) || item : item
     }
     const { items } = await store.read()
-    const requested = items.filter(row => instruction.includes(row.id) || row.title && instruction.includes(row.title))
+    const requested = items.filter(row => instruction.includes(row.id) || row.title && row.title.length >= 2 && instruction.includes(row.title))
     if (requested.length > 1 && !projectId) throw new Error('请指定本次任务使用的项目。')
     const recent = history.at(-1)?.receipts?.filter(row => row.kind === 'item').map(row => row.target) || []
     const id = projectId || requested[0]?.id || createdId
@@ -86,30 +85,42 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
 
   const execute = async (tool, args) => {
     signal?.throwIfAborted()
-    if (tool === 'inspectMedia') return inspectMediaFile(store, args.src, signal)
+    if (tool === 'inspectMedia') {
+      const current = await project(args.projectId, undefined, true)
+      const merged = current
+        ? { ...current, materials: [...turnMaterials, ...(current.materials || [])] }
+        : { materials: turnMaterials }
+      return inspectMediaFile(store, args.src, signal, { item: merged })
+    }
     if (tool === 'splitReferenceVideo') {
       const target = await project(args.projectId)
       return splitReferenceVideo(store, target.id, { src: args.src, maxClipSeconds: args.maxClipSeconds, maxClips: args.maxClips, groupSize: args.groupSize }, signal)
     }
-    if (tool === 'groupStoryboardShots') {
-      const target = await project(args.projectId)
-      const shots = target.videoProject?.shots || []
-      if (!shots.length) throw new Error('当前项目还没有分镜，请先生成分镜。')
-      const groups = groupStoryboardShots(shots, { maxGroupSize: args.groupSize || 6, environments: target.dramaPipeline?.bible?.environments || target.videoProject?.visualDesign?.environments || [] })
-      return saveDramaStage(store, target.id, 'render', { groups }, { groupSize: args.groupSize || 6 })
-    }
-    if (tool === 'dramaPipeline') {
-      const target = await project(args.projectId)
-      const action = args.action || 'status'
-      if (action === 'status') return summarizeDramaPipeline(target)
-      if (action === 'prompt') {
-        const current = summarizeDramaPipeline(target)
-        const stage = args.stage || current.stage
-        return { stage, prompt: buildDramaStagePrompt(stage, { totalSeconds: current.script?.totalSeconds || target.videoProject?.seconds, ratio: current.script?.ratio || target.videoProject?.ratio }) }
+    if (tool === 'groupStoryboardShots' || tool === 'dramaPipeline') {
+      const autoTitle = tool === 'dramaPipeline' && args.action === 'save_script'
+        ? (args.payload?.title || '短剧创作')
+        : undefined
+      const target = await project(args.projectId, autoTitle)
+      if (tool === 'dramaPipeline' && args.action === 'save_memory') {
+        const { updateDramaMemory } = await import('./drama-workspace.js')
+        return updateDramaMemory(store, { id: target.id, scope: args.payload?.scope || 'project', values: args.payload?.values || args.payload || {} })
       }
-      const stageMap = { save_script: 'script', save_bible: 'bible', save_storyboard: 'storyboard' }
-      if (!stageMap[action]) throw new Error('未知的短剧阶段操作：' + action)
-      return saveDramaStage(store, target.id, stageMap[action], args.payload || {}, { groupSize: args.groupSize || 6 })
+      if (tool === 'dramaPipeline' && args.action === 'list_asset_folders') {
+        const { listLibraryProjectAssetFolders } = await import('./canvas-project-folders.js')
+        return { folders: await listLibraryProjectAssetFolders(store) }
+      }
+      if (tool === 'dramaPipeline' && args.action === 'import_asset_folder') {
+        const { importLibraryAssetFolder } = await import('./canvas-project-folders.js')
+        return importLibraryAssetFolder(store, { targetItemId: target.id, folderPath: args.payload?.folderPath }, signal)
+      }
+      if (tool === 'dramaPipeline' && args.action === 'sync_folders') {
+        const { syncCanvasProjectFolders } = await import('./canvas-project-folders.js')
+        const state = await store.read()
+        const latest = state.items.find(row => row.id === target.id)
+        return syncCanvasProjectFolders(store, state, latest)
+      }
+      return dramaPipelineAction(store,target.id,
+        tool === 'groupStoryboardShots' ? {...args, action:'group_shots'} : args,signal)
     }
     if (tool === 'listModels') return listModels(args)
     if (tool === 'generateMedia') {
@@ -162,7 +173,11 @@ export function agentTools({ store, desk, workflowRunner, item, materials = [], 
         }
         const pending = generate()
         paidCalls.set(key, pending)
-        pending.catch(() => { if (paidCalls.get(key) === pending) paidCalls.delete(key) })
+        // 图片/音频没有任务态兜底：只有明确被拒绝的失败才允许同轮重试，超时/断连保留缓存以免重复扣费。
+        pending.catch(error => {
+          const rejected = kind === 'video' || error?.definiteRejection === true || (error?.status >= 400 && error.status < 500)
+          if (rejected && paidCalls.get(key) === pending) paidCalls.delete(key)
+        })
       }
       return paidCalls.get(key)
     }

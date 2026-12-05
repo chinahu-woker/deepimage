@@ -1,3 +1,4 @@
+import '../../common/brief_notice.dart';
 // The composer's ＋ panel (docs/design/settings-ia.md §4.4, media-generation
 // §4.2): the attachment tiles (相册 · 拍照 · 文件, and 生成 where the host can
 // generate), then what applies to this conversation (本对话: permissions and
@@ -467,7 +468,7 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
   String? _picked;
   bool _busy = false;
 
-  void _toast(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+  void _toast(String text) => ScaffoldMessenger.maybeOf(context)?.showTopNotice(text);
 
   Future<void> _pick(String value, String? current) async {
     if (_busy || value == current) return;
@@ -600,7 +601,7 @@ class _ConfirmModePage extends ConsumerWidget {
     }
     final done = await ref.read(phoneProvider.notifier).setConfirmMode(next);
     if (!done) {
-      messenger?.showSnackBar(SnackBar(content: Text(failed)));
+      messenger?.showTopNotice(failed);
       return;
     }
     if (sheet.mounted && sheet.canPop) sheet.pop();

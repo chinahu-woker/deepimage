@@ -112,6 +112,7 @@ android {
     }
 
     defaultConfig {
+        testInstrumentationRunner = "android.test.InstrumentationTestRunner"
         applicationId = "app.deepoperation.mobile"
         buildConfigField("boolean", "STUDIO_LOCAL_RUNTIME", (studioRuntimeDefine in dartDefines).toString())
         if (sideBuild) applicationIdSuffix = sideSuffix

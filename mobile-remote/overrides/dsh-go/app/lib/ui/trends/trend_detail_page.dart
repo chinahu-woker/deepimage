@@ -1,3 +1,4 @@
+import '../common/brief_notice.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -66,7 +67,7 @@ class _TrendDetailPageState extends ConsumerState<TrendDetailPage> {
     if (!opened && mounted) _notify(context.l10n.studioTrendsLinkFailed);
   }
 
-  void _notify(String message) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  void _notify(String message) => ScaffoldMessenger.of(context).showTopNotice(message);
 
   @override
   Widget build(BuildContext context) {

@@ -1,0 +1,15 @@
+import { J as e, L as t, On as n, g as r, vn as i } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { X as a } from "./css-D1xJ0yp_.js";
+//#region ../toonflow-integration/node_modules/.bun/element-plus@2.14.5+7ef784a486a7875f/node_modules/element-plus/es/hooks/use-prop/index.mjs
+var o = (e) => {
+	let n = t();
+	return r(() => n?.proxy?.$props?.[e]);
+}, s = Symbol("formContextKey"), c = Symbol("formItemContextKey"), l = (t, l = {}) => {
+	let u = i(void 0), d = l.prop ? u : o("size"), f = l.global ? u : a(), p = l.form ? { size: void 0 } : e(s, void 0), m = l.formItem ? { size: void 0 } : e(c, void 0);
+	return r(() => d.value || n(t) || m?.size || p?.size || f.value || "");
+}, u = (t) => {
+	let i = o("disabled"), a = e(s, void 0);
+	return r(() => i.value ?? n(t) ?? a?.disabled ?? !1);
+}, d = l, f = u;
+//#endregion
+export { s as a, d as i, u as n, c as o, l as r, o as s, f as t };

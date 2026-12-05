@@ -52,6 +52,8 @@ export class VideoRunner {
     this.settings = settings
     this.adapter = adapter
     this.jobs = new Set()
+    this.running=new Set()
+    this.shutdown=new AbortController()
     this.recoveryTimer = null
     this.stopped = false
   }
@@ -181,7 +183,7 @@ export class VideoRunner {
         const frame = !expected?.referenceMedia && shot.src && !references.some(row => row.kind === 'image' && row.src === shot.src)
           ? { kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` } : null
         const referenceItem = { creativeReferences: frame ? [...references, frame] : references }
-        const referenceError = referenceLimitError(expected?.referenceMedia ?? referenceItem.creativeReferences ?? [], { requireDuration: false })
+        const referenceError = referenceLimitError(expected?.referenceMedia ?? referenceItem.creativeReferences ?? [])
         if (referenceError) throw Object.assign(new Error(referenceError), { status: 400 })
         const activeVersionId = getActiveVideoVersionId(shot)
         const referenceId = revision?.referenceVersionId || activeVersionId
@@ -217,7 +219,7 @@ export class VideoRunner {
         let media
         try { media = expected?.referenceMedia ? { referenceMedia: expected.referenceMedia } : await creativeVideoMedia(this.store, referenceItem) }
         catch (error) { error.definiteRejection = true; throw error }
-        return this.adapter.generate({ ...args, ...media },
+        return this.adapter.generate({ ...args, ...media,signal:this.shutdown.signal },
           (actual, taskId) => this.submitted(id, index, actual, taskId, owner, requestId),
           result => this.progress(id, index, result, owner),
           async (actual, submittedPrompt) => { lock.ensure(); await this.patch(id, index, { status: 'submitting', provider: actual, taskId: null, submittedPrompt, message: '正在提交视频任务' }, owner); lock.ensure() },
@@ -261,7 +263,7 @@ export class VideoRunner {
         return { claimed: true }
       }, { undoable: false })
       if (!claim.claimed) { await lock.release(); this.jobs.delete(key); if (claim.rescan) this.scheduleRecovery(); return !claim.rescan }
-      this.run(id, index, owner, () => this.adapter.resume(video.provider, video.taskId, result => this.progress(id, index, result, owner))).finally(async () => { await lock.release(); this.jobs.delete(key) })
+      this.run(id, index, owner, () => this.adapter.resume(video.provider, video.taskId, result => this.progress(id, index, result, owner),this.shutdown.signal)).finally(async () => { await lock.release(); this.jobs.delete(key) })
       return true
     } catch (error) { if (lock) await lock.release(); this.jobs.delete(key); throw error }
   }
@@ -274,8 +276,10 @@ export class VideoRunner {
 
   stop() {
     this.stopped = true
+    this.shutdown.abort(new DOMException('工作台关闭，保留原任务编号。','AbortError'))
     clearTimeout(this.recoveryTimer)
     this.recoveryTimer = null
+    return Promise.allSettled([...this.running])
   }
 
   async recoverAll() {
@@ -312,17 +316,27 @@ export class VideoRunner {
   }
 
   progress(id, index, result, owner) {
+    if(this.stopped)return Promise.resolve()
     const label = result.reviewRequired ? '视频等待审核' : `视频生成中（${result.status}）${Number.isFinite(result.progress) ? ` ${result.progress}%` : ''}`
     return this.patch(id, index, { status: 'processing', provider: result.provider, taskId: result.taskId, message: label }, owner)
   }
 
-  async run(id, index, owner, task) {
+  run(...args) {
+    const task=this.execute(...args)
+    this.running.add(task)
+    void task.finally(() => this.running.delete(task))
+    return task
+  }
+
+  async execute(id, index, owner, task) {
     try {
       let result = await task()
+      if(this.stopped)return
       // 一轮等待超时不是任务失败；无需模型参与，继续查询同一个任务。
       while (!result.terminal && result.taskId && result.provider && !result.needsAttention) {
         await this.patch(id, index, { status: 'processing', provider: result.provider, taskId: result.taskId, message: '视频仍在处理中，正在继续查询原任务。' }, owner)
-        result = await this.adapter.resume(result.provider, result.taskId, progress => this.progress(id, index, progress, owner))
+        result = await this.adapter.resume(result.provider, result.taskId, progress => this.progress(id, index, progress, owner),this.shutdown.signal)
+        if(this.stopped)return
       }
       if (result.terminal === 'success') {
         await this.assertOwner(id, index, owner)
@@ -334,6 +348,7 @@ export class VideoRunner {
         await this.patch(id, index, { status: 'waiting', provider: result.provider, taskId: result.taskId, message: result.message }, owner)
       }
     } catch (error) {
+      if(this.stopped)return
       const state = await this.store.read().catch(() => null)
       const video = getShotVideoTask(state?.items.find(row => row.id === id)?.videoProject?.shots?.[index])
       const rejected = error.paused || error.definiteRejection || (error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 408)

@@ -22,7 +22,12 @@ export function packageDownloadURL(filename: string, settings: PackageDownloadSe
   if (source === 'server') return `/api/packages/file/${name}`
   const base = source === 'cdn' ? settings.cdnBaseURL : settings.ossBaseURL
   if (!base?.trim()) throw new Error('当前下载方式尚未配置下载目录。')
-  return `${normalizeDownloadBase(base)}${name}`
+  const directory = normalizeDownloadBase(base)
+  const offline = /^deepOperation-installer-(?:macOS|Windows)-(\d+\.\d+\.\d+)-offline\.zip$/.exec(filename)
+  if (source === 'cdn' && offline) {
+    return new URL(`/deepoperation-releases/${offline[1]}/${name}`, directory).href
+  }
+  return `${directory}${name}`
 }
 
 export async function getPackageDownloadSettings(payload: Payload, req?: PayloadRequest) {

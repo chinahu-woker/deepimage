@@ -474,6 +474,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(ModelChip)));
     await tester.tap(find.byType(ModelChip));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Fixture');
@@ -484,7 +485,6 @@ void main() {
     final controller = tester.widget<CustomScrollView>(list).controller!;
     final offset = controller.offset;
     expect(offset, greaterThan(100));
-    final container = ProviderScope.containerOf(tester.element(find.byType(ModelChip)));
     await tester.tap(find.text('管理模型'));
     await tester.pumpAndSettle();
     Navigator.of(tester.element(find.byType(ProvidersPage))).pop();

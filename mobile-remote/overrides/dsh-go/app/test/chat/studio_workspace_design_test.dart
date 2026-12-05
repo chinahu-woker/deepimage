@@ -112,6 +112,9 @@ void main() {
     await open();
     expect(find.textContaining(appL10n.engineProviderModels(75)), findsOneWidget);
     final save = find.text(appL10n.commonSave);
+    final page = find.ancestor(of: save, matching: find.byType(Scaffold)).first;
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    expect(tester.getRect(page), Offset.zero & size);
     final position = tester.getCenter(save);
     expect(save.hitTestable(), findsOneWidget);
     await tester.drag(find.byType(CustomScrollView).last, const Offset(0, -480));
@@ -123,6 +126,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<EditableText>(find.byType(EditableText)).controller.text, 'model 74');
     expect(save.hitTestable(), findsOneWidget);
+    expect(tester.getRect(save).bottom, lessThan(size.height - 440));
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Qwen model 74'));

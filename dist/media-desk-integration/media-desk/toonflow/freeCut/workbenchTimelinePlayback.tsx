@@ -95,6 +95,7 @@ function Playback({models}: {models: TimelinePlayback}) {
     {video ? <video key={video.url} className="mx-auto h-full max-h-[62vh] max-w-full rounded-md bg-black"
       src={video.url} controls playsInline aria-label={caption} onLoadedMetadata={event=>{
         event.currentTarget.currentTime = Math.min(position.current, Math.max(0,event.currentTarget.duration - 0.04))
+        if(variant === 'after')window.dispatchEvent(new CustomEvent('deepoperation:timeline-preview-ready',{detail:{requestId:models.requestId}}))
       }} onTimeUpdate={event=>{ position.current = event.currentTarget.currentTime }} onError={()=>{
         setVideo(undefined)
         setError('无法播放这份预览。')
@@ -143,7 +144,11 @@ export function WorkbenchTimelinePlaybackDialog() {
     }
   },[])
   const choice = preview?.deliveryVariants?.[version]
-  return <Dialog open={Boolean(preview)} onOpenChange={open=>{ if (!open) setPreview(undefined) }}>
+  return <Dialog open={Boolean(preview)} onOpenChange={open=>{
+    if (open) return
+    if (preview) window.dispatchEvent(new CustomEvent('deepoperation:timeline-preview-dismissed',{detail:preview.requestId}))
+    setPreview(undefined)
+  }}>
     {preview && <DialogContent className="max-w-[min(90vw,840px)] max-h-[92vh] overflow-auto">
       <DialogHeader>
         <DialogTitle>{choice ? '预览交付版本' : '播放剪辑预览'}</DialogTitle>

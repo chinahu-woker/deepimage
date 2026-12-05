@@ -142,3 +142,47 @@ test('enabled collectors share a cache, redact configuration, and return source-
   assert.equal((await trends.list(2,current)).sources.length,1)
   assert.equal(calls.length,4)
 })
+
+test('HTTP streams collectors in completion order and shares the batch with late and JSON readers', async t => {
+  const {createServer} = await import('node:http')
+  const {RelayAdministration} = await import('../src/administration.js')
+  const config = relayConfigSchema.parse({trendSources:['slow','fast'].map(id => ({
+    id,label:id,enabled:true,url:'https://example.com/board',
+  }))})
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const calls: string[] = []
+  const trends = new ManagedTrends(async source => {
+    calls.push(source.id)
+    if (source.id === 'slow') await gate
+    return {version:1,fetched_at:new Date().toISOString(),items:[{id:'one',title:source.id}]}
+  })
+  const relay = new RelayAdministration(
+    {config: async () => ({revision:5,value:config})} as never,
+    {profile: async () => ({owner:'fixture'})} as never,
+    'http://localhost', () => ({connections:0,connectedDevices:0,onlineDevices:[]}),
+  )
+  Object.assign(relay,{trends})
+  const http = createServer((req,res) => {
+    void relay.route(req,res,new URL(req.url!, 'http://localhost'),'127.0.0.1').catch(() => res.destroy())
+  })
+  await new Promise<void>(resolve => http.listen(0,'127.0.0.1',resolve))
+  t.after(() => { release(); http.closeAllConnections(); http.close() })
+  const address = http.address()
+  assert.ok(address && typeof address !== 'string')
+  const get = (accept:string) => fetch('http://127.0.0.1:'+address.port+'/api/v1/workbench/trends',{
+    headers:{Accept:accept,Authorization:'Bearer fixture'}, signal:AbortSignal.timeout(4000),
+  })
+  const first = await get('application/x-ndjson')
+  const reader = first.body!.getReader()
+  assert.equal(first.headers.get('x-accel-buffering'),'no')
+  assert.equal(JSON.parse(new TextDecoder().decode((await reader.read()).value)).source.id,'fast')
+  const late = await get('application/x-ndjson')
+  const legacy = get('application/json')
+  release()
+  const records = (await late.text()).trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(records.map(r => r.source?.id ?? r.done), ['fast','slow',true])
+  assert.deepEqual((await (await legacy).json()).sources.map((s:{id:string}) => s.id),['slow','fast'])
+  assert.deepEqual(calls,['slow','fast'])
+  await reader.cancel()
+})

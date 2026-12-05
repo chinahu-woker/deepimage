@@ -1,5 +1,8 @@
+import { registerManagedChatCompaction } from './managed-chat-compaction.js'
+import { registerToolSkills } from './tool-skills.js'
 import { openVocalMusic, singingModel, vocalMusicRoute } from './vocal-music.js'
 import desktopRuntime from './desktop-runtime.cjs'
+import { startInstallationStatistics } from './installation-statistics.js'
 import { startEnvironmentCheck } from './startup-environment.js'
 import { installLoadingBrand } from './loading-brand.js'
 import MediaDesk from '../media-desk/src/host.js'
@@ -14,7 +17,7 @@ import { DeepOperationSkills, skillDescriptor } from './skill-manager.js'
 import { DeepImageSkills, skillsDescriptor } from './official-skills.js'
 import { DeepOperationVideoPreview, videoPreviewDescriptor } from './video-preview.js'
 import { VIDEO_WAIT_TIMEOUT_MS, videoToolGuidance, makeVideoBody, videoRequestBuilder, generateVideoWithFallback, renderVideoResult } from './video-generation.js'
-import { estimateVideoPrice, videoCanvasOptions } from './video-pricing.js'
+import { estimateVideoPrice, videoCanvasOptions, videoOutputIssue } from './video-pricing.js'
 import { acceptsImageSize, canvasImageOptions, canvasImageRoute } from './image-sizes.js'
 import { installRequestImageLimits } from './request-image-limits.js'
 import { RELAY_ORIGIN } from './endpoints.js'
@@ -22,12 +25,14 @@ import { NewApiService, newApiCodec, newApiDescriptor } from './newapi-service.j
 import { readVideoMaterial } from '../media-desk/src/video-material.js'
 import { saveConversationIdea } from '../media-desk/src/idea-create.js'
 import { Store } from '../media-desk/src/store.js'
-import { analyzeLocalVideo, conversationVideo } from '../media-desk/src/local-video.js'
+import { studioAgentContext, studioExecutionContext, studioMediaSelection, isStudioTurn } from '../media-desk/src/studio/agent-context.js'
+import { analyzeLocalVideo, conversationVideo,digestVideo } from '../media-desk/src/local-video.js'
 import { VIDEO_EVIDENCE_RULES } from '../media-desk/src/video-evidence.js'
 import { callModel, defaultSelection, modelInfo, withDeskModel } from '../media-desk/src/ai.js'
 import { Settings } from '../media-desk/src/settings.js'
 import { compatibleVideoReviewModels, isConversationVideoPost, latestConversationUserMessage, reviewConversationVideoStream, reviewWithCompatibleModels } from './conversation-video-review.js'
 import { join } from 'node:path'
+import { shareVideoDownload, bailianVideoUrl, isExpiredOssUrl } from './video-download.js'
 import { createHash } from 'node:crypto'
 
 export const name = 'deepImage'
@@ -81,6 +86,7 @@ const VideoProviderSchema = Schema.object({
 })
 
 export const Config = Schema.object({
+  installationStatistics: Schema.boolean().default(true).hidden().volatile(),
   imageProviders: Schema.array(ImageProviderSchema).default([]).volatile(),
   defaultImageProvider: Schema.string().default('').volatile(),
   newApiAccount: Schema.any().default(null).volatile(),
@@ -116,6 +122,15 @@ const toolOutputSchema = {
 
 export function apply(ctx, config) {
   installLoadingBrand(ctx)
+  ctx.inject(['tokenMeter'], child => registerManagedChatCompaction(child, () => config.newApiAccount.get()))
+  ctx.inject(['profileContext'], child => {
+    const profile=child.get('profileContext')
+    child.effect(() => {
+      const reporter=startInstallationStatistics(profile.home || profile.dir, () => config.installationStatistics.get() === true)
+      child.on('settings/document-updated', () => queueMicrotask(() => void reporter.check()))
+      return () => reporter.close()
+    })
+  })
   if (desktopRuntime.packaged) ctx.inject(['profileContext'], child => {
     child.effect(() => startEnvironmentCheck(child.get('profileContext').dir, child.logger('deepoperation:environment')))
   })
@@ -187,6 +202,13 @@ export function apply(ctx, config) {
     return id ? available.get(id) : null
   }
   const activeCatalog = () => config.newApiAccount.get()
+  const providersForTurn = (providers, exec, kind) => {
+    if (!isStudioTurn(exec?.agent)) return providers
+    const id = activeCatalog()?.id
+    const selected = kind && studioMediaSelection(exec.agent, kind)
+    return new Map(id ? [...providers].filter(([, provider]) => provider.id.startsWith(`newapi:${id}:`) &&
+      provider.apiKeyEnv === `DEEPIMAGE_NEWAPI_${id}` && (!selected || provider.id === selected)) : [])
+  }
   const imageAccountGuard = provider => {
     const accountId = /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(provider.apiKeyEnv)?.[1]
     if (!accountId) return undefined
@@ -195,6 +217,10 @@ export function apply(ctx, config) {
         throw Object.assign(new Error('中转站账户已切换，请重新选择图片模型。'), { definiteRejection:true })
       }
     }
+  }
+  const studioDispatchGuard=async exec => {
+    const scope=studioExecutionContext(exec)
+    if(scope)await scope.runtime.beforeChargedDispatch(scope,exec.callId)
   }
   const modelEntry = p => {
     const account = activeCatalog()
@@ -209,6 +235,34 @@ export function apply(ctx, config) {
     provider.id,provider.model,provider.endpoint,provider.apiKeyEnv,provider.requestBody,
     provider.imageUrlPath,provider.imageBase64Path,provider.imageMimeType,
   ])).digest('hex')
+  async function readGeneratedImage(provider, result, endpoint, signal) {
+    if (result.encoded) return Buffer.from(decodeImage(result.encoded, provider.imageMimeType).bytes)
+    const url = new URL(result.imageUrl, endpoint)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('生图服务返回了无效的图片地址。')
+    const sameOrigin = url.origin === new URL(provider.endpoint).origin
+    if (!sameOrigin) await assertPublicUrl(url.href)
+    const headers = {}
+    if (sameOrigin) {
+      const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
+      if (!credential?.value) throw new Error('绘图服务商的密钥不可用。')
+      headers[provider.authHeader] = `${provider.authPrefix}${credential.value}`
+    }
+    const timeout = AbortSignal.timeout(currentTimeoutMs(provider))
+    const download = await fetch(url, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+    if (!download.ok || !download.body) throw new Error(`图片下载失败（HTTP ${download.status}）。`)
+    const chunks = []
+    let size = 0
+    for await (const chunk of download.body) {
+      size += chunk.length
+      if (size > maxImageBytes) throw new Error('图片超过大小限制。')
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
+  }
+  const imageFileExtension = buffer => buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? '.png'
+    : buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 ? '.jpg'
+    : buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP' ? '.webp'
+    : buffer.length > 6 && buffer.toString('ascii', 0, 3) === 'GIF' ? '.gif' : ''
   const deskImage = {
     async list() { return [...imageProviders().values()].map(modelEntry) },
     async listCanvas() {
@@ -230,7 +284,7 @@ export function apply(ctx, config) {
       return { managed: true, ready: Boolean(credential?.value), model: provider.model, provider: provider.id,
         routeRevision:imageRouteRevision(provider), ...canvasImageOptions(provider) }
     },
-    async generate(image, prompt, { signal, size, quality, background, images = [], mask, expectedImageRoute } = {}) {
+    async generate(image, prompt, { signal, size, quality, background, images = [], mask, expectedImageRoute, beforeRequest } = {}) {
       const provider = defaultImage(image?.provider || '')
       if (!provider) throw new Error('请先在 deepOperation 中选择默认绘图服务商。')
       if (expectedImageRoute && imageRouteRevision(provider) !== expectedImageRoute) {
@@ -269,7 +323,7 @@ export function apply(ctx, config) {
         })
         if (mask) body.set('mask', new Blob([mask.bytes], { type: 'image/png' }), 'mask.png')
       }
-      const response = await requestJson(ctx, provider, endpoint, body, signal, currentTimeoutMs(provider), maxResponseBytes, 'POST', imageAccountGuard(provider))
+      const response = await requestJson(ctx, provider, endpoint, body, signal, currentTimeoutMs(provider), maxResponseBytes, 'POST',async () => {imageAccountGuard(provider)?.();await beforeRequest?.()})
       if (response?.error || response?.success === false) {
         const detail = typeof response.error === 'string' ? response.error : response.error?.message || response.message
         throw new Error(`生图服务返回错误：${typeof detail === 'string' ? detail.slice(0, 300) : '请检查服务商配置。'}`)
@@ -282,41 +336,14 @@ export function apply(ctx, config) {
         ] }, { imageUrlPath:'data.0.url', imageBase64Path:'data.0.b64_json' })[0]
         : imageResults(response, provider)[0]
       if (!result) throw new Error('生图服务没有返回图片。')
-      let buffer
-      if (result.encoded) {
-        buffer = Buffer.from(decodeImage(result.encoded, provider.imageMimeType).bytes)
-      } else {
-        const url = new URL(result.imageUrl, endpoint)
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('生图服务返回了无效的图片地址。')
-        const sameOrigin = url.origin === new URL(provider.endpoint).origin
-        if (!sameOrigin) await assertPublicUrl(url.href)
-        const headers = {}
-        if (sameOrigin) {
-          const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
-          if (!credential?.value) throw new Error('绘图服务商的密钥不可用。')
-          headers[provider.authHeader] = `${provider.authPrefix}${credential.value}`
-        }
-        const timeout = AbortSignal.timeout(currentTimeoutMs(provider))
-        const download = await fetch(url, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
-        if (!download.ok || !download.body) throw new Error(`图片下载失败（HTTP ${download.status}）。`)
-        const chunks = []; let size = 0
-        for await (const chunk of download.body) {
-          size += chunk.length
-          if (size > maxImageBytes) { await download.body.cancel().catch(() => {}); throw new Error('图片超过大小限制。') }
-          chunks.push(chunk)
-        }
-        buffer = Buffer.concat(chunks)
-      }
+      const buffer = await readGeneratedImage(provider, result, endpoint, signal)
       if (buffer.length > maxImageBytes) throw new Error('图片超过大小限制。')
-      const ext = buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? '.png'
-        : buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 ? '.jpg'
-        : buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP' ? '.webp'
-        : buffer.length > 6 && buffer.toString('ascii', 0, 3) === 'GIF' ? '.gif' : ''
+      const ext = imageFileExtension(buffer)
       if (!ext) throw new Error('生图服务返回的内容不是受支持的图片。')
       return { buffer, ext }
     },
   }
-  const settings = new Settings(new Store().root)
+  const settings = new Settings(new Store().root, undefined, activeCatalog)
   const prepareVideo = args => videoRequestBuilder(args, interpolate, async request => {
     const configured = await settings.readRaw()
     const route = configured.modelDefaults.text || configured.assistant
@@ -339,12 +366,13 @@ export function apply(ctx, config) {
     outputIssue(id, { duration, ratio, resolution }) {
       const provider = videoProviders().get(id)
       if (!provider) return '所选模型已从目录移除。'
-      if (provider.protocol === 'newapi-video' || provider.requestBody === undefined) return ''
       try {
+        if (provider.protocol === 'newapi-video') return videoOutputIssue(provider,{duration,ratio,resolution})
+        if(provider.requestBody === undefined)return ''
         const body = makeVideoBody(provider,{prompt:'',duration,ratio,resolution},interpolate)
         if (body?.duration === duration && body?.ratio === ratio &&
           (!resolution || (body?.resolution || '720p') === resolution) && body?.frames === undefined && !body?.draft) return ''
-      } catch { /* An unavailable custom template is rejected before submitting. */ }
+      } catch(error) {return error.message}
       return '视频模型的请求模板与本镜时长、画幅或分辨率不一致。'
     },
     async estimate(id, input) {
@@ -361,6 +389,7 @@ export function apply(ctx, config) {
     },
     async generate(args, onSubmitted, onProgress, onSubmitting, beforeRequest) {
       const controller = new AbortController()
+      if(args.signal) {if(args.signal.aborted)controller.abort(args.signal.reason);else args.signal.addEventListener('abort',() => controller.abort(args.signal.reason),{once:true})}
       const prepare = prepareVideo(args)
       return generateVideoWithFallback({ providers: videoProviders(), args, signal: controller.signal, timeoutMs: videoWaitTimeoutMs(),
         submit: async (provider, remaining) => {
@@ -375,9 +404,9 @@ export function apply(ctx, config) {
         monitor: (provider, submitted, remaining) => waitForVideoTask({ ctx, provider, ...submitted, signal: controller.signal, timeoutMs: remaining, requestTimeoutMs: currentTimeoutMs(provider), maxResponseBytes, onProgress }),
       })
     },
-    async resume(providerId, taskId, onProgress) {
+    async resume(providerId, taskId, onProgress, signal) {
       const provider = requireProvider(videoProviders(), providerId, 'video')
-      return waitForVideoTask({ ctx, provider, taskId, timeoutMs: videoWaitTimeoutMs(), requestTimeoutMs: currentTimeoutMs(provider), maxResponseBytes, onProgress })
+      return waitForVideoTask({ ctx, provider, taskId, signal, timeoutMs: videoWaitTimeoutMs(), requestTimeoutMs: currentTimeoutMs(provider), maxResponseBytes, onProgress })
     },
     filePath(attachment) { return ctx.get('attachments')?.fileHostPath?.(attachment) },
   }
@@ -386,10 +415,11 @@ export function apply(ctx, config) {
     provider.id,provider.endpoint,provider.model,provider.apiKeyEnv,provider.authHeader,provider.authPrefix,provider.voice,provider.format,provider.requestBody,
   ])).digest('hex')
 
-  async function openSpeech(args, abortSignal) {
+  async function openSpeech(args, abortSignal, exec) {
+    abortSignal ||= args.signal
     const invalid = message => Object.assign(new Error(message), { definiteRejection:true })
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 20000) throw invalid('请输入 1 至 20000 个字符的语音内容。')
-    const available = audioProviders(), configured = config.defaultAudioProvider?.get?.() || ''
+    const available = providersForTurn(audioProviders(), exec, 'audio'), configured = config.defaultAudioProvider?.get?.() || ''
     const selected = args.provider || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
     if (!selected || !available.has(selected)) throw invalid('请选择可用的音频服务商。')
     const provider = requireProvider(available, selected, 'audio')
@@ -414,6 +444,8 @@ export function apply(ctx, config) {
         throw invalid('已确认的配音线路已变化，请更新预览。')
       }
     }
+    await studioDispatchGuard(exec)
+    if(typeof args.beforeRequest === 'function')await args.beforeRequest()
     const response = await fetch(provider.endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Accept: 'audio/*, application/octet-stream', [provider.authHeader]: `${provider.authPrefix}${credential.value}` }, body: JSON.stringify(body) })
     if (!response.ok) {
       const detail = await providerErrorDetail(response, credential.value)
@@ -456,26 +488,45 @@ export function apply(ctx, config) {
     activeRoute:vocalRoute, beforeDispatch, providerError:providerErrorDetail,
     key:async accountId=>(await ctx.credentials.resolve(credentialRef('DEEPIMAGE_NEWAPI_' + accountId)))?.value,
   }) }
-  ctx.inject(MediaDesk.inject, child => { child.plugin(MediaDesk, { activeCatalog, vocalAdapter:deskVocal, relayRequest: ({ accountId, path, body, signal }) => requestJson(ctx, {
+  const generationConfigurationRevision=()=>createHash('sha256').update(JSON.stringify({image:[...imageProviders()],video:[...videoProviders()],audio:[...audioProviders()],defaultImage:config.defaultImageProvider?.get?.() || '',defaultAudio:config.defaultAudioProvider?.get?.() || ''})).digest('hex')
+  const bindMediaTool=(name,args,agent)=>{
+    const kind=/^generate_(image|video|audio)$/.exec(name)?.[1]
+    if(!kind)return args
+    const available=providersForTurn(({image:imageProviders,video:videoProviders,audio:audioProviders}[kind])(),{agent},kind)
+    const configured=(kind === 'image' ? config.defaultImageProvider?.get?.() : kind === 'audio' ? config.defaultAudioProvider?.get?.() : '') || ''
+    const selected=args.provider || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
+    if(!selected || !available.has(selected))throw Object.assign(new Error('请先从当前账号选择本次使用的模型。'),{code:'MODEL_REQUIRED',status:409})
+    return {...args,provider:available.get(selected).id}
+  }
+  ctx.inject(MediaDesk.inject, child => { child.plugin(MediaDesk, { activeCatalog,generationConfigurationRevision,bindMediaTool, vocalAdapter:deskVocal, relayRequest: ({ accountId, path, body, signal,beforeRequest }) => requestJson(ctx, {
     id: '中转站 · ' + (body instanceof FormData ? body.get('model') : body.model),
     apiKeyEnv: 'DEEPIMAGE_NEWAPI_' + accountId, authHeader: 'Authorization', authPrefix: 'Bearer ',
-  }, RELAY_ORIGIN + path, body, signal, 120_000, maxResponseBytes, 'POST', () => {
+  }, RELAY_ORIGIN + path, body, signal, 120_000, maxResponseBytes, 'POST', async () => {
     const current = activeCatalog()
     if (current?.id !== accountId) throw new Error('中转站账户已更换。')
+    await beforeRequest?.()
     const model = body instanceof FormData ? body.get('model') : body.model
     if (!Object.hasOwn(current.modelDetails || {}, model)) throw new Error('模型授权或目录已更新，请重新选择。')
-  }), editorialTrends: principal => {
+  }), editorialTrends: (principal, onBoard, signal) => {
     const service = ctx.get('deepImageNewApi')
     const id = activeCatalog()?.id
     if (!service || !id) throw Object.assign(new Error('请先登录模型服务账户。'), { status: 401 })
-    return service.editorialTrends(id, principal)
+    return service.editorialTrends(id, principal, onBoard, signal)
   }, workflowKey: async id => id && id === activeCatalog()?.id ? (await ctx.credentials.resolve(credentialRef('DEEPOPERATION_WORKFLOW_' + id)))?.value : null, imageAdapter: deskImage, videoAdapter: deskVideo, audioAdapter: deskAudio }) })
   const videoWaitTimeoutMs = () => {
     const raw = config.videoWaitTimeoutMs?.get?.() ?? config.videoWaitTimeoutMs
     return Number.isInteger(raw) && raw > 0 ? Math.min(raw, VIDEO_WAIT_TIMEOUT_MS) : VIDEO_WAIT_TIMEOUT_MS
   }
 
-  ctx.tools.register(defineTool({
+  const mediaTool = registerToolSkills(ctx, 'read_media_skill', {
+    image: { primary: 'generate_image', label: '生图、海报与插画', guide: 'Image creation: when the user asks for a picture, illustration, poster, cover, or other generated visual, invoke generate_image through the available tool interface (or its provided SDK in PTC mode) using the user’s request. This also applies when generating an image for a document or webpage. Use the configured default unless the user names a model; for a named model, use list_media_providers if available to find its exact provider ID, and never invent an ID. Do not silently replace image generation with browser automation, SVG, canvas, drawing code, or a description. Respect explicit requests for SVG, vector graphics, diagrams, or code-based drawing. If image generation is unavailable or fails, explain the problem; do not claim success or automatically retry a timeout.' },
+    video: { primary: 'generate_video', label: '生成视频与复查任务', guide: videoToolGuidance },
+    audio: { label: '文字转语音' },
+    analyze: { primary: 'analyze_uploaded_video', label: '视频分析、图文与灵感', guide: `For questions, summaries, or illustrated posts based on uploaded MP4, MOV or M4V files, call analyze_uploaded_video before writing. Omit filename for the latest attachment, and never pass a filesystem path. Preserve timestamp evidence. Distinguish what is visible, what was said, and any interpretation. For a post based on a local video, use the configured generate_image tool for any requested illustrations based on the evidence. Deliver the complete post in the final chat response after all tool calls, including any illustration references you intend to show. Start with a Markdown level-one title, then the opening and body. If the user asks for cover text, put a separate COVER: line directly below the title. The host checks that final draft against the source before displaying it. Do not put drafts in intermediate tool-call messages or write them to files before delivery.
+${VIDEO_EVIDENCE_RULES}` },
+  })
+
+  mediaTool('analyze', defineTool({
     name: 'read_workbench_video',
     description: 'Index a public Bilibili video using available subtitles or local audio transcription, then return timestamped excerpts. Provide a question to retrieve evidence for a specific topic. Use the reported source basis. A description alone is not a video transcript and this tool does not analyze frames.',
     parameters: {
@@ -507,7 +558,15 @@ export function apply(ctx, config) {
       const ref = conversationVideo(run.agent, filename)
       const turn = latestConversationUserMessage(run.agent)
       const { provider, model } = run.agent.session.requestContext() || run.agent.options || {}
-      const material = await readUploadedVideo(ref, { provider, model }, run.signal, language)
+      const scope=studioExecutionContext(run)
+      const approval=scope?.approvedId && scope.runtime.repository.approval(scope.projectId,scope.approvedId)
+      const binding=approval?.binding?.analysis
+      let material
+      if(scope) {
+        const path=ctx.get('attachments')?.fileHostPath(ref)
+        if(!binding || binding.attachmentId !== ref.attachmentId)throw new Error('视觉分析尚未绑定本次确认的视频。')
+        material=await analyzeLocalVideo(ctx,new Store(),{path,title:ref.name,selection:{provider,model},lockedRoute:binding.route,signal:run.signal,language,beforeStream:async actual=>{if(actual.provider !== binding.route?.provider || actual.model !== binding.route?.model)throw new Error('视觉模型线路已变化，请重新确认。');if(await digestVideo(path,run.signal) !== binding.sourceHash)throw new Error('视频输入已变化，请重新确认。');await studioDispatchGuard(run)}})
+      }else material=await readUploadedVideo(ref, { provider, model }, run.signal, language)
       if (turn) {
         let entry = analyzedVideos.get(run.agent.session)
         if (entry?.seq !== turn.seq) {
@@ -519,13 +578,13 @@ export function apply(ctx, config) {
       return material
     },
   })
-  ctx.tools.register(localVideoTool)
+  mediaTool('analyze', localVideoTool)
   ctx.inject(['agents', 'attachments', 'llm'], child => {
     const logger = child.logger('deepoperation:video-review')
     child.on('llm/stream', (options, next) => {
       if (!options.sessionId || options.purpose || options.system !== undefined) return next()
       const agent = child.agents.get(options.sessionId)
-      if (!agent || child.tools.get('analyze_uploaded_video', agent) !== localVideoTool) return next()
+      if (!agent || isStudioTurn(agent) || child.tools.get('analyze_uploaded_video', agent) !== localVideoTool) return next()
       const latest = latestConversationUserMessage(agent)
       if (!latest || !isConversationVideoPost(agent, latest)) return next()
       let ref
@@ -555,15 +614,8 @@ export function apply(ctx, config) {
       })
     })
   })
-  ctx.inject(['systemPrompt'], child => {
-    child.systemPrompt.section({ name: 'deepimage:uploaded-video', order: 3020, text: ({ scope }) => {
-      if (child.tools.get('analyze_uploaded_video', scope) !== localVideoTool) return ''
-      return `For questions, summaries, or illustrated posts based on uploaded MP4, MOV or M4V files, call analyze_uploaded_video before writing. Omit filename for the latest attachment, and never pass a filesystem path. Preserve timestamp evidence. Distinguish what is visible, what was said, and any interpretation. For a post based on a local video, use the configured generate_image tool for any requested illustrations based on the evidence. Deliver the complete post in the final chat response after all tool calls, including any illustration references you intend to show. Start with a Markdown level-one title, then the opening and body. If the user asks for cover text, put a separate COVER: line directly below the title. The host checks that final draft against the source before displaying it. Do not put drafts in intermediate tool-call messages or write them to files before delivery.
-${VIDEO_EVIDENCE_RULES}`
-    } })
-  })
 
-  ctx.tools.register(defineTool({
+  mediaTool('analyze', defineTool({
     name: 'create_workbench_idea',
     description: 'Save a new idea and its editable video script in deepOperation when the user asks to create an idea from this conversation or a video. For video URLs first call read_workbench_video and disclose its actual source basis: subtitles, audio transcription, or description. Never claim to have watched frames or fabricate analysis.',
     parameters: {
@@ -582,22 +634,23 @@ ${VIDEO_EVIDENCE_RULES}`
     },
   }))
 
-  ctx.tools.register(defineTool({
+  mediaTool(['image', 'video', 'audio'], defineTool({
     name: 'list_media_providers',
     description: 'List configured image and video provider IDs before generating media.',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute() {
-      const images = [...imageProviders().keys()].join(', ') || '(none)'
+    async execute(_args, exec) {
+      const imageRoutes = providersForTurn(imageProviders(), exec, 'image')
+      const images = [...imageRoutes.keys()].join(', ') || '(none)'
       const configuredDefault = config.defaultImageProvider.get()
-      const defaultImage = imageProviders().has(configuredDefault) ? configuredDefault : '(not configured)'
-      const videos = [...videoProviders().keys()].join(', ') || '(none)'
-      const audio = [...audioProviders().keys()].join(', ') || '(none)'
+      const defaultImage = imageRoutes.has(configuredDefault) ? configuredDefault : '(not configured)'
+      const videos = [...providersForTurn(videoProviders(), exec, 'video').keys()].join(', ') || '(none)'
+      const audio = [...providersForTurn(audioProviders(), exec, 'audio').keys()].join(', ') || '(none)'
       return `Image providers: ${images}\nDefault image provider: ${defaultImage}\nVideo providers: ${videos}\nAudio providers: ${audio}`
     },
   }))
 
-  ctx.tools.register(defineTool({
+  mediaTool('audio', defineTool({
     name: 'generate_audio',
     description: 'Generate spoken audio from text using a configured OpenAI-compatible speech provider. Returns a saved audio file attachment. Do not retry timeouts automatically.',
     parameters: {
@@ -609,7 +662,7 @@ ${VIDEO_EVIDENCE_RULES}`
     async execute(args, exec) {
       const attachmentStore = ctx.get('attachments')
       if (!attachmentStore) throw new Error('当前环境无法保存音频附件。')
-      const { provider, format, data, signal } = await openSpeech(args, exec.signal)
+      const { provider, format, data, signal } = await openSpeech(args, exec.signal, exec)
       const attachment = await attachmentStore.saveFileStream({ data, signal, name: `generated-audio.${format}` })
       return { provider, attachment, message: '音频生成完成，已保存为附件。' }
     },
@@ -642,13 +695,13 @@ ${VIDEO_EVIDENCE_RULES}`
         },
       },
       async execute(args, exec) {
-        const available = imageProviders()
+        const available = providersForTurn(imageProviders(), exec, 'image')
         const configuredDefault = config.defaultImageProvider.get()
         const requested = args.provider || (available.has(configuredDefault) ? configuredDefault : '') || (available.size === 1 ? available.keys().next().value : '')
         if (!requested) throw new Error('No default image provider is configured. Select one in deepOperation settings.')
         const provider = requireProvider(available, requested, 'image')
         const body = makeImageBody(provider, args)
-        const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, currentTimeoutMs(provider), maxResponseBytes, 'POST', imageAccountGuard(provider))
+        const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, currentTimeoutMs(provider), maxResponseBytes, 'POST', async () => {imageAccountGuard(provider)?.();await studioDispatchGuard(exec)})
         if (response?.error || response?.success === false) {
           const detail = typeof response.error === 'string' ? response.error : response.error?.message || response.message
           throw new Error(`Provider "${provider.id}" reported an image generation error.${typeof detail === 'string' ? ` ${detail.slice(0, 500)}` : ''}`)
@@ -657,8 +710,17 @@ ${VIDEO_EVIDENCE_RULES}`
         if (!candidates.length) throw new Error(`Provider "${provider.id}" returned neither an image URL nor base64 image data. Check imageUrlPath/imageBase64Path.`)
         const images = []
         for (const candidate of candidates) {
-          if (candidate.imageUrl) { images.push(candidate); continue }
-          const { bytes, mediaType } = decodeImage(candidate.encoded, provider.imageMimeType)
+          if (candidate.imageUrl && !isStudioTurn(exec.agent)) { images.push(candidate); continue }
+          let decoded
+          if (candidate.imageUrl) {
+            const bytes = await readGeneratedImage(provider, candidate, provider.endpoint, exec.signal)
+            const mediaType = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' }[imageFileExtension(bytes)]
+            if (!mediaType) throw new Error('生图服务返回的内容不是受支持的图片。')
+            decoded = { bytes, mediaType }
+          } else {
+            decoded = decodeImage(candidate.encoded, provider.imageMimeType)
+          }
+          const { bytes, mediaType } = decoded
           if (bytes.byteLength > maxImageBytes) throw new Error(`Provider "${provider.id}" returned an image larger than the configured ${maxImageBytes}-byte limit.`)
           const attachments = ctx.get('attachments')
           if (!attachments) throw new Error('This provider returned image bytes, but durable image attachments are unavailable in the current DSH profile.')
@@ -668,17 +730,7 @@ ${VIDEO_EVIDENCE_RULES}`
 
       },
     })
-    ctx.tools.register(imageTool)
-    ctx.inject(['systemPrompt'], child => {
-      child.systemPrompt.section({
-        name: 'deepimage:image-generation',
-        order: 3000,
-        text: ({ scope }) => {
-          if (child.tools.get('generate_image', scope) !== imageTool) return ''
-          return 'Image creation: when the user asks for a picture, illustration, poster, cover, or other generated visual, invoke generate_image through the available tool interface (or its provided SDK in PTC mode) using the user’s request. This also applies when generating an image for a document or webpage. Use the configured default unless the user names a model; for a named model, use list_media_providers if available to find its exact provider ID, and never invent an ID. Do not silently replace image generation with browser automation, SVG, canvas, drawing code, or a description. Respect explicit requests for SVG, vector graphics, diagrams, or code-based drawing. If image generation is unavailable or fails, explain the problem; do not claim success or automatically retry a timeout.'
-        },
-      })
-    })
+    mediaTool('image', imageTool)
   }
 
   {
@@ -698,29 +750,26 @@ ${VIDEO_EVIDENCE_RULES}`
         render: renderVideoResult,
       },
       async execute(args, exec) {
-        const prepare = prepareVideo(args)
-        return generateVideoWithFallback({ providers: videoProviders(), args, signal: exec.signal, timeoutMs: videoWaitTimeoutMs(),
+        const request = isStudioTurn(exec.agent) ? { ...args, allowFallback: false, skipPromptAuthoring:true } : args
+        const prepare = prepareVideo(request)
+        return generateVideoWithFallback({ providers: providersForTurn(videoProviders(), exec, 'video'), args: request, signal: exec.signal, timeoutMs: videoWaitTimeoutMs(),
           submit: async (provider, remaining) => {
             const timeout = AbortSignal.timeout(Math.min(90_000, remaining))
             const { body } = await prepare(provider, exec.signal ? AbortSignal.any([exec.signal, timeout]) : timeout)
-            const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, Math.min(currentTimeoutMs(provider), remaining), maxResponseBytes)
+            const response = await requestJson(ctx, provider, provider.endpoint, body, exec.signal, Math.min(currentTimeoutMs(provider), remaining), maxResponseBytes, 'POST', async () => {imageAccountGuard(provider)?.();await studioDispatchGuard(exec)})
             const taskId = getPath(response, provider.taskIdPath)
             if (typeof taskId !== 'string' || !taskId) throw new Error(`Provider "${provider.id}" did not return a task ID at "${provider.taskIdPath}". Submission is unconfirmed; do not submit a duplicate.`)
+            const studio=studioExecutionContext(exec)
+            if(studio)studio.runtime.recordProviderTask(studio,exec.callId,provider.id,taskId)
             return { taskId, initialStatus: getPath(response, provider.statusPath) || 'submitted' }
           },
           monitor: (provider, submitted, remaining) => waitForVideoTask({ ctx, provider, ...submitted, signal: exec.signal, timeoutMs: remaining, requestTimeoutMs: currentTimeoutMs(provider), maxResponseBytes }),
         })
       },
     })
-    ctx.tools.register(videoTool)
-    ctx.inject(['systemPrompt'], child => {
-      child.systemPrompt.section({ name: 'deepimage:video-generation', order: 3010, text: ({ scope }) => {
-        if (child.tools.get('generate_video', scope) !== videoTool) return ''
-        return videoToolGuidance
-      } })
-    })
+    mediaTool('video', videoTool)
 
-    ctx.tools.register(defineTool({
+    mediaTool('video', defineTool({
       name: 'check_video_task',
       description: 'Resume monitoring the same video task until complete (up to 30 minutes), retrying temporary query errors. Defaults to wait=true. Use wait=false only for a single status request. Keep checking pending tasks until the result is available; never resubmit just to retry monitoring.',
       parameters: {
@@ -733,7 +782,7 @@ ${VIDEO_EVIDENCE_RULES}`
         render: renderVideoResult,
       },
       async execute(args, exec) {
-        const provider = requireProvider(videoProviders(), args.provider, 'video')
+        const provider = requireProvider(providersForTurn(videoProviders(), exec), args.provider, 'video')
         if (args.wait === false) return readVideoTask(ctx, provider, args.taskId, exec.signal, currentTimeoutMs(provider), maxResponseBytes)
         return waitForVideoTask({ ctx, provider, taskId: args.taskId, signal: exec.signal, timeoutMs: videoWaitTimeoutMs(), requestTimeoutMs: currentTimeoutMs(provider), maxResponseBytes })
       },
@@ -755,7 +804,31 @@ async function readVideoTask(ctx, provider, taskId, signal, timeoutMs, maxRespon
   const matches = statuses => (statuses || []).some(item => typeof item === 'string' && item.trim().toLowerCase() === normalized)
   if (matches(provider.successStatuses)) {
     if (provider.protocol === 'newapi-video') {
-      const attachment = await saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs)
+      let ossUrl = bailianVideoUrl(response.metadata?.url) || bailianVideoUrl(videoUrl)
+      if (!ossUrl && endpoint === RELAY_ORIGIN + '/v1/videos/' + encodeURIComponent(taskId)) {
+        const taskEndpoint = RELAY_ORIGIN + '/v1/video/generations/' + encodeURIComponent(taskId)
+        try {
+          const receipt = await requestJson(ctx, provider, taskEndpoint, undefined, signal, timeoutMs, maxResponseBytes, 'GET')
+          const task = receipt.data
+          if (receipt.code === 'success' && task?.task_id === taskId && task.status === 'SUCCESS' && task.platform === 'alibaba') {
+            ossUrl = bailianVideoUrl(task.result_url)
+          }
+        } catch (error) {
+          if (signal?.aborted || [401, 403].includes(error.httpStatus)) throw error
+        }
+      }
+      let attachment
+      try {
+        attachment = await saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs, ossUrl)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        if (error.code === 'VIDEO_DOWNLOAD_EXPIRED') {
+          return { provider: provider.id, taskId, status, needsAttention: true,
+            message: '视频已生成，下载链接已过期。请检查已保存的本地附件。' }
+        }
+        error.videoDownloadFailed = true
+        throw error
+      }
       const path = ctx.get('attachments')?.fileHostPath?.(attachment)
       return { provider: provider.id, taskId, status, videoAttachment: attachment, terminal: 'success', message: `Video generation completed with ${provider.id}. The video is saved as an attachment.${path ? ` Host file path: ${path}` : ''}` }
     }
@@ -779,7 +852,7 @@ export async function waitForVideoTask({ ctx, provider, taskId, signal, timeoutM
   const timeout = AbortSignal.timeout(timeoutMs)
   const active = signal ? AbortSignal.any([signal, timeout]) : timeout
   let status = initialStatus
-  let lastResult, lastError, failures = 0
+  let lastResult, lastError, failures = 0, downloadFailures = 0
   while (!active.aborted) {
     let delayMs = pollIntervalMs
     try {
@@ -788,12 +861,16 @@ export async function waitForVideoTask({ ctx, provider, taskId, signal, timeoutM
       lastResult = result
       lastError = undefined
       failures = 0
-      if (result.terminal) return result
+      if (result.terminal || (result.needsAttention && !result.nextAction)) return result
       if (onProgress) { try { await onProgress(result) } catch { /* 状态展示写入失败不影响同一任务的查询 */ } }
       if (result.reviewRequired) delayMs = reviewPollIntervalMs
     } catch (error) {
       if (signal?.aborted) throw signal.reason || error
       if (timeout.aborted) break
+      if (error.videoDownloadFailed && ++downloadFailures >= 2) {
+        return { provider: provider.id, taskId, status: 'completed', needsAttention: true, nextAction: 'check_video_task',
+          message: '视频已生成，自动下载两次失败。请稍后重试下载同一任务。' }
+      }
       // Query/download errors do not authorize a fresh generation. Auth or
       // permanent HTTP errors need intervention; transient failures back off.
       if (error.httpStatus && error.httpStatus < 500 && ![408, 429].includes(error.httpStatus)) return { provider: provider.id, taskId, status, nextAction: 'check_video_task', needsAttention: true, message: `Video task ${taskId} was submitted, but monitoring needs attention: ${error.message}. Resolve the query error and check the same task; do not submit it again.` }
@@ -811,12 +888,27 @@ export async function waitForVideoTask({ ctx, provider, taskId, signal, timeoutM
   return { ...lastResult, provider: provider.id, taskId, status, nextAction: 'check_video_task', message: `Video task ${taskId} is still ${status} or its status could not be confirmed. Automatic monitoring timed out; continue check_video_task for the same task until its result is available. Do not submit it again.${lastError ? ` Last query error: ${lastError}` : ''}` }
 }
 
-async function saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs) {
+async function saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs, ossUrl) {
   const attachments = ctx.get('attachments')
   if (!attachments) throw new Error('Video attachments are unavailable in the current DSH profile.')
   const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
   if (!credential?.value) throw new Error(`No API key is configured for provider "${provider.id}".`)
   const url = provider.statusEndpointTemplate.replace('{taskId}', encodeURIComponent(taskId)) + '/content'
+  const key = createHash('sha256').update(JSON.stringify([url, provider.authHeader, credential.value])).digest('hex')
+  return shareVideoDownload(ctx, attachments, key, signal, async sharedSignal => {
+    if (isExpiredOssUrl(ossUrl)) {
+      if (url !== RELAY_ORIGIN + '/v1/videos/' + encodeURIComponent(taskId) + '/content') {
+        throw Object.assign(new Error('视频下载链接已过期'), { code: 'VIDEO_DOWNLOAD_EXPIRED' })
+      }
+      ossUrl = undefined
+    }
+    const headers = ossUrl ? {} : { [provider.authHeader]: provider.authPrefix + credential.value }
+    return downloadVideoAttachment(attachments, provider, taskId, ossUrl || url, headers, sharedSignal,
+      timeoutMs === 30000 ? DEFAULT_TIMEOUT_MS : timeoutMs)
+  })
+}
+
+async function downloadVideoAttachment(attachments, provider, taskId, url, headers, signal, timeoutMs) {
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const requestSignal = AbortSignal.any([signal, timeoutSignal])
   const downloadFailure = error => {
@@ -825,9 +917,16 @@ async function saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs) {
     return new Error(`Video task ${taskId} completed, but the download failed: ${failure.message} Check the same task again to download it.`)
   }
   let response
-  try { response = await fetch(url, { headers: { [provider.authHeader]: `${provider.authPrefix}${credential.value}` }, signal: requestSignal, redirect: 'error' }) }
+  try { response = await fetch(url, { headers, signal: requestSignal, redirect: 'error', credentials: 'omit' }) }
   catch (error) { throw downloadFailure(error) }
-  if (!response.ok || !response.body) throw downloadFailure(new Error(response.status === 408 || response.status === 504 ? `The provider or gateway reported a timeout (HTTP ${response.status}).` : `HTTP ${response.status}.`))
+  if (response.status !== 200 || !response.body) {
+    if (response.status === 410 && url === RELAY_ORIGIN + '/v1/videos/' + encodeURIComponent(taskId) + '/content') {
+      await response.body?.cancel()
+      throw Object.assign(new Error('视频下载链接已过期'), { code: 'VIDEO_DOWNLOAD_EXPIRED' })
+    }
+    await response.body?.cancel()
+    throw downloadFailure(new Error(response.status === 408 || response.status === 504 ? `The provider or gateway reported a timeout (HTTP ${response.status}).` : `HTTP ${response.status}.`))
+  }
   const type = (response.headers.get('content-type') || '').toLowerCase()
   if (!type.startsWith('video/') && !type.startsWith('application/octet-stream')) { await response.body.cancel(); throw new Error('The video endpoint did not return a video file.') }
   const limit = 200 * 1024 * 1024
@@ -840,6 +939,7 @@ async function saveNewApiVideo(ctx, provider, taskId, signal, timeoutMs) {
       if (total > limit) throw new Error('Generated video exceeds the 200 MB download limit.')
       yield chunk
     }
+    if (!total || (length > 0 && !response.headers.get('content-encoding') && length !== total)) throw new Error('Incomplete video download.')
   }
   try { return await attachments.saveFileStream({ data: chunks(), signal: requestSignal, name: 'generated-video.mp4' }) }
   catch (error) { throw downloadFailure(error) }

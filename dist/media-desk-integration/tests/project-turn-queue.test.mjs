@@ -9,6 +9,40 @@ import MediaDesk from '../media-desk/src/host.js'
 import { ProjectTurnQueue } from '../media-desk/src/project-turn-queue.js'
 import { Store } from '../media-desk/src/store.js'
 import { itemMaterials } from '../media-desk/src/creative-materials.js'
+import { WorkspaceStore } from '../media-desk/src/db/workspace-store.js'
+import { StudioRepository } from '../media-desk/src/studio/repository.js'
+import { createChatTurnRouter } from '../media-desk/src/creative-router.js'
+
+test('shutdown drains active callbacks and preserves waiting instructions without starting them',async()=>{
+  let snapshot,cleaned=false,startedWaiting=false
+  const queue=new ProjectTurnQueue({save(_project,value){snapshot=structuredClone(value)}})
+  const active=queue.submit('p',{turnId:'active',message:'当前指令'},signal=>new Promise(resolve=>{
+    signal.addEventListener('abort',()=>setImmediate(()=>{cleaned=true;resolve({})}),{once:true})
+  }))
+  const waiting=queue.submit('p',{turnId:'waiting',message:'尚未执行'},async()=>{startedWaiting=true})
+  const settled=Promise.allSettled([active,waiting])
+  await queue.stop()
+  assert.equal(cleaned,true);assert.equal(startedWaiting,false)
+  assert.equal(snapshot.active.turnId,'active');assert.equal(snapshot.waiting[0].turnId,'waiting')
+  assert.equal((await settled)[1].reason.code,'RUNTIME_CLOSING')
+  assert.throws(()=>queue.submit('p',{turnId:'late'},async()=>{}),{code:'RUNTIME_CLOSING'})
+})
+
+test('the unified canvas agent receives the selected objects and the media models chosen for this message',async()=>{
+  const state={items:[{id:'project',title:'角色设计'}],chat:[]}
+  const store={read:async()=>state,mutate:async(_label,edit)=>{edit(state);return state}}
+  const models={text:{provider:'fake',model:'fake'},image:'selected-image',video:'selected-video',audio:'selected-audio'}
+  const {performChatTurn}=createChatTurnRouter({resolveTurn:async()=>({models})})
+  const body={creative:true,focusId:'project',threadId:'main',turnId:randomUUID(),message:'重新生成这个角色图',canvasId:'canvas',connectionId:'connection',selectedNodeIds:['character']}
+  const selection={canvasId:'canvas',nodes:[{id:'character',type:'image',label:'原角色',data:{prompt:'原始角色设定'}}]}
+  let admitted
+  const harness=async input=>{admitted=input;return {reply:'已读取选区',receipts:[]}}
+  await performChatTurn({},store,{studio:{}},body,undefined,true,harness,undefined,new AbortController().signal,selection)
+  assert.deepEqual(admitted.selectedNodeIds,['character']);assert.deepEqual(admitted.canvasSelection,[{id:'character',type:'image',label:'原角色'}])
+  assert.deepEqual(admitted.mediaSelection,{image:'selected-image',video:'selected-video',audio:'selected-audio'})
+  assert.equal(admitted.connectionId,'connection');assert.equal(admitted.canvasId,'canvas')
+  await assert.rejects(performChatTurn({},store,{studio:{}},{...body,turnId:randomUUID()},undefined,true,harness,undefined,new AbortController().signal,{error:'所选节点已失效'}),/所选节点已失效/)
+})
 
 test('guidance waits for an admitted tool, takes priority over FIFO and targets only the observed turn', async () => {
   const queue = new ProjectTurnQueue()
@@ -44,6 +78,33 @@ test('guidance waits for an admitted tool, takes priority over FIFO and targets 
   assert.equal(queue.status('one').active, null)
 })
 
+test('canvas conversations run independently and persist only their own queue transitions',async t => {
+  const dir = await mkdtemp(join(tmpdir(),'thread-queue-'))
+  const workspace = new WorkspaceStore(dir)
+  t.after(async () => { workspace.close(); await rm(dir,{recursive:true,force:true}) })
+  const repo = new StudioRepository(workspace)
+  const queue = new ProjectTurnQueue({
+    save:(id,snapshot) => repo.saveQueue(id,snapshot),
+    assertOwner:(id,thread,turn) => repo.assertTurnOwner(id,thread,turn),
+  })
+  const release = Promise.withResolvers()
+  const first = queue.submit('p',{turnId:'one',message:'first'},() => release.promise)
+  const next = queue.submit('p',{turnId:'two',message:'next'},async () => {})
+  const other = queue.submit('p',{threadId:'new',turnId:'three',message:'hi'},async signal => {
+    assert.deepEqual(queue.status('p').waiting.map(job => job.id),['two'])
+    assert.equal(queue.cancel('p','one','new'),false)
+    assert.equal(signal.aborted,false)
+  })
+  assert.throws(() => queue.submit('p',{threadId:'new',turnId:'four',steerOf:'one'},async () => {}),/当前对话/)
+  await other
+  assert.deepEqual(repo.queuedTurns('p').map(row => row.id).sort(),['one','two'])
+  assert.throws(() => queue.submit('p',{turnId:'three'},async () => {}),/另一个项目或对话/)
+  assert.equal(queue.status('p','new').active,null)
+  release.resolve()
+  await Promise.all([first,next])
+  assert.deepEqual(repo.queuedTurns('p'),[])
+})
+
 test('edited queued messages capture the new instruction and its remaining material references together', async () => {
   const queue = new ProjectTurnQueue()
   const gate = Promise.withResolvers()
@@ -64,100 +125,63 @@ test('edited queued messages capture the new instruction and its remaining mater
   assert.deepEqual(await waiting,{message:'先看看当前序列',materialIds:[],offsets:{}})
 })
 
-test('project chat HTTP routes cancel inference, carry the original task and references, and recover accepted IDs', { timeout: 12000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'desk-chat-'))
-  const previous = process.env.DSH_HOME
-  process.env.DSH_HOME = root
-  const cleanup = []
-  t.after(async () => {
-    for (const stop of cleanup.reverse()) stop()
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
-    await rm(root, { recursive: true, force: true })
-  })
-  const calls = []
-  const started = Promise.withResolvers()
-  const guideStarted = Promise.withResolvers()
-  const finishGuide = Promise.withResolvers()
-  const services = {
-    connection: { requestRejection: () => null, admit: () => ({peer:{principal:{kind:"owner"}}}) },
-    agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'local' }) },
-    llm: { prepareCall: async () => ({ async *stream({ messages, signal }) {
-      const input = JSON.parse(messages[0].content[0].text)
-      calls.push(input)
-      if (calls.length === 1) {
-        started.resolve()
-        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-        // A provider can finish late even after receiving the signal.
-        yield { type: 'text-delta', text: '{"action":"script","script":"过时脚本"}' }
-        return
-      }
-      if (input.currentMessage === '改成竖屏') {
-        guideStarted.resolve()
-        await finishGuide.promise
-        yield { type: 'text-delta', text: '{"action":"script","script":"竖屏脚本"}' }
-      } else yield { type: 'text-delta', text: '{"action":"reply","reply":"收到"}' }
-    } }) },
-  }
+test('project chat refuses a missing Harness instead of falling back to a second model loop',async t => {
+  const root=await mkdtemp(join(tmpdir(),'desk-harness-only-')),previous=process.env.DSH_HOME,cleanup=[]
+  process.env.DSH_HOME=root
+  t.after(async()=>{for(const stop of cleanup.reverse())await stop();if(previous === undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=previous;await rm(root,{recursive:true,force:true})})
+  const store=new Store();await store.mutate('fixture',state=>{state.items=[{id:'project',title:'队列测试',body:'保留原始简报'}]})
+  let handle,legacyCalls=0
+  const services={connection:{requestRejection:()=>null,admit:()=>({peer:{principal:{kind:'owner'}}})},llm:{prepareCall:async()=>{legacyCalls++;throw new Error('legacy loop must not execute')}}}
+  MediaDesk.apply({get:key=>services[key],effect(fn){const off=fn();if(off)cleanup.push(off)},webServer:{register(route){handle=route.handler}}})
+  const req=Readable.from([Buffer.from(JSON.stringify({creative:true,focusId:'project',turnId:randomUUID(),message:'制作广告',materialIds:[]}))]);Object.assign(req,{method:'POST',url:'/media-desk/chat',headers:{}})
+  let response
+  const res={setHeader(){},end(value){response=JSON.parse(value)}}
+  await handle(req,res)
+  assert.equal(res.statusCode,503)
+  assert.match(response.error,/Harness/)
+  assert.equal(legacyCalls,0)
+})
+
+test('chat stop cancels a persisted Harness run outside the queue and respects project and conversation scope',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'desk-chat-stop-')),previous=process.env.DSH_HOME,cleanup=[]
+  process.env.DSH_HOME=root
+  let workspace
+  t.after(async()=>{workspace?.close();for(const stop of cleanup.reverse())await stop();if(previous === undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=previous;await rm(root,{recursive:true,force:true})})
+  const store=new Store();await store.mutate('fixture',state=>{state.items=[{id:'project',title:'当前项目'}]})
   let handle
-  MediaDesk.apply({ get: key => services[key], effect(fn) { const off = fn(); if (off) cleanup.push(off) },
-    webServer: { register(route) { handle = route.handler } } })
-  async function api(path, body) {
-    const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
-    Object.assign(req, { method: body ? 'POST' : 'GET', url: '/media-desk/' + path, headers: {} })
-    let json
-    const res = { setHeader() {}, end(data) { json = JSON.parse(data) } }
-    await handle(req, res)
-    return { status: res.statusCode, json }
+  const services={connection:{requestRejection:()=>null,admit:()=>({peer:{principal:{kind:'owner'}}})}}
+  MediaDesk.apply({get:key=>services[key],effect(fn){const off=fn();if(off)cleanup.push(off)},webServer:{register(route){handle=route.handler}}})
+  const dispatch=async(path,body)=>{
+    const req=Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);Object.assign(req,{method:body?'POST':'GET',url:'/media-desk/'+path,headers:{}})
+    let data;const res={setHeader(){},end(value){data=JSON.parse(value)}};await handle(req,res);return {status:res.statusCode,data}
   }
-  const store = new Store()
-  const item = { id: 'project', title: '队列测试', body: '雨后的车站', materials: [{kind:'text', title:'美术说明', text:'暖光'}] }
-  await store.mutate('fixture', s => { s.items = [item] })
-  const ref = itemMaterials(item).find(row => row.title === '美术说明')
-  const turn = message => ({ creative: true, focusId: item.id, message, turnId: randomUUID(), materialIds: [] })
-  const first = { ...turn('写一份脚本'), materialIds: [ref.id] }
-  const original = api('chat', first)
-  await started.promise
-  const queued = turn('最后再回答')
-  assert.equal((await api('chat/submit', queued)).status, 202)
-  assert.equal((await api('chat/clear', {itemId:item.id})).status, 409)
-  const change = (row, action, extra = {}) => api('chat/queue', {
-    focusId: item.id, turnId: row.turnId, expectedText: row.message, action, ...extra,
-  })
-  const attached = { ...turn('参考 @美术说明'), materialIds:[ref.id], mentionOffsets:{[ref.id]:3} }
-  await api('chat/submit', attached)
-  await change(attached, 'edit', {message:'先参考 @美术说明'})
-  attached.message = '先参考 @美术说明'
-  assert.equal((await change(attached, 'edit', {message:'只看文字'})).status, 200)
-  attached.message = '只看文字'
-  const removed = turn('删除这一条')
-  await api('chat/submit', removed)
-  assert.equal((await change(removed, 'remove')).status, 200)
-  assert.equal((await api('chat/submit', removed)).status, 409)
-  const guide = turn('改成方形')
-  await api('chat/submit', guide)
-  assert.equal((await change(guide, 'edit', {message:'改成竖屏'})).status, 200)
-  assert.equal((await change(guide, 'remove')).status, 409)
-  guide.message = '改成竖屏'
-  assert.equal((await change(guide, 'steer', {activeId:randomUUID()})).status, 409)
-  assert.equal((await change(guide, 'steer', {activeId:first.turnId})).status, 200)
-  await guideStarted.promise
-  assert.equal((await original).json.answer.interrupted, true)
-  assert.equal((await store.read()).items[0].drafts?.script, undefined)
-  assert.deepEqual(calls[1].interruptedTask.instructions, [first.message])
-  assert.match(JSON.stringify(calls[1].references), /暖光/)
-  await api('chat/submit', guide)
-  finishGuide.resolve()
-  await api('chat', attached)
-  await api('chat/submit', guide)
-  const { json } = await api('chat/activity?id=project')
-  assert.equal(calls.length, 4)
-  assert.equal(calls[3].currentMessage, attached.message)
-  assert.doesNotMatch(JSON.stringify(calls[3].references), /暖光/)
-  assert.equal(json.activity.active, null)
-  assert.equal(json.item.drafts.script.text, '竖屏脚本')
-  assert.deepEqual(json.chat.filter(m => m.role === 'user').map(m => m.text), [first.message,guide.message,queued.message,attached.message])
-  assert.equal((await api('chat/activity?id=project&after=' + json.chat.at(-1).id)).json.chat, undefined)
+  await dispatch('state')
+  workspace=new WorkspaceStore(store.root);const repository=new StudioRepository(workspace),id=randomUUID()
+  repository.createRun('project',{turnId:id,threadId:'other',message:'测试停止'})
+  const approval=repository.requestApproval('project',{runId:id,binding:{modelId:'fake'},reason:'不提交的测试确认'})
+  assert.equal((await dispatch('chat/activity?id=project&threadId=main')).data.activity.studioRun,null)
+  for (let i=0; i<101; i++) {
+    const recent = repository.createRun('project',{turnId:randomUUID(),threadId:'main',message:'another conversation'})
+    repository.updateRun(recent.id,{status:'completed'})
+  }
+  assert.equal((await dispatch('chat/activity?id=project&threadId=other')).data.activity.studioRun.id,id)
+  const wrong=await dispatch('chat/queue',{focusId:'project',threadId:'main',turnId:id,action:'cancel'})
+  assert.equal(wrong.status,409,JSON.stringify(wrong.data))
+  assert.equal(repository.getRun(id).status,'queued')
+  const stopped=await dispatch('chat/queue',{focusId:'project',threadId:'other',turnId:id,action:'cancel'})
+  assert.equal(stopped.status,200);assert.equal(stopped.data.studioRun,null)
+  assert.equal(repository.getRun(id).status,'cancelled');assert.equal(repository.approval('project',approval.id).status,'cancelled')
+  for(const childId of ['approval-'+randomUUID(),'resume-'+id+'-1']) {
+    repository.createRun('project',{turnId:childId,threadId:'other',message:'服务端后续执行'})
+    assert.equal((await dispatch('chat/queue',{focusId:'project',threadId:'main',turnId:childId,action:'cancel'})).status,409)
+    assert.equal(repository.getRun(childId).status,'queued')
+    assert.equal((await dispatch('chat/queue',{focusId:'project',threadId:'other',turnId:childId,action:'cancel'})).status,200)
+    assert.equal(repository.getRun(childId).status,'cancelled')
+  }
+  const completed=randomUUID();repository.createRun('project',{turnId:completed,threadId:'other',message:'已完成任务'})
+  repository.updateRun(completed,{status:'completed'})
+  assert.equal((await dispatch('chat/queue',{focusId:'project',threadId:'other',turnId:completed,action:'cancel'})).status,409)
+  assert.equal(repository.getRun(completed).status,'completed','a late stop cannot erase successful delivery')
 })
 
 test('a queued canvas turn keeps its original selection and stops before the next tool in a batch', async () => {
@@ -190,70 +214,3 @@ test('a queued canvas turn keeps its original selection and stops before the nex
   assert.equal(receipts[0].nodeId, 'chosen-at-send')
 })
 
-test('a delegated native tool can enter its own project slot while ordinary followups wait', {timeout:7000}, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'desk-native-turn-'))
-  const previous = process.env.DSH_HOME
-  process.env.DSH_HOME = root
-  const stops = []
-  t.after(async () => {
-    for (const stop of stops.reverse()) stop()
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
-    await rm(root, {recursive:true,force:true})
-  })
-  const nativeEvents = []
-  const sessionId = 'native-delegate'
-  const idle = Promise.withResolvers()
-  const promptStarted = Promise.withResolvers()
-  const allowNested = Promise.withResolvers()
-  const agent = {id:sessionId,session:{snapshotEvents:()=>nativeEvents},whenIdle:()=>idle.promise}
-  const agents = new Map([[sessionId,agent]])
-  const tools = new Map()
-  const messages = []
-  let handler
-  const ctx = {
-    agents, tools:{register(tool){tools.set(tool.name,tool)}},
-    workspaceRegistry:{create:async()=>({id:'workbench'}),archivedSessionIds:[],archiveSession:async()=>{},unarchiveSession:async()=>{}},
-    connection:{requestRejection(){},admit(){return {peer:{principal:{kind:'owner'}}}}},
-    webServer:{register(route){handler=route.handler}},
-    get(key){return this[key]},
-    effect(fn){const off=fn();if(typeof off==='function')stops.push(off)},
-    inject(keys,fn){if(keys.every(k=>this[k]))fn(this)},
-    agentDefaultModel:{currentSelection:()=>({provider:'test',model:'local'})},
-    llm:{resolveCallConfig:async()=>({}),prepareCall:async()=>({async *stream({messages:input}){
-      const {message}=JSON.parse(input[0].content[0].text)
-      messages.push(message)
-      yield {type:'text-delta',text:JSON.stringify({mode:'done',reply:'已回答 '+message})}
-    }})},
-    sessionController:{
-      create:async()=>({sessionId}),rename:async()=>{},agents:{selectForNextRequest(){}},
-      async prompt({requestId}){
-        nativeEvents.push({type:'user/message',data:{source:{rpcId:requestId,kind:'user'}}})
-        promptStarted.resolve()
-        await allowNested.promise
-        const result=await tools.get('workbench_project_chat').execute({id:'one',message:'查看选中的节点'}, {agent,callId:'nested',signal:new AbortController().signal})
-        assert.equal(result.reply,'已回答 查看选中的节点')
-        nativeEvents.push({type:'assistant/message',data:{turn:1,message:{content:[{type:'text',text:'原生任务完成'}]}}},
-          {type:'turn/end',data:{turn:1,reason:{kind:'completed'}}})
-        idle.resolve()
-      },
-    },
-  }
-  MediaDesk.apply(ctx)
-  await new Store().mutate('fixture',s=>{s.items=[{id:'one',title:'项目'}]})
-  async function chat(path,message){
-    const req=Readable.from([Buffer.from(JSON.stringify({focusId:'one',creative:true,turnId:randomUUID(),message}))])
-    Object.assign(req,{url:'/media-desk/'+path,method:'POST',headers:{},socket:{remoteAddress:'127.0.0.1'}})
-    let data
-    await handler(req,{setHeader(){},end(raw){data=JSON.parse(raw)}})
-    return data
-  }
-  const parent=chat('chat','/harness 查看项目画布')
-  await promptStarted.promise
-  const activity=await chat('chat/submit','之后再问')
-  assert.equal(activity.waiting.length,1)
-  allowNested.resolve()
-  assert.equal((await parent).answer.text,'原生任务完成')
-  await chat('chat','最后一条')
-  assert.deepEqual(messages,['查看选中的节点','之后再问','最后一条'])
-})

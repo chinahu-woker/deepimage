@@ -4,34 +4,43 @@ import { failedVideoRequest, runCanvasAgent } from '../media-desk/src/canvas-age
 import { creativeChatTurn } from '../media-desk/src/creative-chat.js'
 import { agentVideoSources } from '../media-desk/src/agent-video-sources.js'
 import { syncStoryboardLinks } from '../media-desk/src/storyboard-links.js'
-import { Toonflow } from '../media-desk/src/toonflow.js'
+import { StudioCanvasRuntime } from '../media-desk/src/studio/canvas-runtime.js'
+import { StudioCanvasChannel } from '../media-desk/src/studio/canvas-channel.js'
 
 const item = { id: 'p', title: '雨声', videoProject: { toonflow: { canvasId: 'main' }, shots: [] } }
 const tool = (tool, args, as) => ({ tool, args, as })
 const tools = (...calls) => ({ mode: 'tools', calls })
 const done = { mode: 'done', reply: '已完成。' }
 
-test('loading another project leaves a pinned canvas connection available', async () => {
-  const canvas = Object.assign(Object.create(Toonflow.prototype),{
-    ready:true,
-    importing:Promise.resolve(),
-    importingScope:{itemId:'other',connectionId:'other-tab'},
-    call:async name=>{
-      assert.equal(name,'getAppState')
-      return {workspaceRoot:'/workspace',connections:[
-        {id:'original-tab',state:{directory:'/workspace/original',canvasId:'film.json'}},
-      ]}
-    },
+test('project channels pin the intended canvas and reject inactive or foreign tabs', async () => {
+  const channel=new StudioCanvasChannel({})
+  channel.connect('original','original-tab',{canvasId:'film.json',active:true})
+  channel.connect('other','other-tab',{canvasId:'other.json',active:true})
+  const canvas=Object.assign(Object.create(StudioCanvasRuntime.prototype),{
+    channel,files:{migrate:async()=>{},directory:id=>'/workspace/'+id},
   })
   assert.deepEqual(await canvas.canvasTarget('original','film.json',undefined,'original-tab'),
-    {connectionId:'original-tab',directory:'/workspace/original',canvasId:'film.json'})
-  canvas.call = async ()=>assert.fail('the importing project or connection must stay protected')
-  for (const importingScope of [{itemId:'original',connectionId:'other-tab'},{itemId:'other',connectionId:'original-tab'}]) {
-    canvas.importingScope = importingScope
-    const timeout = AbortSignal.timeout(10)
-    await assert.rejects(canvas.canvasTarget('original','film.json',timeout,'original-tab'),
-      error=>error === timeout.reason || error.cause === timeout.reason)
-  }
+    {projectId:'original',connectionId:'original-tab',directory:'/workspace/original',canvasId:'film.json'})
+  await assert.rejects(canvas.canvasTarget('original',undefined,undefined,'other-tab'),{code:'CANVAS_UNAVAILABLE'})
+  channel.connect('original','original-tab',{active:false})
+  await assert.rejects(canvas.canvasTarget('original',undefined,undefined,'original-tab'),{code:'CANVAS_UNAVAILABLE'})
+})
+
+test('a remounted tab resumes only the pinned project and canvas', async () => {
+  const channel=new StudioCanvasChannel({})
+  const runtime=Object.assign(Object.create(StudioCanvasRuntime.prototype),{channel,files:{migrate:async()=>{},directory:id=>id}})
+  channel.connect('project','old',{canvasId:'film',active:true})
+  channel.disconnect('old')
+  channel.connect('foreign','other-project',{canvasId:'film',ready:true})
+  channel.connect('project','other-canvas',{canvasId:'poster',ready:true})
+  await assert.rejects(runtime.canvasTarget('project','film',undefined,'old'),{code:'CANVAS_UNAVAILABLE'})
+  const pending=runtime.canvasTarget('project','film',AbortSignal.timeout(2500),'old')
+  await new Promise(resolve=>setTimeout(resolve,25))
+  channel.connect('project','replacement',{canvasId:'film',ready:true})
+  const target=await pending
+  assert.equal(target.connectionId,'replacement')
+  await assert.rejects(runtime.canvasTarget('project','film',undefined,'other-project'),{code:'CANVAS_UNAVAILABLE'})
+  await assert.rejects(runtime.canvasTarget('project','film',undefined,'other-canvas'),{code:'CANVAS_CHANGED'})
 })
 
 test('agent video source connections follow the opened version and exclude inputs used only to make a keyframe', () => {
@@ -144,7 +153,7 @@ test('a failed text-only shot can resume alongside compatible shots without swit
     })
   })
   const generate = nodeId => tools(tool('nodeTools', {nodeId, name:'node:generateVideo', args:{}}))
-  const first = await run([generate('foreign-node'), generate('v1'), done])
+  const first = await run([{mode:'read_skill',feature:'media'}, generate('foreign-node'), generate('v1'), done])
   assert.match(first.answer.text, /第 1 镜已开始处理/)
   assert.match(first.answer.text, /第 3 镜正在生成/)
   assert.deepEqual(first.answer.errors, ['第 2 镜：' + modeError])
@@ -443,4 +452,24 @@ test('必需首帧使用本镜图片节点；显式禁止补图时不会调用�
   await run('生成第1镜视频')
   assert.equal(generated,1)
   assert(connected)
+})
+
+test('home and project planners send only a feature directory until a guide is requested', async () => {
+  for (const home of [false, true]) {
+    const prompts = []
+    const workbench = home ? {system:'私有工作台操作规范',user:'工作台详情及历史'} : undefined
+    const workflowRunner = {list: () => ({accountId:'test'})}
+    const canvas = {canvasTarget: async () => ({canvasId:'main'}), call: async () => ({details:{nodes:[]}})}
+    await runCanvasAgent({}, canvas, {workbench, item:home ? undefined : item, message:'工作流有哪些？',
+      workflowRunner, receipts:[], signal:new AbortController().signal}, async (_, request) => {
+      prompts.push(request)
+      const action = prompts.length === 1 ? {mode:'read_skill',feature:'workflow'} : done
+      return {model:'offline',text:JSON.stringify(action)}
+    })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[0].system, /ComfyUI/)
+    assert.doesNotMatch(prompts[0].system + prompts[0].user, /describeWorkflow|patchStoryboard|subject_definitions|私有工作台操作规范|工作台详情及历史/)
+    assert.match(prompts[1].system, /describeWorkflow/)
+    assert.doesNotMatch(prompts[1].system, /subject_definitions|patchStoryboard|私有工作台操作规范/)
+  }
 })

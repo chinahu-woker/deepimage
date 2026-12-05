@@ -12,6 +12,8 @@ import 'dart:typed_data';
 
 import 'package:dsh_remote/src/carrier/tunnel_carrier.dart' show harnessRemoteAllowlist;
 import 'package:dsh_remote/src/crypto/noise_ik.dart';
+import 'package:dsh_remote/src/pairing/device_pairing.dart' show pairingProof;
+import 'package:dsh_remote/src/server/server_api.dart' show deviceRecoveryPath;
 import 'package:dsh_remote/src/protocol/control.dart';
 import 'package:dsh_remote/src/protocol/messages.dart';
 import 'package:dsh_remote/src/transport/rtc_chunking.dart';
@@ -90,6 +92,8 @@ class FakeRemoteServer {
   final Map<String, FakeDevice> devices = {};
   final Map<String, FakeToken> _tokens = {};
   final Set<String> _webTokens = {};
+  final _recoveries = <String, ({String id, String deviceId, String proof})>{};
+  bool supportsRecovery = true;
   final Map<String, Map<String, Object?>> _qr = {};
   final Map<String, FakePeer> peers = {};
   final Map<String, FakeLink> links = {};
@@ -268,12 +272,33 @@ class FakeRemoteServer {
       final device = ((await body())['device']! as Map).cast<String, Object?>();
       final old = devices[device['deviceId']];
       if (old != null && old.revoked) return error(403, 'DEVICE_REVOKED');
-      if (old != null && old.descriptor['identityKey'] != device['identityKey']) {
-        return error(409, 'PEER_IDENTITY_MISMATCH');
+      if (old != null) {
+        if (!supportsRecovery || request.headers.value('X-Device-Recovery') != '1' || old.descriptor['identityKey'] != device['identityKey']) {
+          return error(409, 'PEER_IDENTITY_MISMATCH');
+        }
+        final keys = X25519KeyPair.generate();
+        final id = uuidV7();
+        final proof = pairingProof(
+          devicePrivateKey: keys.privateKey, serverPublicKey: old.descriptor['identityKey']! as String,
+          sessionId: id, side: 'mobile', path: deviceRecoveryPath, rawJson: jsonEncode({'deviceId': old.id}),
+        );
+        _recoveries[auth] = (id: id, deviceId: old.id, proof: proof);
+        return json(200, {'challengeId': id, 'serverPublicKey': keys.publicKeyBase64Url});
       }
       devices[device['deviceId']! as String] = FakeDevice(device);
       _tokens.removeWhere((_, t) => t.deviceId == device['deviceId']);
       return json(200, _issue(device['deviceId']! as String));
+    }
+    if (request.method == 'POST' && path == deviceRecoveryPath) {
+      final b = await body();
+      final pending = _recoveries[auth];
+      if (pending == null || pending.id != b['challengeId'] || pending.deviceId != b['deviceId'] ||
+          pending.proof != b['proof'] || devices[pending.deviceId]!.revoked) {
+        return error(403, 'DEVICE_PROOF_INVALID');
+      }
+      _recoveries.remove(auth);
+      _tokens.removeWhere((_, t) => t.deviceId == pending.deviceId);
+      return json(200, _issue(pending.deviceId));
     }
     if (request.method == 'POST' && path == '/api/v1/auth/refresh') {
       if (misrouteNextRefresh) {

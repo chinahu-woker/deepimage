@@ -155,7 +155,7 @@ export default async function Downloads() {
           <ReleaseList {...desktop} empty="暂无已发布的桌面软件包。" />
           <details className="op-install-help">
             <summary>桌面安装前须知</summary>
-            <p>解压后运行对应平台的安装器。首次安装请联网，并预留至少 3 GB 空间。按提示完成官方 DeepSeek Harness 的首次启动并退出，然后继续安装插件。</p>
+            <p>请先安装官方 DeepSeek Harness，完成首次启动后退出。插件离线包不包含 Harness 安装包；完整解压后运行对应平台的安装器即可离线安装插件，请预留至少 6 GB 空间。</p>
             <p>macOS 安装器尚未经 Apple 公证，Windows 安装器尚未签名。系统可能提示或阻止运行。</p>
           </details>
           <Link href="/guides" className="op-text-link">查看桌面安装教程 <ArrowRight size={17} aria-hidden="true" /></Link>

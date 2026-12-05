@@ -1,6 +1,6 @@
 {
   "name": "dsh-media-generation",
-  "version": "0.2.32",
+  "version": "0.2.34",
   "description": "AI creation and social publishing workspace for DeepSeek Harness",
   "type": "module",
   "main": "./src/index.js",
@@ -39,10 +39,13 @@
     "test:core": "node tests/newapi-session.test.cjs && node --test tests/release-security.test.cjs tests/secret-box.test.js tests/updater.test.cjs tests/official-skills.test.cjs tests/image-tool-guidance.test.cjs tests/newapi-relogin.test.cjs && npm run test:agent",
     "build:freecut": "node scripts/buildFreeCut.mjs",
     "build:client": "node scripts/build-integrated-client.mjs",
-    "prepack": "node -e \"throw new Error('Use npm run pack:plugin for signed protected releases.')\""
+    "prepack": "node -e \"throw new Error('Use npm run pack:plugin for signed protected releases.')\"",
+    "build:canvas": "node scripts/build-studio-canvas.mjs",
+    "test:studio": "node --test tests/studio-*.test.mjs tests/unified-canvas-engine.test.mjs"
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.5 <0.3.0"
+    "dsh": ">=0.2.2-rc.3 <0.3.0",
+    "node": ">=22.19.0"
   },
   "dsh": {
     "bundle": {
@@ -60,9 +63,10 @@
     }
   },
   "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.3.0",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-credentials": "^0.2.1-alpha.2",
-    "@deepseek-ai/dsh-tools": "^0.2.1-alpha.2"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.3.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
@@ -109,8 +113,13 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.19.0",
+    "fabric": "7.4.0",
+    "hyperframes": "0.10.10",
+    "parse5": "7.3.0",
     "pdfjs-dist": "5.6.205",
     "playwright-core": "^1.56.1",
+    "postcss": "8.5.34",
+    "pptxgenjs": "4.0.1",
     "proper-lockfile": "4.1.2",
     "sense-now": "https://codeload.github.com/canyueY/sense-now/tar.gz/dc327eb7424898650675bb79731f626a5869c32b",
     "word-extractor": "1.0.4",

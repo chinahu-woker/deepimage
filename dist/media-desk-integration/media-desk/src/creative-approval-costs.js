@@ -2,10 +2,14 @@ const validAmount = value => Number.isSafeInteger(value) && value >= 0
 
 export function workflowCost(quote,outputDuration) {
   const seconds = quote?.seconds ?? (quote?.kind === 'video_sec_cost' ? outputDuration : undefined)
-  if (!quote || !Number.isSafeInteger(seconds) || seconds < 1 ||
+  if (!quote ||
       ![quote.peak,quote.offPeak,quote.minimum].every(validAmount)) return
+  if (quote.kind === 'local_comfyui') return {unit:'cny',low:0,high:0}
+  if (quote.kind === 'video_sec_cost' && (!Number.isSafeInteger(seconds) || seconds < 1)) return
+  const duration = seconds == null ? 1 : seconds
+  if (!Number.isSafeInteger(duration) || duration < 1) return
   const [low,high] = [quote.peak,quote.offPeak].sort((a,b)=>a - b)
-    .map(rate=>Math.max(quote.minimum,rate * seconds) * 1000)
+    .map(rate=>Math.max(quote.minimum,rate * duration) * 1000)
   if (validAmount(low) && validAmount(high)) return {unit:'cny',low,high}
 }
 

@@ -1,3 +1,4 @@
+import '../common/brief_notice.dart';
 // SPDX-FileCopyrightText: 2026 CikeSeven
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
@@ -359,23 +360,13 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
   void _voiceMessage(VoiceMessage message) {
     if (!mounted) return;
     final voice = widget.voice;
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message.text),
-          persist: false,
-          action: message.openSettings && voice != null
-              ? SnackBarAction(label: appL10n.chatGoToSettings, onPressed: () => voice.bridge.openSettings())
-              : message.change
-              ? SnackBarAction(
-                  label: appL10n.nearbyChange,
-                  onPressed: () =>
-                      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceSettingsPage())),
-                )
-              : null,
-        ),
-      );
+    final settings = message.openSettings && voice != null;
+    ScaffoldMessenger.maybeOf(context)?.showTopNotice(message.text,
+      actionLabel: settings ? appL10n.chatGoToSettings : message.change ? appL10n.nearbyChange : null,
+      onAction: settings ? () => voice.bridge.openSettings() : message.change
+          ? () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceSettingsPage()))
+          : null,
+    );
   }
 
   void _startVoice() {

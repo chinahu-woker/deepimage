@@ -18,7 +18,8 @@ import '../../state/adaptive_layout_state.dart';
 import '../../state/android_features.dart';
 import '../../state/app_info.dart';
 import '../../state/composer_insert.dart';
-import '../../state/connection_state.dart' show activeConnectionProvider;
+import '../../state/connection_state.dart' show activeConnectionProvider, HostConnection;
+import '../../state/studio_engine_startup.dart';
 import '../../state/draft_store.dart' show currentChatDraftKeyProvider;
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
 import '../../state/hosts_state.dart' show activeHostProvider;
@@ -29,6 +30,7 @@ import '../../state/studio_account_state.dart' show studioAccountProvider;
 import '../bots/bot_alerts.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
+import '../common/edge_fade.dart';
 import '../engine/engine_screen.dart';
 import '../engine/reset_outcome.dart';
 import '../features/all_features_page.dart';
@@ -286,16 +288,39 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
 
     Future<bool> generate(String owner, String prompt, bool Function() detailIsCurrent) async {
       if (!mounted || !detailIsCurrent()) return false;
-      final connection = readListConnection(ref.read(activeConnectionProvider), host);
-      if (connection == null) return false;
       final account = ref.read(studioAccountProvider.notifier);
       final revision = account.sessionRevision;
-      bool current() =>
-          mounted &&
-          detailIsCurrent() &&
-          ref.read(activeHostProvider) == host &&
-          ref.read(studioAccountProvider).value?.identity == owner &&
-          account.sessionRevision == revision &&
+      bool stillHere() => mounted && detailIsCurrent() &&
+          ref.read(activeHostProvider) == host && ref.read(studioAccountProvider).value?.identity == owner &&
+          account.sessionRevision == revision;
+      if (!stillHere()) return false;
+      var ready = readListConnection(ref.read(activeConnectionProvider), host);
+      if (ready == null && AppInfo.studioLocalRuntime && host.isLocal) {
+        final pending = Completer<HostConnection?>();
+        void check() {
+          if (pending.isCompleted) return;
+          if (!stillHere()) { pending.complete(null); return; }
+          final connection = readListConnection(ref.read(activeConnectionProvider), host);
+          final startup = ref.read(studioEngineStartupProvider);
+          if (connection != null || startup == StudioEngineStartup.failed || startup == StudioEngineStartup.stopped) {
+            pending.complete(connection);
+          }
+        }
+        ref.read(studioEngineStartupProvider.notifier).requestForSend();
+        final subscriptions = [
+          ref.listenManual(activeConnectionProvider, (_, _) => check()),
+          ref.listenManual(studioEngineStartupProvider, (_, _) => check()),
+        ];
+        try {
+          check();
+          ready = await pending.future.timeout(const Duration(seconds: 45), onTimeout: () => null);
+        } finally {
+          for (final subscription in subscriptions) { subscription.close(); }
+        }
+      }
+      final connection = ready;
+      if (connection == null || !stillHere()) return false;
+      bool current() => stillHere() &&
           identical(readListConnection(ref.read(activeConnectionProvider), host)?.client, connection.client);
       final String id;
       try {
@@ -324,11 +349,17 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     }
   }
 
+  // The child receives the down event before either enclosing panel recognizer.
+  int? _scrollPointer;
+
+  bool _allowsPanelDrag(int pointer) => pointer != _scrollPointer;
+
   /// The drawer's swipe (right to open, left to push back).
   Map<Type, GestureRecognizerFactory> get _drawerGestures => {
     DrawerDragRecognizer: GestureRecognizerFactoryWithHandlers<DrawerDragRecognizer>(
       () => DrawerDragRecognizer(
         isOpen: () => _drawer.value > 0,
+        allowsPointer: _allowsPanelDrag,
         onStart: () => _onDragStart(_drawer),
         onDelta: (dx) => _onDragDelta(_drawer, _drawerWidth(context), dx),
         onEnd: (velocity) => _onDragEnd(_drawer, _drawerWidth(context), velocity),
@@ -345,6 +376,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
       QuickPanelDragRecognizer: GestureRecognizerFactoryWithHandlers<QuickPanelDragRecognizer>(
         () => QuickPanelDragRecognizer(
           isOpen: () => _quickPanel.value > 0,
+          allowsPointer: _allowsPanelDrag,
           onStart: () => _onDragStart(_quickPanel),
           onDelta: (dx) => _onDragDelta(_quickPanel, _quickPanelWidth(context), -dx),
           onEnd: (velocity) => _onDragEnd(_quickPanel, _quickPanelWidth(context), -velocity),
@@ -475,7 +507,13 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                               // No drawer to pull while the sidebar shows.
                               behavior: HitTestBehavior.translucent,
                               gestures: {if (!sidebar) ..._drawerGestures, if (quickPanelOn) ..._quickPanelGestures},
-                              child: chat,
+                              child: NotificationListener<HorizontalScrollTouch>(
+                                onNotification: (touch) {
+                                  _scrollPointer = touch.pointer;
+                                  return true;
+                                },
+                                child: ScrollConfiguration(behavior: const ChatScrollBehavior(), child: chat),
+                              ),
                             ),
                             sidebar: SessionsDrawer(
                               key: const ValueKey('persistent-sidebar'),

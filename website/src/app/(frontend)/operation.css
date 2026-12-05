@@ -296,3 +296,24 @@
 @media (prefers-reduced-motion: reduce) {
   .op-button { transition: none; }
 }
+
+.op-document-page { min-height: 75vh; padding-block: 72px 96px; }
+.op-document { max-width: 860px; }
+.op-document-header { padding-bottom: 36px; border-bottom: 1px solid var(--op-line); }
+.op-document-label { color: var(--op-muted); font-size: 14px; font-weight: 700; }
+.op-document-header h1 { margin: 12px 0 16px; font-size: clamp(38px, 6vw, 58px); line-height: 1.2; letter-spacing: -.04em; }
+.op-document-header > p:last-child { margin: 0; color: var(--op-muted); line-height: 1.8; }
+.op-document-content { padding-top: 20px; font-size: 15px; line-height: 1.9; }
+.op-document-content section { padding-top: 20px; }
+.op-document-content h2 { margin: 12px 0; font-size: 23px; line-height: 1.4; }
+.op-document-content h3 { margin: 24px 0 6px; font-size: 17px; }
+.op-document-content p { color: var(--op-muted); }
+.op-document-content strong { color: var(--op-ink); }
+.op-document-content p a { color: var(--op-ink); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.op-support-contact .op-button { margin: 6px 0; }
+.op-support-wechat { width: min(100%, 220px); margin-top: 28px; }
+.op-support-wechat img { width: 100%; height: auto; border-radius: 10px; }
+.op-support-wechat p { margin: 8px 0 0; font-size: 14px; }
+@media (max-width: 700px) {
+  .op-document-page { padding-block: 48px 72px; }
+}

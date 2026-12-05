@@ -17,3 +17,7 @@
 .trend-source-actions{display:flex;align-items:center;flex-wrap:wrap;gap:1rem}
 .trend-source-actions label{margin:0}
 .trend-source-actions button{margin-left:auto}
+
+#analytics .panel {min-width:0}
+#analytics .metrics {grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))}
+#analytics td small {display:block}

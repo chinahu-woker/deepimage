@@ -8,6 +8,11 @@ const safeSlug = slug => typeof slug === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}
 const skillName = name => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
 const skillsRoot = () => join(resolve(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')), 'skills')
 
+export function creativeVideoPreview(src) {
+  if (typeof src !== 'string' || !/^\/?media-desk\/files\/[\w-][\w.-]{0,240}\.(?:mp4|webm|mov|m4v)$/i.test(src)) return undefined
+  return {kind:'video',src:'/'+src.replace(/^\//,'')}
+}
+
 export function creativeSkillMetadata(content) {
   const block = /^```deepoperation-video\r?\n(\{[^\n]+\})\r?\n```(?:\r?\n|$)/m.exec(content || '')
   if (!block || block.index > 800) return null
@@ -71,7 +76,10 @@ export async function installedSkills(root = skillsRoot()) {
       if (folder && !isSkillhub) { try { official = JSON.parse(await readFile(join(base, '.deepoperation-skill.json'), 'utf8')) } catch {} }
       const isOfficial = official?.slug === dir.name && official?.slug === header.name
       const coverUrl = isSkillhub ? skillHubCoverUrl(meta.coverUrl) : isOfficial ? officialCoverUrl({ mimeType: 'image/unknown', url: official.coverUrl }) : undefined
-      items.push({ name: header.name, description: header.description, content: header.content, source: isSkillhub ? 'skillhub' : isOfficial ? 'official' : 'user-dsh', ...(isSkillhub || isOfficial ? { version: String((isSkillhub ? meta : official).version || '') } : {}), ...(coverUrl ? { coverUrl } : {}), ...(authored && {label:authored.label}) })
+      const preview = authored && folder
+        ? await readFile(join(base,'.deepoperation-preview.json'),'utf8').then(value => creativeVideoPreview(JSON.parse(value).src)).catch(() => undefined)
+        : undefined
+      items.push({ ...(preview && {preview}), name: header.name, description: header.description, content: header.content, source: isSkillhub ? 'skillhub' : isOfficial ? 'official' : 'user-dsh', ...(isSkillhub || isOfficial ? { version: String((isSkillhub ? meta : official).version || '') } : {}), ...(coverUrl ? { coverUrl } : {}), ...(authored && {label:authored.label}) })
     } catch { /* A deleted or damaged installation is not advertised. */ }
   }
   return items

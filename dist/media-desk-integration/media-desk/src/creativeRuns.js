@@ -1063,7 +1063,7 @@ export class CreativeRuns {
 
   async prepareDraft(item,{threadId,turnId,intent,message,deliveryMessage = message,plan,references,model,audioModel,workflowId,shotRoutes,scopeNumbers,nextNumbers,accountId,
     canvasId,connectionId,sourceRevision,deliveryDefaults,soundtrack,soundtrackRequested = creativeSoundtrackIntent(message) === 'select',
-    voiceTrack,musicDirection,musicSelection,inheritShotReferences,campaign,vocal,outputOptions,outputFormats}) {
+    voiceTrack,musicDirection,musicSelection,inheritShotReferences,campaign,vocal,outputOptions,outputFormats,dramaRevision}) {
     const design = visualDesign(plan.visualDesign)
     const shots = normalizedShots(plan.shots,design)
     const voices = dialogueVoices(shots,plan.voiceDirections)
@@ -1105,6 +1105,7 @@ export class CreativeRuns {
     const suggestedNarration = delivery.narration && !requestedDelivery.narration
     const draft = {
       id:randomUUID(), turnId, threadId:main(threadId), intent, message, status:'draft', stage:'plan', version:1,
+      ...(dramaRevision && {dramaRevision}),
       plan:{ title:clip(plan.title, 180) || item.title, ratio:plan.ratio === '16:9' ? '16:9' : '9:16', seconds:plan.seconds || 5,
         style:clip(plan.style, 300), characters:plan.characters, notice:plan.referenceNotice, shots,
         ...(plan.musicVideo && {musicVideo:plan.musicVideo}),
@@ -1374,7 +1375,7 @@ export class CreativeRuns {
   async action({ itemId, threadId, runId, version, action, shots, number, numbers, line, model, workflowId, shotRoutes, referenceIds, delivery, audioModel,
     autoAudit, autoCutAudit, voiceDirections, visualImages, visualDirection, assetDescriptions, visualReferenceIds, assetKey, connectionId, canvasId,
     clearScope, repair, comparisonId, comparisonVersion, variantId, comparisonRoute, soundtrackId, voiceTrackId, voiceCaptionLanguage, musicDirection, messageId, exportId, exportIds, adaptCampaignFormats, planVersion, takeVersionId, takeSelections, campaignCopy, campaignPosterPrompt, campaignPosterProvider, posterVersion, imageSetVersion }, { onReview, previewNumbers, auditSelection, onAudit, onPackage, musicSelection, signal,
-      videoOnly, onRecheck, onTake, comparisonOwner } = {}) {
+      videoOnly, onRecheck, onTake, comparisonOwner, dramaNumbers, authorizeDrama } = {}) {
     const state = await this.store.read()
     const { item, run } = scopedRun(state, itemId, threadId, runId)
     const key = { itemId, threadId, runId }
@@ -2029,10 +2030,12 @@ export class CreativeRuns {
       })
     }
     if (action !== 'confirm' && action !== 'continue') throw conflict('未知创作任务操作。', 400)
+    if (run.dramaRevision && !authorizeDrama) throw conflict('请在短剧工作台授权后运行此批分镜。')
+    const renderRun = dramaNumbers ? {...run,nextNumbers:dramaNumbers} : run
     const linked = run.stage === 'plan' && run.imageSetId
     if (linked) planRevisionScope(item,run,canvasId)
     const [confirmation,images] = await Promise.all([
-      this.prepareConfirmation(item,run,{connectionId,canvasId,requireAll:Boolean(linked || run.output?.variantPackage && run.stage === 'plan')}),
+      this.prepareConfirmation(item,renderRun,{connectionId,canvasId,drama:Boolean(authorizeDrama),requireAll:Boolean(linked || run.output?.variantPackage && run.stage === 'plan')}),
       linked ? this.imageSets.prepareLinkedConfirmation(item,run,imageSetVersion) : undefined,
     ])
     const approved = !confirmation.needsReview && !images?.needsReview
@@ -2043,6 +2046,8 @@ export class CreativeRuns {
         return !source || !itemMaterials(source).some(row=>row.id === ref.id)
       })) throw conflict('本批使用的简报文档已更新，请用最新资料重新策划图文和视频。')
       images?.apply(target,current,approved)
+      signal?.throwIfAborted()
+      if (approved && authorizeDrama) authorizeDrama(target,current,confirmation.approvedCosts)
       if (approved || confirmation.needsReview) confirmation.apply(current,target)
       if (approved && current.mixedDelivery?.status === 'planned') {
         const set = this.imageSets.linkedSet(target,current)
@@ -2062,7 +2067,7 @@ export class CreativeRuns {
     return result
   }
 
-  async prepareConfirmation(item,run,{connectionId,canvasId,requireAll = false} = {}) {
+  async prepareConfirmation(item,run,{connectionId,canvasId,requireAll = false,drama = false} = {}) {
     const needsReview = patch => ({needsReview:true,apply:current=>Object.assign(current,patch),error:patch.error})
     if (!['draft','needsReview','failed','partial','stopped'].includes(run.status)) throw conflict('任务正在运行或已经完成。')
     if (canvasId && run.canvasId && run.canvasId !== canvasId) throw conflict('请回到任务所在画布。')
@@ -2121,7 +2126,7 @@ export class CreativeRuns {
     }
     const comparable = step => [step.number,step.line,step.offset,step.limit,step.route,step.price,step.prerequisites,step.recipe,step.output,step.error]
     const comparableWork = task => [...task.steps.filter(eligible),...(task.narration || []).filter(eligibleVoice)].map(comparable)
-    if (JSON.stringify(comparableWork(run)) !== JSON.stringify(comparableWork(reviewed))) {
+    if (!drama && JSON.stringify(comparableWork(run)) !== JSON.stringify(comparableWork(reviewed))) {
       return needsReview({steps:reviewed.steps,narration:reviewed.narration,choices:reviewed.choices,visualSlots:reviewed.visualSlots,
         status:'needsReview',error:'生成配置、素材或费用已更新。请检查预览后确认。'})
     }
@@ -2140,7 +2145,7 @@ export class CreativeRuns {
       throw conflict('本次选择的视频镜头暂时无法重试，请核对原任务的素材或生成工具。')
     }
     const cutApprovals = run.cutAuditAfterDelivery && !run.nextVideoOnly ? plannedCutAudits(reviewed) : []
-    return {apply:(current,target)=>{
+    return {approvedCosts:drama ? summarizeApprovalCosts(creativeApprovalCosts(reviewed)) : undefined,apply:(current,target)=>{
       if (current.shotRevision && current.shotRevision.activeVersionId !== activeRevisionVersion(target,current.shotRevision.step,current.canvasId,current)) {
         throw conflict(current.shotRevision.repair ? '画布已切换到其他视频版本。请取消重做并从原审核结果重新打开。'
           : '画布已切换到其他视频版本。请更新本镜预览后重新确认。')
@@ -2256,7 +2261,7 @@ export class CreativeRuns {
       title:run.plan.title, ratio:run.plan.ratio, seconds:run.plan.seconds, style:run.plan.style, characters:run.plan.characters,
       ...(run.plan.musicVideo && {musicVideo:run.plan.musicVideo,musicVideoTrack:run.soundtrack}),
       ...(run.plan.notice && {referenceNotice:run.plan.notice}),
-      ...(run.plan.visualDesign && { visualDesign:run.plan.visualDesign }),
+      ...(run.plan.visualDesign && !item.dramaPipeline?.assetsMigrated && { visualDesign:run.plan.visualDesign }),
       ...(run.plan.voiceDirections && {voiceDirections:run.plan.voiceDirections}),
       shots:run.plan.shots.map((shot, index) => {
         const existing = carried.shots?.[index]
@@ -3097,14 +3102,22 @@ export class CreativeRuns {
     void this.scan().catch(error => console.error('恢复创作任务失败', error.message))
   }
 
-  stop() {
+  async stop() {
     this.closed = true
     clearInterval(this.timer)
+    const workers = [this.projectWorkers,this.statusWorkers,this.bindingWorkers,this.voiceWorkers,this.musicWorkers,this.visualWorkers,this.campaignWorkers,
+      this.campaignDeliveryWorkers,this.automaticPackageWorkers,this.groupWorkers,this.videoChecks,this.auditWorkers,this.packageWorkers]
+      .flatMap(map => [...map.values()]).filter(work => typeof work?.then === 'function')
+    // 给在途写库和请求有限时间收尾，避免关机时数据库已关闭。
+    let timer
+    await Promise.race([Promise.allSettled(workers), new Promise(resolve => { timer = setTimeout(resolve, 10_000); timer.unref?.() })])
+    clearTimeout(timer)
   }
 
   async scan() {
     if (this.closed) return
     for (const item of (await this.store.read()).items) {
+      this.retryDrama?.(item)
       if (item.creativeRuns?.some(canPackageCampaign)) this.wakeCampaignDelivery(item.id)
       if (item.creativeRuns?.some(run=>automaticPackagePending(run) && this.automaticPackageInputs(item,run))) this.wakeAutomaticPackage(item.id)
       if (item.creativeRuns?.some(run=>campaignPosterActive(run.campaign?.poster))) this.wakeCampaign(item.id)

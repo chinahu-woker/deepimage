@@ -99,7 +99,11 @@ export function prepareWorkbenchCaptions(projectId: string, request: CaptionRequ
   if (deadline <= Date.now()) throw new Error('字幕请求已超时。')
   const expiry = setTimeout(()=>job.controller.abort(),Math.min(deadline - Date.now(),180_000))
   jobs.set(requestId,job)
-  if (jobs.size > 6) jobs.delete(jobs.keys().next().value!)
+  if (jobs.size > 6) {
+    const oldest = jobs.keys().next().value!
+    jobs.get(oldest)?.controller.abort()
+    jobs.delete(oldest)
+  }
   void prepare(projectId,request,job).then(result=>{ job.result = result },cause=>{
     job.error = cause instanceof Error ? cause.message : '无法准备字幕。'
   }).finally(()=>{ clearTimeout(expiry); job.pending = false })

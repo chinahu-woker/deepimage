@@ -1,0 +1,16 @@
+[Unit]
+Description=Read honeypot status and start the fixed collector unit
+
+[Service]
+ExecStart=/usr/bin/node /usr/local/lib/deepoperation-honeypot-admin/monitor.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=112M
+TasksMax=24

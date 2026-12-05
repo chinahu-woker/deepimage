@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { creativeVideoPreview } from '../../src/skill-download.js'
 import { extractJson } from './ai.js'
 import { creativeVideoDefaults } from './creative-skills.js'
 
@@ -34,7 +35,8 @@ export function creativeSkillFromRun(run) {
   ].join('\n\n')
   const key = createHash('sha256').update(JSON.stringify([run.id,rules,defaults])).digest('hex')
   const id = [key.slice(0,8),key.slice(8,12),key.slice(12,16),key.slice(16,20),key.slice(20,32)].join('-')
-  return {id,title:'视频创作流程',description:'复用这批分镜的节奏、画面组织和成片审核方法。',rules,defaults}
+  const preview = (run.steps || []).filter(step=>step.status === 'completed').map(step=>creativeVideoPreview(step.src)).find(Boolean)
+  return {id,...(preview && {preview}),title:'视频创作流程',description:'复用这批分镜的节奏、画面组织和成片审核方法。',rules,defaults}
 }
 
 export async function draftCreativeSkill({ run, message, history, callText, signal }) {
@@ -52,7 +54,7 @@ export async function draftCreativeSkill({ run, message, history, callText, sign
   const title = line(reusableText(text(result?.title,80)),80), description = line(reusableText(text(result?.description,240)),240)
   const rules = text(reusableText(text(result?.rules,4800)),4800)
   if (!title || !description || !rules) throw problem('技能草稿需要名称、使用说明和创作方法。',422)
-  return {id:randomUUID(),title,description,rules,...(baseline?.defaults && {defaults:baseline.defaults})}
+  return {id:randomUUID(),title,description,rules,...(baseline?.preview && {preview:baseline.preview}),...(baseline?.defaults && {defaults:baseline.defaults})}
 }
 
 export async function saveCreativeSkill(home, proposal) {
@@ -76,5 +78,7 @@ export async function saveCreativeSkill(home, proposal) {
       }
     })
   } finally { await rm(temp,{force:true}) }
+  const preview=creativeVideoPreview(proposal.preview?.src)
+  if (preview) await writeFile(join(dir,'.deepoperation-preview.json'),JSON.stringify(preview),{flag:'wx',mode:0o600}).catch(error=>{if(error.code !== 'EEXIST')throw error})
   return {name,label,description:line(description,240)}
 }

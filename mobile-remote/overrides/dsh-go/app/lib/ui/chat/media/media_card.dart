@@ -946,7 +946,7 @@ Future<void> saveMediaItems(BuildContext context, WidgetRef ref, String sessionI
     messenger?.showBriefNotice(videos.isEmpty ? l10n.mediaSavedCount(saved) : l10n.mediaSavedFilesCount(saved));
   }
   if (failure != null) {
-    messenger?.showSnackBar(SnackBar(content: Text(gallerySaveErrorText(failure))));
+    messenger?.showTopNotice(gallerySaveErrorText(failure));
   }
 }
 
@@ -974,7 +974,7 @@ Future<void> shareMediaItems(BuildContext context, WidgetRef ref, String session
     if (files.isEmpty) return;
     await SharePlus.instance.share(ShareParams(files: files, fileNameOverrides: names));
   } catch (_) {
-    messenger?.showSnackBar(SnackBar(content: Text(l10n.chatShareFailed)));
+    messenger?.showTopNotice(l10n.chatShareFailed);
   }
 }
 
@@ -986,6 +986,6 @@ Future<void> openMediaElsewhere(BuildContext context, WidgetRef ref, String sess
         .read(artifactFilesProvider)
         .open(sessionId, Artifact(path: item.path, origin: ArtifactOrigin.linked, turn: 0), chooser: true);
   } catch (e) {
-    messenger?.showSnackBar(SnackBar(content: Text(artifactErrorText(e))));
+    messenger?.showTopNotice(artifactErrorText(e));
   }
 }

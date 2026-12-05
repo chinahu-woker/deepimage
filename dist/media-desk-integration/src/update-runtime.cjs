@@ -110,7 +110,10 @@ async function installTransaction(plan, options) {
     try {
       await writeUpdateState(plan, 'installing', '正在安装更新，请勿启动 Harness。')
       console.log('正在安装 deepOperation ' + verified.version + '…')
-      const result = await (options.run || run)(process.execPath, [...plan.cliArgs, 'plugin', '--profile', plan.name, 'add', plan.archive], {
+      const addArgs = options.prepareLocalPackage ? await options.prepareLocalPackage(profile, verified) : [plan.archive]
+      // Releases carry prebuilt native dependencies. Keep installation aligned
+      // with the offline build and do not execute dependency lifecycle scripts.
+      const result = await (options.run || run)(process.execPath, [...plan.cliArgs, 'plugin', '--profile', plan.name, 'add', '--ignore-scripts', ...addArgs], {
         cwd: profile, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home },
         windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024,
       })

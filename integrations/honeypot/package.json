@@ -1,0 +1,14 @@
+{
+  "name": "deepoperation-honeypot",
+  "version": "1.0.0",
+  "description": "Per-IP rate limiting, New API deception honeypot, canary key correlation, and SHA-256 hash-chained forensic logger.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "report": "node report.mjs",
+    "test": "node --test test/honeypot.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

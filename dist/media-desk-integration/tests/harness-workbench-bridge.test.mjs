@@ -6,14 +6,17 @@ import test from 'node:test'
 import MediaDesk from '../media-desk/src/host.js'
 import { createHarnessDelegate } from '../media-desk/src/harness-delegate.js'
 import { Store } from '../media-desk/src/store.js'
+import { WorkspaceStore } from '../media-desk/src/db/workspace-store.js'
 import { applyOps } from '../media-desk/src/ops.js'
+import { hideCanvasSessions } from '../media-desk/client/harness-workspace-list.js'
 import { bindHarnessTurn, createHarnessSessions } from '../media-desk/src/harness-sessions.js'
 
-function workspaceRegistry() {
+function workspaceRegistry(workspaces = []) {
   const archived = new Set()
   return {
     get archivedSessionIds() { return [...archived] },
-    create: async path => ({ id: 'workbench-workspace', path }),
+    list: () => [...workspaces],
+    delete: async id => { workspaces = workspaces.filter(workspace => workspace.id !== id) },
     archiveSession: async id => { archived.add(id) },
     unarchiveSession: async id => { archived.delete(id) },
   }
@@ -31,14 +34,17 @@ test('native tools work without a browser and keep owner, attachment and retry b
     attachments: { fileHostPath: ref => files.get(ref.attachmentId), imageHostPath: ref => files.get(ref.attachmentId) },
   }
   const ctx = {
-    ...services, get: key => services[key],
+    ...services, get: key => services[key], on() {},
     inject(keys, mount) { if (keys.every(key => services[key])) mount(ctx) },
     effect(fn) { const off = fn(); if (typeof off === 'function') cleanup.push(off) },
   }
   MediaDesk.apply(ctx)
   const store = new Store()
+  const workspace = new WorkspaceStore(store.root)
+  store.useWorkspace(workspace)
   t.after(async () => {
-    for (const off of cleanup.reverse()) off()
+    for (const off of cleanup.reverse()) await off()
+    workspace.close()
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
     await rm(home, { recursive: true, force: true })
@@ -94,7 +100,7 @@ test('native tools work without a browser and keep owner, attachment and retry b
     const saved = await call('edit', { operation: 'update_item', fields: { id, materials: clips } })
     assert.deepEqual(saved.errors, [])
     await call('attach', { id, attachment: image.name })
-    const item = (await new Store().read()).items.find(row => row.id === id)
+    const item = (await new Store().useWorkspace(workspace).read()).items.find(row => row.id === id)
     assert.deepEqual(item.materials.filter(row => row.kind === 'video'), clips)
     assert.equal(item.materials.at(-1).sourceAttachmentId, image.attachmentId)
     const listed = await call('materials', { action: 'list', input: { id } })
@@ -108,6 +114,27 @@ test('native tools work without a browser and keep owner, attachment and retry b
   })
 })
 
+test('the host catalog excludes canvas sessions on refresh and live addition, including the ungrouped search source', async () => {
+  let change, reset, state, refreshed = false
+  const catalog = {getSnapshot:() => state,set:next => {state=next; change?.()},subscribe:fn => {change=fn; return () => {change=null}}}
+  const session = id => ({id,displayTitle:'same title',cwd:'/same/path'})
+  const ordinary = session('ordinary')
+  const snapshot = ids => ({ids,byId:Object.fromEntries(ids.map(id => [id,id === 'ordinary' ? ordinary : session(id)])),projectionsBySession:Object.fromEntries(ids.map(id => [id,{}]))})
+  state = snapshot(['ordinary','legacy'])
+  const ctx = {sessions:{list:catalog,refresh:async () => {refreshed=true}},on:(_event,fn) => {reset=fn;return () => {reset=null}}}
+  const off = hideCanvasSessions(ctx,async () => ({ids:['legacy']}))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(state.ids,['ordinary'])
+  catalog.set(snapshot(['ordinary','legacy','session-deepoperation-new']))
+  assert.deepEqual(Object.keys(state.byId),['ordinary'])
+  assert.deepEqual(Object.keys(state.projectionsBySession),['ordinary'])
+  assert.equal(state.byId.ordinary,ordinary)
+  await reset()
+  off()
+  assert.equal(refreshed,true)
+  assert.equal(change,null)
+})
+
 test('each project keeps its scoped Harness session, choice of model and matched reply', async t => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-delegate-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -116,9 +143,13 @@ test('each project keeps its scoped Harness session, choice of model and matched
   const agents = new Map()
   const selected = []
   const requests = []
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
   const controller = {
     async create(args) {
-      assert.equal(args.workspaceId, 'workbench-workspace')
+      assert.equal(args.cwd,join(root,'harness-workspace'))
+      assert.equal(args.workspaceId,undefined)
+      assert.match(args.sessionId,/^session-deepoperation-/)
       const sessionId = 'native-' + agents.size
       const events = []
       agents.set(sessionId, { id: sessionId, model: { select: args => selected.push(args) }, session: { snapshotEvents: () => events }, whenIdle: async () => {} })
@@ -128,6 +159,7 @@ test('each project keeps its scoped Harness session, choice of model and matched
     async prompt(args) {
       requests.push(args)
       const { requestId } = args
+      if (requestId === 'slow') { entered.resolve(); await release.promise }
       const events = agents.get(args.sessionId).session.snapshotEvents()
       events.push({ type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } })
       const target = /bind-to-(one|two)/.exec(args.content[0].text)?.[1]
@@ -155,7 +187,15 @@ test('each project keeps its scoped Harness session, choice of model and matched
   assert.match((await reopened({ projectId: 'two', message: '/harness tools' })).reply, /visible-for-native-1/)
   assert.equal(requests.length, 2)
 
-  const extra = await delegate({ projectId: 'one', threadId: 'other', message: '/harness tools' })
+  const slow = delegate({...input,turnId:'slow'})
+  await entered.promise
+  let extra
+  try {
+    extra = await delegate({...input,threadId:'other',turnId:'immediate'})
+    assert.equal(extra.reply,'immediate')
+    assert.notEqual(extra.sessionId,answers[0].sessionId)
+  } finally { release.resolve() }
+  assert.equal((await slow).reply,'slow')
   await store.mutate('chat records', s => {
     s.chat.push({ id: 'main-message', role: 'assistant', itemId: 'one', harnessSessionId: answers[0].sessionId },
       { id: 'thread-message', role: 'assistant', itemId: 'one', threadId: 'other', harnessSessionId: extra.sessionId },
@@ -195,14 +235,22 @@ test('existing linked sessions migrate without touching ordinary Harness session
     s.harnessSessions = { 'project/one': 'old-main', 'project/deleted/thread': 'old-thread' }
     s.chat = [{ id: 'old-message', itemId: 'one', harnessSessionId: 'old-unbound' }]
   }, { undoable: false })
-  const registry = workspaceRegistry()
+  const folder = (id,path,sessionIds) => ({
+    id,path,sessionIds,async detachSession(id) { this.sessionIds = this.sessionIds.filter(session => session !== id) },
+  })
+  const managed = folder('managed',join(root,'harness-workspace'),['old-main','old-thread'])
+  const ordinary = folder('personal',root,['ordinary-user-session','old-unbound'])
+  await store.mutate('known owner', s => { s.harnessSessionOwners = {'old-main':{key:'project/one',workspaceId:'managed'}} }, {undoable:false})
+  const registry = workspaceRegistry([managed,ordinary])
   const sessions = createHarnessSessions({ workspaceRegistry: registry, sessionController: { rename: async () => {} } }, store)
   t.after(() => sessions.dispose())
   await sessions.ready
   const migrated = await new Store(root).read()
-  assert.deepEqual(migrated.harnessSessions, {})
+  assert.equal(migrated.harnessSessions['project/one'], 'old-main')
+  assert.deepEqual(registry.list().map(workspace => workspace.id), ['personal'])
+  assert.deepEqual(ordinary.sessionIds, ['ordinary-user-session'])
   assert.equal(migrated.chat[0].id, 'old-message')
-  assert.deepEqual(new Set(registry.archivedSessionIds), new Set(['old-main', 'old-thread', 'old-unbound']))
+  assert.deepEqual(new Set(registry.archivedSessionIds), new Set(['old-thread', 'old-unbound']))
   assert.ok(!registry.archivedSessionIds.includes('ordinary-user-session'))
   const state = { harnessSessions: { home: 'new-home' }, harnessSessionOwners: { 'new-home': { key: 'home', workspaceId: 'workspace' } } }
   bindHarnessTurn(state, { harnessSessionId: 'new-home', itemId: 'one' })
@@ -230,7 +278,8 @@ test('temporary host cleanup failures do not fail committed content writes or po
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = new Store(root)
   await store.mutate('fixture', s => {
-    s.harnessSessions = { home: 'old-home' }
+    s.harnessSessions = {}
+    s.harnessSessionOwners = {'old-home':{key:'home'}}
   }, { undoable: false })
   const registry = workspaceRegistry()
   const archive = registry.archiveSession
@@ -243,5 +292,5 @@ test('temporary host cleanup failures do not fail committed content writes or po
   registry.archiveSession = archive
   await store.mutate('retry cleanup', () => {}, { undoable: false })
   assert.deepEqual(registry.archivedSessionIds, ['old-home'])
-  assert.equal((await sessions.workspace()).id, 'workbench-workspace')
+  assert.equal(await sessions.directory(), join(root,'harness-workspace'))
 })

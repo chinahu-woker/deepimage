@@ -431,12 +431,19 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
   }
 
   function showShot(number) {
-    const details = shotDetails.current.get(number)
-    if (details) {
-      details.open = true
-      details.scrollIntoView({block:'nearest'})
-      details.querySelector('summary')?.focus({preventScroll:true})
+    if (shots.length > 6) {
+      setShotFilter('all')
+      setActiveGroup(Math.floor((number - 1) / 6))
     }
+    const openDetails = () => {
+      const details = shotDetails.current.get(number)
+      if (details) {
+        details.open = true
+        details.scrollIntoView({block:'nearest'})
+        details.querySelector('summary')?.focus({preventScroll:true})
+      }
+    }
+    requestAnimationFrame(openDetails)
   }
 
   function chooseReferences(event,target) {
@@ -936,17 +943,18 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
     {shots.length > 6 && (() => {
       const issueCount = steps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status) || s.quality?.status === 'blocked')).length
       const doneCount = steps.filter(s => s?.status === 'completed').length
+      const effectiveFilter = (shotFilter === 'issues' && issueCount === 0) || (shotFilter === 'done' && doneCount === 0) ? 'all' : shotFilter
       const groupCount = Math.ceil(shots.length / 6)
       const currentGroup = activeGroup === 'all' ? 0 : Math.min(activeGroup, groupCount - 1)
       const start = currentGroup * 6 + 1
       const end = Math.min(shots.length, (currentGroup + 1) * 6)
       return <div className="md-shot-filter-bar">
         <div className="md-shot-filter-pills" role="group" aria-label={t('按状态筛选镜头')}>
-          <button type="button" className={shotFilter === 'all' ? 'is-active' : ''} onClick={() => setShotFilter('all')}>{t('全部')} {shots.length}</button>
-          {issueCount > 0 && <button type="button" className={`is-warn${shotFilter === 'issues' ? ' is-active' : ''}`} onClick={() => setShotFilter('issues')}>{t('待调整')} {issueCount}</button>}
-          {doneCount > 0 && <button type="button" className={shotFilter === 'done' ? 'is-active' : ''} onClick={() => setShotFilter('done')}>{t('已完成')} {doneCount}</button>}
+          <button type="button" className={effectiveFilter === 'all' ? 'is-active' : ''} onClick={() => setShotFilter('all')}>{t('全部')} {shots.length}</button>
+          {issueCount > 0 && <button type="button" className={`is-warn${effectiveFilter === 'issues' ? ' is-active' : ''}`} onClick={() => setShotFilter('issues')}>{t('待调整')} {issueCount}</button>}
+          {doneCount > 0 && <button type="button" className={effectiveFilter === 'done' ? 'is-active' : ''} onClick={() => setShotFilter('done')}>{t('已完成')} {doneCount}</button>}
         </div>
-        {shotFilter === 'all' && <div className="md-shot-stepper" role="group" aria-label={t('分镜分页')}>
+        {effectiveFilter === 'all' && <div className="md-shot-stepper" role="group" aria-label={t('分镜分页')}>
           {activeGroup !== 'all' && <>
             <button type="button" disabled={currentGroup <= 0} aria-label={t('上一组')} onClick={() => setActiveGroup(Math.max(0, currentGroup - 1))}>‹</button>
             <span className="md-shot-range">{start}–{end} / {shots.length}</span>
@@ -967,14 +975,19 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
       {(() => {
         const notes = steps.map(s => s?.continuityNote).filter(Boolean)
         const sharedNote = notes.length >= 2 && notes.every(n => n === notes[0]) ? notes[0] : ''
+        const issueCount = steps.filter(s => s && (s.error || ['failed','unknown'].includes(s.status) || s.quality?.status === 'blocked')).length
+        const doneCount = steps.filter(s => s?.status === 'completed').length
+        const effectiveFilter = (shotFilter === 'issues' && issueCount === 0) || (shotFilter === 'done' && doneCount === 0) ? 'all' : shotFilter
+        const groupCount = Math.max(1, Math.ceil(shots.length / 6))
+        const currentGroup = activeGroup === 'all' ? 0 : Math.min(activeGroup, groupCount - 1)
         return shots.map((shot,index) => {
         const step = steps[index]
         if (!step) return null
-        if (shots.length > 6) {
+        if (shots.length > 6 && step.number !== revision) {
           const hasIssue = Boolean(step.error || ['failed','unknown'].includes(step.status) || step.quality?.status === 'blocked')
-          if (shotFilter === 'issues' && !hasIssue) return null
-          if (shotFilter === 'done' && step.status !== 'completed') return null
-          if (shotFilter === 'all' && activeGroup !== 'all' && Math.floor(index / 6) !== activeGroup) return null
+          if (effectiveFilter === 'issues' && !hasIssue) return null
+          if (effectiveFilter === 'done' && step.status !== 'completed') return null
+          if (effectiveFilter === 'all' && activeGroup !== 'all' && Math.floor(index / 6) !== currentGroup) return null
         }
         const canEdit = editableShot(step.number)
         const canEditSoundEffects = editDesign && (canEdit || step.status === 'completed')
@@ -1279,7 +1292,8 @@ export function CreativeRunCard({ itemId, threadId, runId, onReceipt, openExport
           {revision ? t('确认重做此镜') : combined ? t('开始生成') : campaignConfirm ? t('开始制作') : scope ? t('生成第 {n} 镜',{n:scope.join('、')})
             : t(current.stage === 'plan' ? '开始生成' : '继续生成')}
         </button>}
-        {!revision && (pendingConfirmationEdit || staleEdit || Boolean(edit)) && <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review')}>{t('重新估算')}</button>}
+        {!revision && (pendingConfirmationEdit || staleEdit || Boolean(edit) || !runnable || musicBlocked || Boolean(soundtrackRequired) || Boolean(current.voiceTrackError) || steps.some(s => s?.error)) &&
+          <button className="md-btn is-small" type="button" disabled={Boolean(busy)} onClick={() => submit('review')}>{t('重新估算')}</button>}
         {!revision && scope && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}
           onClick={() => submit('review',{clearScope:true})}>{t('切回整批')}</button>}
         {revision && steps.find(step => step.number === revision)?.status !== 'unknown' && <button className="md-btn is-small" type="button" disabled={Boolean(busy)}

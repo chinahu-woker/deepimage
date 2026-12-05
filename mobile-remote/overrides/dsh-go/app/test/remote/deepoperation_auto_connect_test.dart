@@ -51,6 +51,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).at(0), 'fixture-user');
     await tester.enterText(find.byType(TextField).at(1), 'fixture-password');
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, appL10n.commonSignIn)).onPressed, isNull);
+    expect(api.cloudAuthorizations, isEmpty);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, appL10n.commonSignIn));
     await tester.pump();
     expect(find.byType(DeepOperationLoginForm), findsOneWidget);

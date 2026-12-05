@@ -8,6 +8,8 @@ import { t } from './i18n.js'
 import { Icon } from './ui.jsx'
 import { Loading } from './loading.jsx'
 import css from './video-canvas.css'
+import { observeWorkbenchAppearance, readWorkbenchAppearance } from './workbench-appearance.js'
+import { NativeCanvasFrame } from './studio/NativeCanvasFrame.jsx'
 
 const SHOT_FIELDS = [['visual', '画面'], ['voice', '口播'], ['prompt', '视频提示词']]
 const TASK_LOCK = new Set(['submitting', 'processing', 'waiting', 'unknown'])
@@ -110,9 +112,9 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
   const active = React.useRef(true)
   const inFlight = React.useRef(false)
   const importedConnection = React.useRef('')
-  const reply = React.useRef(null)
+  const reply = React.useRef(new Map())
   const [graph, setGraph] = React.useState(null)
-  const projectDirectory = (graph || item.videoProject?.toonflow)?.directory
+  const projectDirectory = frame.current?.dataset?.directory || (graph || item.videoProject?.toonflow)?.directory
   const currentDirectory = React.useRef(projectDirectory)
   currentDirectory.current = projectDirectory
   const projectVisible = Boolean(activeDirectory && activeDirectory === projectDirectory)
@@ -192,7 +194,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
       target.postMessage({type:'deepoperation:cancel-task-canvas',requestId},origin)
       finish(t('打开原任务画布超时，请重试。'))
     },15000)
-    target.postMessage({type:'deepoperation:open-task-canvas',requestId,directory:projectDirectory,canvasId:destination.canvasId},origin)
+    target.postMessage({type:'deepoperation:open-task-canvas',requestId,projectId:id,directory:projectDirectory,canvasId:destination.canvasId,nodeId:destination.nodeId},origin)
     return () => {
       clearTimeout(timer)
       window.removeEventListener('message',receive)
@@ -202,15 +204,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
   const sendAppearance = React.useCallback(() => {
     const root = frame.current?.closest('.md-root')
     if (!canvas || !frame.current?.contentWindow || !root) return
-    const style = getComputedStyle(root)
-    const value = name => style.getPropertyValue(name).trim()
-    frame.current.contentWindow.postMessage({ type: 'deepoperation:appearance', theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', palette: {
-      background: value('--dsw-alias-bg-base'), surface: value('--dsw-alias-bg-layer-2'),
-      text: value('--dsw-alias-label-primary'), secondary: value('--dsw-alias-label-secondary'),
-      border: value('--dsw-alias-border-l2'), accent: value('--dsw-alias-link'),
-      primary: value('--primary'), primaryText: value('--on-primary'), hover: value('--hover'),
-      active: value('--active'), danger: value('--dsw-alias-danger'),
-    }, fontFamily: style.fontFamily, radius: Number.parseFloat(value('--r-md')) }, new URL(canvas).origin)
+    frame.current.contentWindow.postMessage(readWorkbenchAppearance(root), new URL(canvas).origin)
   }, [canvas])
 
   React.useEffect(() => {
@@ -235,7 +229,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
   }, [startAttempt])
 
   React.useEffect(() => {
-    if (!canvas || !frameLoaded) return undefined
+    if (!canvas || !frameLoaded || frame.current?.dataset?.nativeCanvas) return undefined
     let stopped = false
     let checking = false
     const expectedPort = Number(new URL(canvas).port)
@@ -279,6 +273,8 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
     let workflowOnly = true
     const receive = event => {
       if (event.source !== frame.current?.contentWindow || event.origin !== targetOrigin) return
+      if (event.data?.projectId && event.data.projectId !== id) return
+      if (frame.current?.dataset?.nativeCanvas && event.data?.directory && event.data.directory !== frame.current?.dataset?.directory) return
       if (event.data?.type === 'deepoperation:agent-video-sources') {
         const {directory,canvasId} = event.data
         const connectionId = currentConnection.current
@@ -383,7 +379,8 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
         const nextSelection=new Set(nodeIds.slice(0,100))
         const selectedNodeIds=previous?.directory === directory && previous?.canvasId === canvasId
           ? previous.selectedNodeIds.filter(nodeId=>nextSelection.delete(nodeId)) : []
-        const selectedMediaOutputs=Array.isArray(mediaOutputs) ? mediaOutputs.slice(0,100) : undefined
+        const selectedMediaOutputs=Array.isArray(mediaOutputs)
+          ? mediaOutputs.filter(row=>row && typeof row.nodeId === 'string' && Array.isArray(row.outputs)).slice(0,100) : undefined
         const selection={directory,canvasId,selectedNodeIds:[...selectedNodeIds,...nextSelection],selectedMediaOutputs}
         recentSelection.current=selection
         if (current?.itemId === id && current.connectionId === currentConnection.current &&
@@ -397,9 +394,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
         setHasWorkspace(true)
         setActiveCanvas(event.data.canvasId)
       }
-      if (event.data?.type === 'deepoperation:canvas-flushed' && event.data.id === reply.current?.id) {
-        reply.current.finish(event.data.error)
-      }
+      if (event.data?.type === 'deepoperation:canvas-flushed') reply.current.get(event.data.id)?.finish(event.data.error)
       if (event.data?.type === 'deepoperation:select-video-version') {
         const { itemId, index, versionId, id: requestId } = event.data
         if (itemId !== id || !Number.isSafeInteger(index) || index < 0 || typeof versionId !== 'string' || !versionId || versionId.length > 128 ||
@@ -415,15 +410,13 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
         }).catch(error => respond(error?.message || '切换视频版本失败。'))
       }
     }
-    const observer = new MutationObserver(sendAppearance)
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class', 'style'] })
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
+    const stopObservingAppearance = observeWorkbenchAppearance(sendAppearance)
     window.addEventListener('message', receive)
     return () => {
       clearTimeout(sourceSyncTimer)
-      observer.disconnect()
+      stopObservingAppearance()
       window.removeEventListener('message', receive)
-      reply.current?.finish()
+      for (const pending of [...reply.current.values()]) pending.finish()
     }
   }, [canvas, id, sendAppearance])
 
@@ -441,12 +434,12 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
       return new Promise((resolve, reject) => {
         const finish = error => {
           clearTimeout(timeout)
-          reply.current = null
+          reply.current.delete(id)
           if (error) reject(new Error(error))
           else resolve()
         }
         const timeout = setTimeout(() => finish(t('保存画布超时，请重试。')), 8000)
-        reply.current = { id, finish }
+        reply.current.set(id, { id, finish })
         target.postMessage({ type: 'deepoperation:flush-canvas', id }, new URL(canvas).origin)
       })
     },
@@ -528,9 +521,10 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
     setStartAttempt(attempt => attempt + 1)
   }
 
-  const connecting = frameLoading || !projectVisible || (imported === null && !error)
+  const nativeReady=frameLoaded
+  const connecting = !nativeReady && (frameLoading || !projectVisible || (imported === null && !error))
   return <section className={`md-project-graph${connecting ? ' is-connecting' : ''}${editingVideo ? ' is-editing-video' : ''}`} aria-label={t('无限画布')} aria-busy={!error && (connecting || busy)}>
-    {canvas ? <iframe key={startAttempt} ref={frame} title={t('无限画布')} src={canvas} allow="clipboard-write" referrerPolicy="no-referrer"
+    {canvas ? <NativeCanvasFrame key={startAttempt} ref={frame} projectId={id} foreground={foreground} title={t('无限画布')}
       onLoad={() => {
         currentConnection.current = ''
         recentSelection.current = null

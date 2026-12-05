@@ -1,5 +1,7 @@
 # 测试部署、备份与回滚
 
+2026-12-02 已上线中转镜像 `deepoperation-remote:installation-statistics-20261202.1`。管理员从「设备与流量」查看自愿安装统计、在线地域、来源 IP 与异常请求。本次未发布客户端。升级前备份为 `/opt/deepoperation-remote/backups/installation-statistics-20261201T234239Z.dump`，上一镜像为 `deepoperation-remote:account-rates-20261201`。数据库变更为新增表、可空 IP 字段和索引。公网已核验页面与发布产物一致、匿名统计查询返回 401、真实测试请求的公网来源入库及健康状态。
+
 2026-11-29 上线镜像 `deepoperation-remote:social-trends-20261129.1`，将微博热搜、抖音热点和小红书热门话题加入配置修订号 8。三个来源紧跟今日头条，取自 60s API 的公开榜单，最多可配置 12 个来源。部署前备份位于 `/opt/deepoperation-remote/backups/social-trends-20261129.1/`。回滚到上一个镜像前，先从管理台移除这三种新来源并将来源总数减至 8。此次升级无需数据库迁移。
 
 2026-11-29 上线镜像 `deepoperation-remote:domestic-trends-20261129.2`，在配置修订号 7 中将今日头条热榜、B站热门排行榜、知乎热榜置于来源列表前面。单个来源的采集等待上限为 6 秒。部署前备份位于 `/opt/deepoperation-remote/backups/domestic-trends-20261129.1/`。回滚到 11 月 28 日的镜像前，先在新版管理台移除新增的三种来源，使旧镜像能读取热点配置。本次升级无需数据库迁移。

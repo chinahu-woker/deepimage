@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 CikeSeven
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
-// Local changes: a glass bottom sheet fed by `session/modelCatalog`, with a
+// Local changes: a full-screen picker fed by `session/modelCatalog`, with a
 // channel filter, model cards and a capsule effort selector.
 
 import 'dart:async';
@@ -18,7 +18,6 @@ import '../../state/app_info.dart';
 import '../../state/hosts_state.dart';
 import '../../state/models_state.dart';
 import '../../state/settings_state.dart';
-import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/pressable.dart';
 import '../common/segmented_pill.dart';
@@ -417,12 +416,27 @@ Future<void> showModelSheet(
   bool confirmSelection = false,
 }) {
   final studio = DshThemeStyle.of(context).isStudio;
-  return showAppSheet<void>(
-    context,
-    isScrollControlled: true,
-    glass: !studio,
-    builder: (context) =>
-        _ModelSheet(current: current, onSelected: onSelected, confirmSelection: studio || confirmSelection),
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final themes = InheritedTheme.capture(from: context, to: navigator.context);
+  final providers = ProviderScope.containerOf(context, listen: false);
+  return navigator.push<void>(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => themes.wrap(
+        UncontrolledProviderScope(
+          container: providers,
+          child: Scaffold(
+            body: SafeArea(
+              child: _ModelSheet(
+                current: current,
+                onSelected: onSelected,
+                confirmSelection: studio || confirmSelection,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
@@ -600,48 +614,48 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
       }
     }
 
-    final sheet = SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (studioPhone && active) const StudioModelGroupControl(compact: true),
-            SheetTitleBar(catalog == null ? l10n.viewModelSelect : readListHeading(l10n.viewModelSelect, view.status)),
-            if (serverFault && picking)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 16),
-                child: Semantics(liveRegion: true, child: Text(l10n.studioModelServerRetrying)),
-              ),
-            if (serverFault && !picking)
-              EmptyView(
-                padding: _emptyPadding,
-                icon: AppIcons.offline,
-                title: l10n.studioModelServerFault,
-                message: l10n.studioModelRetrying,
-              )
-            else
-              body,
-            if (picking && widget.confirmSelection && !isValidModelSelection(catalog, _selection))
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 16, SheetTitleBar.inset, 0),
-                child: Text(l10n.engineNewChatDefaultsSelectionUnavailable),
-              ),
-            if (picking && widget.confirmSelection)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 20, SheetTitleBar.inset, 0),
-                child: FilledButton(
-                  onPressed: !active || view.readOnly || !isValidModelSelection(catalog, _selection) ? null : _save,
-                  child: Text(l10n.commonSave),
+    final sheet = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetTitleBar(catalog == null ? l10n.viewModelSelect : readListHeading(l10n.viewModelSelect, view.status)),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 20),
+            children: [
+              if (studioPhone && active) const StudioModelGroupControl(compact: true),
+              if (serverFault && picking)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 16),
+                  child: Semantics(liveRegion: true, child: Text(l10n.studioModelServerRetrying)),
                 ),
-              ),
-            // 「管理模型 ›」: 设置 › 模型, over the sheet (back returns here).
-            if (picking) ...[const SizedBox(height: 12), const ManageModelsLink()],
-          ],
+              if (serverFault && !picking)
+                EmptyView(
+                  padding: _emptyPadding,
+                  icon: AppIcons.offline,
+                  title: l10n.studioModelServerFault,
+                  message: l10n.studioModelRetrying,
+                )
+              else
+                body,
+              if (picking && widget.confirmSelection && !isValidModelSelection(catalog, _selection))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 16, SheetTitleBar.inset, 0),
+                  child: Text(l10n.engineNewChatDefaultsSelectionUnavailable),
+                ),
+              if (picking && widget.confirmSelection)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 20, SheetTitleBar.inset, 0),
+                  child: FilledButton(
+                    onPressed: !active || view.readOnly || !isValidModelSelection(catalog, _selection) ? null : _save,
+                    child: Text(l10n.commonSave),
+                  ),
+                ),
+              // 「管理模型 ›」: 设置 › 模型, over the sheet (back returns here).
+              if (picking) ...[const SizedBox(height: 12), const ManageModelsLink()],
+            ],
+          ),
         ),
-      ),
+      ],
     );
     return UiTrace(scope: 'models', child: sheet);
   }

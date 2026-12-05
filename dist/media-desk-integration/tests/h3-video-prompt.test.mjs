@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { appendShotDirection, H3_SECTIONS } from '../src/h3-video-prompt.js'
 import { generateVideoWithFallback, videoRequestBuilder } from '../src/video-generation.js'
+import { CINEMATIC_DIRECTION_GUIDE } from '../media-desk/src/cinematic-direction.js'
 
 const h3 = { id: 'one', model: 'minimax-h3-full-1080p', protocol: 'newapi-video', endpoint: 'https://example.test/videos' }
 const other = { ...h3, id: 'two', model: 'wan3.0-video' }
@@ -17,6 +18,7 @@ test('H3 用本镜和素材文档编写一次，实际请求按所用型号选�
   const draft = args.prompt + '\n\n参考 1：\n黄昏的车站'
   const build = videoRequestBuilder({ ...args, shotContext: { prompt: draft, style: '写实' } }, undefined, async request => {
     writes++
+    assert.ok(request.system.includes(CINEMATIC_DIRECTION_GUIDE))
     const input = JSON.parse(request.user)
     assert.equal(input.prompt, args.prompt)
     assert.match(input.documents, /黄昏/)

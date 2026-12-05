@@ -1,3 +1,4 @@
+import '../common/brief_notice.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -159,7 +160,7 @@ class _StudioPhoneChatState extends ConsumerState<StudioPhoneChat> {
           );
           if (!mounted || !current() || ref.read(knowledgeScopeProvider) != selection.scope) return;
           if (evidence.failed) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.knowledgeSourcePartial)));
+            ScaffoldMessenger.of(context).showTopNotice(context.l10n.knowledgeSourcePartial);
           }
           for (var count = evidence.length; count >= 0; count--) {
             messages.last['content'] = evidence.context(prompt, maxHits: count);

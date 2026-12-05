@@ -1,0 +1,84 @@
+/* Agent-only presentation; colors and typography follow the Harness host. */
+.md-chat.md-agent-ui{background:var(--card)}
+.md-agent-ui .md-dock-head{border-bottom:1px solid var(--line)}
+.md-agent-ui .md-dock-scroll{gap:28px;scrollbar-gutter:stable;overscroll-behavior:contain}
+.md-agent-ui .md-msg{font-size:14px;line-height:1.8}
+.md-agent-ui .md-msg.is-user{max-width:92%;line-height:24px}
+.md-agent-ui .md-user-bubble{padding:12px 16px;border-radius:20px;background:var(--hover)}
+.md-agent-prompt{min-width:0}
+.md-agent-prompt-text{max-height:96px;overflow:hidden;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+.md-agent-prompt[data-expanded=true] .md-agent-prompt-text{max-height:none}
+.md-agent-prompt-toggle{display:flex;align-items:center;gap:4px;margin-top:8px;padding:2px 0;color:var(--ink3);font-size:12px;line-height:20px;white-space:normal}
+.md-agent-prompt-toggle:hover{color:var(--ink)}
+.md-agent-prompt-toggle svg{transition:transform 160ms var(--ease)}
+.md-agent-prompt[data-expanded=true] .md-agent-prompt-toggle svg{transform:rotate(180deg)}
+.md-agent-ui .md-msg.is-bot{animation:md-agent-reveal 220ms var(--ease) both}
+.md-agent-ui .md-msg-md{line-height:1.8}
+.md-agent-ui .md-message-steps{font-size:12px;color:var(--ink3)}
+.md-agent-ui .md-message-steps>summary{padding-block:4px;border-radius:var(--r-sm)}
+.md-agent-ui .md-message-steps>summary:hover{color:var(--ink)}
+.md-agent-ui .md-message-steps ul{border-left:1px solid var(--line);margin-left:6px;padding-left:16px}
+.md-agent-ui .md-message-steps>summary>svg:last-child{margin-left:2px;transition:transform 160ms var(--ease)}
+.md-agent-ui .md-msg.is-bot>.md-agent-message-actions{gap:6px;margin-top:12px;min-height:28px}
+.md-agent-ui .md-agent-message-actions>span:empty{display:none}
+.md-agent-ui .md-agent-message-actions>button{min-height:28px;padding:5px 7px;border-radius:8px;color:var(--ink3);font-size:11px;line-height:18px;transition:background 140ms var(--ease),color 140ms var(--ease)}
+.md-agent-ui .md-agent-message-actions>button:first-child{margin-left:-7px}
+.md-agent-ui .md-agent-message-actions>button:hover{background:var(--hover);color:var(--ink)}
+.md-agent-ui .md-msg.is-bot>.md-resource-outputs{margin:16px 0 4px}
+.md-agent-ui .md-resource-outputs>summary{padding:3px 0;color:var(--ink3);font-size:12px}
+.md-agent-ui .md-resource-outputs>summary:hover{color:var(--ink)}
+.md-agent-ui .md-message-failure{margin-top:12px;color:var(--ink2)}
+.md-agent-ui .md-message-failure>p{font-size:13px}
+.md-agent-ui .md-message-failure details{font-size:12px;color:var(--ink3)}
+.md-agent-ui .md-message-failure pre{max-height:220px;overflow:auto;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--hover);font-size:11px;line-height:18px}
+.md-agent-ui .md-task-feedback{padding:0;border:0;border-radius:0;background:transparent;color:var(--ink2)}
+.md-agent-ui .md-task-feedback header strong{font-size:12px;font-weight:500;color:var(--ink3)}
+.md-agent-ui .md-action-pill{box-shadow:none;border:1px solid var(--line);border-radius:var(--r-lg);transition:background 160ms var(--ease)}
+.md-agent-ui button.md-action-pill:hover{transform:none;background:var(--hover)}
+.md-root .md-agent-ui .md-composer{min-height:126px;padding:16px 12px 12px;margin:12px 16px 16px;gap:8px;border:1px solid var(--line);border-radius:24px;background:var(--card);box-shadow:0 2px 8px color-mix(in srgb,var(--ink) 3%,transparent);transition:border-color 180ms var(--ease),box-shadow 180ms var(--ease)}
+.md-root .md-agent-ui .md-composer:focus-within{border-color:var(--line-strong);box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 4%,transparent)}
+.md-root .md-agent-ui .md-mention-editor{min-height:56px;max-height:192px;padding:0 4px 8px;font-size:14px;line-height:24px}
+.md-agent-ui .md-canvas-context{padding:4px 8px;border-radius:var(--r-sm);background:var(--hover)}
+.md-root .md-agent-ui .md-send{width:34px;height:34px;transition:background 160ms var(--ease),opacity 160ms var(--ease),transform 160ms var(--ease)}
+.md-root .md-agent-ui .md-send:not(:disabled):active{transform:scale(.94)}
+.md-agent-ui .md-composer[data-busy=true] button.md-send[type=button]{background:var(--ink);color:var(--card);box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 8%,transparent)}
+.md-root .md-agent-ui .md-reference-button{width:32px;height:32px;background:transparent;color:var(--ink2);transition:background 160ms var(--ease)}
+.md-root .md-agent-ui .md-reference-button:hover:not(:disabled){background:var(--hover)}
+.md-root .md-agent-ui .md-turn-controls{gap:4px;flex:1;min-width:0}
+.md-root .md-agent-ui .md-turn-controls>button{gap:6px;min-height:32px;padding:0 8px;border-radius:999px;font-size:12px;min-width:0;flex-shrink:1;transition:background 160ms var(--ease)}
+.md-agent-ui .md-model-trigger-label{max-width:140px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.md-agent-ui .md-turn-controls>button>svg{flex:none;width:14px;height:14px}
+.md-agent-ui .md-turn-divider{height:14px;background:var(--line)}
+.md-agent-status{flex:none;margin:0;padding:0;color:var(--ink2);font-size:12px;line-height:20px}
+.md-agent-status-line{display:flex;align-items:center;gap:8px;min-height:24px;min-width:0}
+.md-agent-status-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;color:var(--ink2)}
+.md-agent-status[data-active=true] .md-agent-status-icon{animation:md-agent-breathe 1.8s ease-in-out infinite}
+.md-agent-status-label{overflow-wrap:anywhere;color:var(--ink3);animation:md-agent-reveal 180ms var(--ease) both}
+.md-agent-status .md-agent-trace{margin:4px 0 0 28px}
+.md-agent-status .md-agent-trace summary{display:flex;align-items:center;gap:6px;list-style:none;color:var(--ink3);cursor:pointer}
+.md-agent-status .md-agent-trace summary::-webkit-details-marker{display:none}
+.md-agent-status .md-agent-trace summary>svg{transition:transform 160ms var(--ease)}
+.md-agent-status .md-agent-trace[open] summary>svg{transform:rotate(180deg)}
+.md-agent-status .md-agent-trace ol{display:grid;gap:8px;margin:12px 0;padding:0;border-left:1px solid var(--line);list-style:none}
+.md-agent-status .md-agent-trace li{display:flex;align-items:baseline;gap:8px;padding-left:12px;color:var(--ink2);overflow-wrap:anywhere}
+.md-agent-status .md-agent-trace li>span{color:var(--ink3);font-variant-numeric:tabular-nums}
+.md-root .md-agent-picker{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--card);box-shadow:var(--dsw-elevation-soft);padding:8px}
+.md-agent-picker>.md-seg{display:flex;width:100%;flex-wrap:nowrap}
+.md-agent-picker>.md-seg>button{flex:1;min-width:0}
+.md-agent-picker:popover-open{animation:md-agent-picker-enter 180ms var(--ease) both}
+.md-agent-picker>.md-search{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:8px}
+.md-agent-picker .md-turn-options{padding:2px;scroll-padding:8px}
+.md-agent-picker .md-model-option{border-radius:var(--r-md);transition:background 140ms var(--ease)}
+.md-agent-picker .md-model-choice{padding:9px 10px;border-radius:var(--r-md);transition:background 140ms var(--ease)}
+.md-agent-picker .md-model-choice[aria-pressed=true]{background:var(--active)}
+.md-agent-picker .md-model-choice:disabled{opacity:.45}
+.md-agent-picker .md-model-info strong{font-size:13px;font-weight:500}
+.md-agent-picker .md-model-info small{font-size:11px;color:var(--ink3)}
+.md-agent-picker .md-model-logo{width:18px;height:18px}
+.md-agent-picker .md-model-option:has(.md-model-choice:focus-visible){background:var(--hover)}
+.md-agent-picker-footer{flex:none;padding:8px;border-top:1px solid var(--line);min-height:36px;max-height:80px;overflow-y:auto;color:var(--ink3);font-size:11px;line-height:18px;overflow-wrap:anywhere}
+@keyframes md-agent-reveal{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@keyframes md-agent-picker-enter{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes md-agent-breathe{0%,100%{opacity:.45;transform:scale(.9)}50%{opacity:1;transform:scale(1)}}
+@container md-composer (max-width:280px){.md-root .md-agent-ui .md-turn-controls>button{width:auto;gap:4px;padding-inline:6px;font-size:12px}.md-agent-ui .md-model-trigger-label{max-width:86px}}
+@media(prefers-reduced-motion:reduce){.md-agent-ui *,.md-agent-picker,.md-agent-picker *{animation:none!important;transition:none!important}}

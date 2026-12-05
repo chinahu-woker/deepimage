@@ -1,0 +1,1 @@
+import{Bt as e,x as t}from"./app-shell-DXvJKa8F.js";import{n,r}from"./docs-shell-DYgQZwP4.js";var i=e(),a=t(`/docs/`)({component:o});function o(){return(0,i.jsx)(r,{children:(0,i.jsx)(n,{})})}export{a as Route};

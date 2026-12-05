@@ -67,7 +67,8 @@ test('restarts with encrypted opt-in and renews model credentials after a reject
   assert.equal(JSON.parse(await box.open(state.stored.get(loginRef), loginRef)).password, 'dummy-only')
   state.refreshStatus = 401
   const restarted = create()
-  const session = (await refresh(restarted)).data
+  const { data: session, recoveredLogin } = await refresh(restarted)
+  assert.equal(recoveredLogin, true)
   assert.equal(session.access_token, 'login-access')
   assert.equal(session.remember_password, true)
   assert.equal(Object.values(session).includes('dummy-only'), false)

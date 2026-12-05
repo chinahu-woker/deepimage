@@ -9,6 +9,7 @@ import '../ui/onboarding/setup_progress.dart';
 import 'app_info.dart';
 import 'engine_control.dart';
 import 'hosts_state.dart';
+import 'settings_state.dart';
 
 enum StudioEngineStartup { checking, installing, starting, ready, stopped, failed }
 
@@ -22,6 +23,7 @@ extension StudioEngineStartupState on StudioEngineStartup {
 /// One launch owner per signed-in workspace, shared by the entrance and chat.
 /// Preparing starts alongside session restoration, never before ownership is known.
 class StudioEngineStartupController extends Notifier<StudioEngineStartup> {
+  bool _requestedByUser = false;
   bool _installRequested = false;
   bool _startRequested = false;
   final _clock = Stopwatch();
@@ -31,7 +33,7 @@ class StudioEngineStartupController extends Notifier<StudioEngineStartup> {
   StudioEngineStartup build() {
     final scope = ref.watch(studioAccountScopeProvider);
     _launch = Object();
-    _installRequested = _startRequested = false;
+    _requestedByUser = _installRequested = _startRequested = false;
     _clock.reset();
     _clock.start();
     if (!AppInfo.studioLocalRuntime || scope == null) return StudioEngineStartup.stopped;
@@ -40,10 +42,20 @@ class StudioEngineStartupController extends Notifier<StudioEngineStartup> {
     void prepare() => scheduleMicrotask(() {
       if (current && ref.mounted) _prepare();
     });
+    ref.listen(settingsProvider.select((s) => (s.loaded, s.autoStartLocal)), (_, _) => prepare());
     ref.listen(studioWorkspaceAccessProvider, (_, _) => prepare());
     ref.listen(localRuntimeProvider.select((s) => (s.loaded, s.available, s.status.phase)), (_, _) => prepare());
     prepare();
     return StudioEngineStartup.checking;
+  }
+
+  void requestForSend() {
+    if (state == StudioEngineStartup.stopped || state == StudioEngineStartup.failed) {
+      _startRequested = _installRequested = false;
+      _set(StudioEngineStartup.checking);
+    }
+    _requestedByUser = true;
+    _prepare();
   }
 
   void _set(StudioEngineStartup next) {
@@ -69,6 +81,16 @@ class StudioEngineStartupController extends Notifier<StudioEngineStartup> {
       return;
     }
     final status = runtime.status;
+    if (status.phase == RuntimePhase.installed ||
+        status.phase == RuntimePhase.notInstalled ||
+        status.phase == RuntimePhase.error) {
+      final settings = ref.read(settingsProvider);
+      if (!_requestedByUser && !settings.loaded) return;
+      if (!_requestedByUser && !settings.autoStartLocal) {
+        _set(StudioEngineStartup.stopped);
+        return;
+      }
+    }
     switch (status.phase) {
       case RuntimePhase.notInstalled:
         if (status.bundledVersion == null || _installRequested) {
@@ -102,6 +124,7 @@ class StudioEngineStartupController extends Notifier<StudioEngineStartup> {
         _startRequested = true;
         _set(StudioEngineStartup.starting);
       case RuntimePhase.running:
+        _requestedByUser = false;
         _startRequested = true;
         _set(StudioEngineStartup.ready);
       case RuntimePhase.stopping:

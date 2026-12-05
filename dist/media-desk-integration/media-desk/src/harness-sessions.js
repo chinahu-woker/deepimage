@@ -21,8 +21,9 @@ export function bindHarnessTurn(state, answer) {
   trackHarnessSession(state, key, sessionId, owner?.workspaceId)
 }
 
-export function createHarnessSessions(ctx, store) {
+export function createHarnessSessions(ctx, store, {archiveLinked=false}={}) {
   const registry = ctx.workspaceRegistry
+  const directory = join(store.root, 'harness-workspace')
   let pending = Promise.resolve()
   let stopped = false
   let retry
@@ -33,13 +34,23 @@ export function createHarnessSessions(ctx, store) {
       if (stopped) return
       const state = await store.read()
       const errors = []
-      for (const [sessionId, owner] of Object.entries(state.harnessSessionOwners || {})) {
+      const owners = state.harnessSessionOwners || {}
+      const formerWorkspaces = new Set(Object.values(owners).map(owner => owner.workspaceId).filter(Boolean))
+      for (const workspace of registry.list()) {
+        for (const id of workspace.sessionIds) {
+          if (Object.hasOwn(owners,id)) await workspace.detachSession(id)
+        }
+        if (formerWorkspaces.has(workspace.id) && workspace.path === directory && !workspace.sessionIds.length) {
+          await registry.delete(workspace.id)
+        }
+      }
+      for (const [sessionId, owner] of Object.entries(owners)) {
         const key = owner.key
         const item = key.startsWith('project/') && state.items.find(row => key === 'project/' + row.id || key.startsWith('project/' + row.id + '/'))
         const active = (key === 'home' || item) && state.harnessSessions?.[key] === sessionId
         try {
-          if (!active) {
-            await registry.archiveSession(sessionId, { stopActivity: true })
+          if (archiveLinked || !active) {
+            if (!registry.archivedSessionIds.includes(sessionId)) await registry.archiveSession(sessionId, { stopActivity: !archiveLinked })
             titles.delete(sessionId)
           } else {
             if (registry.archivedSessionIds.includes(sessionId)) await registry.unarchiveSession(sessionId)
@@ -85,19 +96,13 @@ export function createHarnessSessions(ctx, store) {
         trackHarnessSession(state, projectKey(row.itemId, row.threadId), row.harnessSessionId)
       }
     }
-    // Old sessions have immutable default-workspace headers. Preserve their logs
-    // in the archive and use the workbench history when starting the new binding.
-    for (const [key, id] of Object.entries(state.harnessSessions || {})) {
-      if (!state.harnessSessionOwners[id].workspaceId) delete state.harnessSessions[key]
-    }
   }, { undoable: false })
   return {
     ready,
-    async workspace() {
+    async directory() {
       await ready
-      const path = join(store.root, 'harness-workspace')
-      await mkdir(path, { recursive: true })
-      return registry.create(path, 'deepOperation')
+      await mkdir(directory, { recursive: true })
+      return directory
     },
     dispose() { stopped = true; clearTimeout(retry); unsubscribe() },
   }

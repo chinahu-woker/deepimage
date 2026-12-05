@@ -31,6 +31,7 @@ import 'secret_store.dart';
 class _AccountStorageState {
   Future<void> credentialWrites = Future<void>.value();
   int signInEpoch = 0;
+  Future<_Identity>? creatingIdentity;
 }
 
 final _accountStorageStates = Expando<Map<String, _AccountStorageState>>();
@@ -456,7 +457,6 @@ class RemoteAccount {
   late final String _scope;
 
   _Identity? _identity;
-  Future<_Identity>? _creatingIdentity;
   _Credentials? _credentials;
   // Shared only within this storage object and normalized server scope.
   late final _AccountStorageState _storageState;
@@ -695,17 +695,32 @@ class RemoteAccount {
     checkCancelled?.call();
     var identity = await _ensureIdentity();
     checkCancelled?.call();
+    Future<DeviceTokenPair> register() => api.registerDevice(
+      _descriptor(identity),
+      accountToken,
+      proveIdentity: (id, key) {
+        checkCancelled?.call();
+        return pairingProof(
+          devicePrivateKey: fromBase64Url(identity.privateKey),
+          serverPublicKey: key,
+          sessionId: id,
+          side: 'mobile',
+          path: deviceRecoveryPath,
+          rawJson: jsonEncode({'deviceId': identity.deviceId}),
+        );
+      },
+    );
     DeviceTokenPair tokens;
     try {
-      tokens = await api.registerDevice(_descriptor(identity), accountToken);
+      tokens = await register();
     } on RemoteApiException catch (error) {
       checkCancelled?.call();
-      // A revoked or conflicting identity is replaced; sign-in is the
-      // explicit re-authorization boundary.
-      if (error.code != 'DEVICE_REVOKED' && error.code != 'PEER_IDENTITY_MISMATCH') rethrow;
+      // Older relays report a matching registered identity as a generic
+      // conflict. Never discard its key or grants on that ambiguous response.
+      if (error.code != 'DEVICE_REVOKED' && error.code != 'DEVICE_ACCOUNT_CHANGED') rethrow;
       identity = await _ensureIdentity(rotate: true);
       checkCancelled?.call();
-      tokens = await api.registerDevice(_descriptor(identity), accountToken);
+      tokens = await register();
     }
     checkCancelled?.call();
     await _saveCredentials(
@@ -728,19 +743,24 @@ class RemoteAccount {
   Future<_Identity> _ensureIdentity({bool rotate = false}) async {
     // A cancelled sign-in may still be writing the identity. Its retry must
     // wait for that local mutation, or a late credential delete can erase it.
-    final pending = _creatingIdentity;
-    if (pending != null) return pending;
+    final pending = _storageState.creatingIdentity;
+    if (pending != null) return _identity = await pending;
     final existing = _identity;
     if (existing != null && !rotate) return existing;
-    final creating = _creatingIdentity = _createIdentity();
+    final creating = _storageState.creatingIdentity = _createIdentity(rotate: rotate);
     try {
       return await creating;
     } finally {
-      _creatingIdentity = null;
+      _storageState.creatingIdentity = null;
     }
   }
 
-  Future<_Identity> _createIdentity() async {
+  Future<_Identity> _createIdentity({required bool rotate}) async {
+    // Another account instance may have enrolled after this instance restored.
+    final stored = asMap(tryDecodeJson(await _secrets.read(_identityKey) ?? ''));
+    if (stored != null && (!rotate || stored['deviceId'] != _identity?.deviceId)) {
+      return _identity = _Identity.fromJson(stored);
+    }
     final keys = X25519KeyPair.generate();
     final identity = _Identity(
       deviceId: uuidV7(),

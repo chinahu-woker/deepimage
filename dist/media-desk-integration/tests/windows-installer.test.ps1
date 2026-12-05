@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$NodePath = (Get-Command node -ErrorAction Stop).Source,
     [string]$InstallerDirectory = (Join-Path $PSScriptRoot '../installer/windows')
 )
@@ -74,44 +74,11 @@ if (mode === 'warning') {
     catch { $failedToStart = $true }
     Assert-Equal $failedToStart $true 'An executable that cannot start must remain a failure'
 
-    $payload = Join-Path $directory 'expected.tgz'
-    [IO.File]::WriteAllText($payload, 'signed archive fixture')
-    $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $payload).Hash.ToLowerInvariant()
-    $destination = Join-Path $directory 'download.tgz'
-    $originalProcess = ${function:Invoke-InstallerProcess}
-    try {
-        $script:downloadTest = @{ Requests = @(); Mode = 'healthy' }
-        function Invoke-InstallerProcess {
-            param($FilePath, $Arguments, $OnWait)
-            $url = [regex]::Match($Arguments, 'https://[^" ]+').Value
-            $target = [regex]::Match($Arguments, '--output "([^"]+)"').Groups[1].Value
-            $script:downloadTest.Requests += $url
-            $cdn = $url.StartsWith('https://download.deepoperation.aikna.cn/')
-            if ($script:downloadTest.Mode -eq 'failure' -or ($cdn -and $script:downloadTest.Mode -eq 'fallback')) { return [pscustomobject]@{ ExitCode = 28; Output = 'connection timed out' } }
-            if ($cdn -and $script:downloadTest.Mode -eq 'corrupt') { [IO.File]::WriteAllText($target, 'corrupt archive') }
-            else { [IO.File]::WriteAllText($target, 'signed archive fixture') }
-            return [pscustomobject]@{ ExitCode = 0; Output = '' }
-        }
-        $fileName = 'deepoperation-integrated-0.2.29.tgz'
-        foreach ($mode in @('healthy', 'fallback', 'corrupt')) {
-            $script:downloadTest = @{ Requests = @(); Mode = $mode }
-            Save-PluginDownload -FileName $fileName -Destination $destination -ExpectedHash $expected -CurlPath 'curl'
-            Assert-Equal $script:downloadTest.Requests[0] ('https://download.deepoperation.aikna.cn/api/packages/file/' + $fileName) 'CDN must be used first'
-            Assert-Equal $script:downloadTest.Requests.Count $(if ($mode -eq 'healthy') { 1 } else { 2 }) 'Origin is used only after CDN failure'
-            Assert-Equal (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant() $expected 'Only a complete matching archive may be accepted'
-            if ($mode -ne 'healthy') { Assert-Equal $script:downloadTest.Requests[1] ('https://deepoperation.aikna.cn/api/packages/file/' + $fileName) 'Fallback must use the trusted origin' }
-        }
-        $script:downloadTest = @{ Requests = @(); Mode = 'failure' }
-        $failure = $null
-        try { Save-PluginDownload -FileName $fileName -Destination $destination -ExpectedHash $expected -CurlPath 'curl' } catch { $failure = $_ }
-        if (-not $failure -or -not $failure.Exception.Message.Contains('connection timed out')) { throw 'Download failure must retain useful diagnostics' }
-        Assert-Equal (Test-Path -LiteralPath $destination) $false 'A failed download must not leave an installable partial file'
-        $script:downloadTest.Requests = @()
-        $failure = $null
-        try { Save-PluginDownload -FileName '../untrusted.tgz' -Destination $destination -ExpectedHash $expected -CurlPath 'curl' } catch { $failure = $_ }
-        if (-not $failure) { throw 'Untrusted archive paths must be rejected' }
-        Assert-Equal $script:downloadTest.Requests.Count 0 'Invalid metadata must never reach the network'
-    } finally { ${function:Invoke-InstallerProcess} = $originalProcess }
+    $installScript = Get-Content -LiteralPath (Join-Path $InstallerDirectory 'install.ps1') -Raw
+    if ($installScript -match 'dsh-windows-x64\.exe|curl\.exe|Invoke-WebRequest|plugin\.download') { throw 'The installer must never fetch missing packages' }
+    foreach ($file in @('deepoperation-plugin.tgz', 'offline-install.cjs')) {
+        if (-not $installScript.Contains($file)) { throw "Missing offline installer entry: $file" }
+    }
     Write-Output 'Windows GUI and full Harness installation require a Windows run.'
     Write-Output 'Windows installer process checks passed.'
 } finally {

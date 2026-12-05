@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createDoHandwriting } from '../shared/do-handwriting.js'
+import { chatCompactionPolicy } from '../shared/chat-compaction-policy.js'
 
 const canvasSource = process.env.DEEP_OPERATION_TOONFLOW_ROOT || fileURLToPath(new URL('../../toonflow-integration', import.meta.url))
 const deskBuild = await build({
@@ -13,7 +14,9 @@ const deskBuild = await build({
   alias: { '@toonflow/node-shared/promptTemplates': resolve(canvasSource, 'packages/nodeShared/src/promptTemplates.ts') },
 })
 const deskFactory = `function createMediaDeskClient(require) { const module = { exports: {} }; const exports = module.exports;\n${deskBuild.outputFiles[0].text}\nreturn module.exports; }`
-const media = (await readFile(new URL('../client.js', import.meta.url), 'utf8')).replace('/* @do-handwriting-factory */', createDoHandwriting.toString())
+const media = (await readFile(new URL('../client.js', import.meta.url), 'utf8'))
+  .replace('/* @do-handwriting-factory */', createDoHandwriting.toString())
+  .replace('/* @chat-compaction-policy */', chatCompactionPolicy.toString())
 const social = await readFile(new URL('../xiaohongshu-plugin/client.js', import.meta.url), 'utf8')
 const start = "window.__ModuleLoader__.load({\n  id: 'dsh-xiaohongshu-workspace',\n  factory(require) {"
 const end = '\n  },\n})\n'

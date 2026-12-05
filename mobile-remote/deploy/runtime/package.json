@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "ip2region": "4.0.1",
     "pg": "8.23.1",
     "ws": "8.22.1"
   }

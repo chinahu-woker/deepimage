@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { TranscriptSegment, TranscriptWord } from '@/features/media-library/transcription/types'
 
-const endpoint = '/api/deepoperation/freecut/audio/'
+const scopeParams=new URLSearchParams(window.location.search)
+const projectId=scopeParams.get('projectId'),groupId=scopeParams.get('groupId')
+const endpoint = `/media-desk/v2/projects/${encodeURIComponent(projectId || '')}/freecut/audio/`
 const fileLimit = 25 * 1024 * 1024
 
 interface RelayModel {
@@ -17,7 +19,22 @@ interface RelayCatalog {
 }
 
 async function request(path: string, init?: RequestInit) {
-  const response = await fetch(endpoint + path, { cache: 'no-store', ...init })
+  if(!projectId || !groupId)throw new Error('请从创作项目打开剪辑工程。')
+  const operationId=init?.method === 'POST' ? crypto.randomUUID() : undefined
+  let response = await fetch(endpoint + path+'?groupId='+encodeURIComponent(groupId), { cache: 'no-store', ...init,...(operationId && {headers:{...init?.headers,'x-studio-operation-id':operationId}}) })
+  if(operationId) {
+    const cancel=()=>{void fetch(endpoint+'operations/'+operationId,{method:'POST'}).catch(()=>{})}
+    init?.signal?.addEventListener('abort',cancel,{once:true})
+    try {
+      const deadline = Date.now() + 10 * 60_000
+      while(response.status === 202) {
+        if(Date.now() > deadline){cancel();throw new Error('音频处理超时，请稍后重试。')}
+        await new Promise<void>((resolve,reject)=>{const stop=()=>{clearTimeout(timer);reject(init?.signal?.reason)};const timer=window.setTimeout(()=>{init?.signal?.removeEventListener('abort',stop);resolve()},1500);init?.signal?.addEventListener('abort',stop,{once:true})})
+        init?.signal?.throwIfAborted()
+        response=await fetch(endpoint+'operations/'+operationId,{cache:'no-store',signal:init?.signal})
+      }
+    }finally{init?.signal?.removeEventListener('abort',cancel)}
+  }
   if (response.ok) return response
   const body = await response.json().catch(() => null)
   throw new Error(body?.error || '无法连接工作台中转站，请重试。')

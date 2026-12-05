@@ -189,7 +189,11 @@ function makeMediaClip(asset:MediaMetadata,trackId:string,from:number,durationIn
   if (mediaType !== 'video' && mediaType !== 'image') throw new Error('剪辑素材需要是视频或图片。')
   const sourceFps = asset.fps || canvas.fps
   const firstFrame = Math.round(sourceStart * sourceFps)
-  const sourceEnd = firstFrame + timelineToSourceFrames(durationInFrames,speed,canvas.fps,sourceFps)
+  let sourceEnd = firstFrame + timelineToSourceFrames(durationInFrames,speed,canvas.fps,sourceFps)
+  // Timeline rate stretching rounds to whole frames. A replacement with the
+  // same duration can differ by one source frame; clamp that rounding residue.
+  const availableEnd=Math.round(asset.duration * sourceFps)
+  if(sourceEnd>availableEnd && sourceEnd<=availableEnd+1)sourceEnd=availableEnd
   if (mediaType === 'video' &&
     (!Number.isFinite(asset.duration) || sourceEnd > Math.round(asset.duration * sourceFps) || firstFrame < 0 || sourceEnd <= firstFrame)) {
     throw new Error(`「${asset.fileName}」从指定起点开始的可用时长不足，无法覆盖原片段。`)
@@ -422,7 +426,8 @@ export function applyWorkbenchClip(edit:ClipEdit,assets?:ReadonlyMap<string,Medi
       additions.push({...subtitle,linkedGroupId:nextGroup})
     }
   }
-  const replacement = makeMediaClip(asset,original.trackId,original.from,original.durationInFrames,canvas,edit.sourceStart ?? 0,original.speed)
+  const originalStart=(original.sourceStart ?? original.trimStart ?? original.offset ?? 0)/(original.sourceFps || canvas.fps)
+  const replacement = makeMediaClip(asset,original.trackId,original.from,original.durationInFrames,canvas,edit.sourceStart ?? originalStart,original.speed)
   const {sourceFps,sourceStart,sourceEnd,sourceDuration,sourceWidth,sourceHeight,transform} = replacement
   const box = original.transform
   const scale = box?.width && box.height && transform?.width && transform.height ? Math.min(box.width / transform.width,box.height / transform.height) : 1

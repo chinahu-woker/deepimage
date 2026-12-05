@@ -19,8 +19,9 @@ export function videoResolutionPixels(value) {
 }
 
 async function localVideo(store, src) {
-  const name = /^media-desk\/files\/([\w.-]+\.(?:mp4|webm|mov|m4v))$/i.exec(src || '')?.[1]
-  if (!name) throw fail(422,'本镜暂无可检查的本地视频文件。')
+  const normalized = typeof src === 'string' && src.startsWith('/media-desk/files/') ? src.slice(1) : src
+  const name = /^media-desk\/files\/([^\0/\\]+\.(?:mp4|webm|mov|m4v))$/i.exec(normalized || '')?.[1]
+  if (!name || name.startsWith('.')) throw fail(422,'本镜暂无可检查的本地视频文件。')
   const root = await realpath(store.filesDir)
   const path = await realpath(join(root,name)).catch(() => '')
   if (!path.startsWith(root + sep) || path !== join(root,name)) throw fail(404,'本镜原产物文件找不到。')
@@ -44,14 +45,14 @@ export async function localClipPreview(store,src,from,duration) {
   return {asset:input.fingerprint,sourceDuration:round(metadata.duration),hasAudio:metadata.hasAudio}
 }
 
-export async function renderLocalClip(store,{src,asset,from,duration},requestId,check) {
+export async function renderLocalClip(store,{src,asset,from,duration},requestId,check,callerSignal) {
   if (!/^[a-f0-9-]{36}$/.test(requestId || '')) throw fail(400,'剪辑请求编号无效。')
   const input = await localVideo(store,src)
   if (input.fingerprint !== asset) throw fail(409,'已确认的实拍素材发生变化。请更新生成预览。')
   const name = 'creative-clip-' + requestId + '.mp4'
   const finalPath = join(store.filesDir,name)
   const temporary = join(store.filesDir,'.' + name + '-' + randomUUID())
-  const signal = AbortSignal.timeout(120_000)
+  const signal = callerSignal ? AbortSignal.any([callerSignal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000)
   await mediaTool(signal)
   const metadata = await readMetadata(input.path,signal)
   try {
@@ -59,8 +60,9 @@ export async function renderLocalClip(store,{src,asset,from,duration},requestId,
       '-v','error','-nostdin','-threads','2','-filter_threads','1',
       '-protocol_whitelist','file','-format_whitelist','mov,matroska,webm',
       '-ss',String(from),'-i',input.path,'-map','0:' + metadata.index,'-map','0:a:0?','-sn','-dn',
-      '-map_metadata','-1','-map_chapters','-1','-t',String(duration),'-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2',
-      '-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',
+      '-map_metadata','-1','-map_chapters','-1','-t',String(duration),
+      '-vf',"scale='min(1920,iw)':-2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      '-c:v','libx264','-preset','veryfast','-crf','20','-maxrate','8M','-bufsize','16M','-pix_fmt','yuv420p','-threads','2',
       '-c:a','aac','-b:a','192k','-movflags','+faststart','-f','mp4',temporary,
     ],{env:openFilmEnv(),signal,timeout:115_000,windowsHide:true})
     const result = await readMetadata(temporary,signal)

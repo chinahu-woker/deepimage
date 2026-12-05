@@ -19,6 +19,7 @@ Future<Map<String, Object?>> relayManagementRequest(
   Map<String, String>? query,
   Map<String, Object?>? body,
   Future<void>? abortTrigger,
+  void Function(Object?)? onTrendSource,
 }) {
   if (!const {
     '/api/v1/mobile/push-config',
@@ -50,7 +51,7 @@ Future<Map<String, Object?>> relayManagementRequest(
             ..followRedirects = false
             ..headers.addAll({
               'Authorization': 'Bearer $token',
-              'Accept': 'application/json',
+              'Accept': onTrendSource == null ? 'application/json' : 'application/x-ndjson',
               if (body != null) 'Content-Type': 'application/json',
             });
       if (body != null) request.body = jsonEncode(body);
@@ -61,10 +62,27 @@ Future<Map<String, Object?>> relayManagementRequest(
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw RemoteApiException('RELAY_UNAVAILABLE', 'Relay request failed.', status: response.statusCode);
       }
-      final bytes = <int>[];
       final maxBytes = path == workbenchTrendsPath ? 512 * 1024 : 128 * 1024;
-      await for (final chunk in response.stream.timeout(const Duration(seconds: 12))) {
-        if (bytes.length + chunk.length > maxBytes) throw const FormatException('Response exceeds limit');
+      var received = 0;
+      final chunks = response.stream.timeout(const Duration(seconds: 12)).map((chunk) {
+        received += chunk.length;
+        if (received > maxBytes) throw const FormatException('Response exceeds limit');
+        return chunk;
+      });
+      if (onTrendSource != null && response.headers['content-type']?.contains('application/x-ndjson') == true) {
+        await for (final line in chunks.transform(utf8.decoder).transform(const LineSplitter())) {
+          final record = jsonDecode(line);
+          if (record case {'done': true}) return <String, Object?>{};
+          if (record case {'source': final Map source}) {
+            onTrendSource(source);
+          } else {
+            throw const FormatException('Invalid trend event');
+          }
+        }
+        throw const FormatException('Incomplete trend stream');
+      }
+      final bytes = <int>[];
+      await for (final chunk in chunks) {
         bytes.addAll(chunk);
       }
       return newApiObject(jsonDecode(utf8.decode(bytes)));

@@ -1,62 +1,31 @@
 import { turnSignal } from './project-turn-queue.js'
 import { execFile } from 'node:child_process'
-import { createWriteStream } from 'node:fs'
 import { mkdir, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
-import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { callModel, withDeskModel } from './ai.js'
-import { resolvePublicUrl } from './harvest.js'
+import { responseFor, resolveVideoShare } from './public-video-request.js'
+export { responseFor } from './public-video-request.js'
 import { projectVideoMaterials, visionRoute } from './local-video.js'
 import { ffmpegPath, ffprobePath, openFilmEnv, prepareMediaTools } from './openfilm-runtime.js'
 import { MAX_VIDEO_BYTES } from './upload-limits.js'
 import { MAX_STORYBOARD_SHOTS } from './settings.js'
 import { bilibiliReferenceMedia, readVideoMaterial, segmentText, transcribeAudioFile } from './video-material.js'
-import { douyinReferenceMedia, isDouyinPlaybackUrl } from './douyin-video-material.js'
-import { douyinVideoUrl, isDouyinShortLink } from './douyin-video-url.js'
+import { douyinReferenceMedia } from './douyin-video-material.js'
+import { douyinVideoUrl } from './douyin-video-url.js'
+
+import { isVideoMaterialUrl } from './video-source-url.js'
+import { downloadPlatformReference, saveResponse } from './reference-extractor.js'
 
 const exec = promisify(execFile)
 const measure = fileURLToPath(new URL('../openfilm/measure.mjs', import.meta.url))
-const MAX_BYTES = 200 * 1024 * 1024
+
 const WINDOW_SECONDS = 180
 const MAX_WINDOWS = 3
 
 function invalid(message, status = 400) {
   return Object.assign(new Error(message), { status })
-}
-
-function publicRequest(url, records, headers, signal) {
-  const request = url.protocol === 'https:' ? httpsRequest : httpRequest
-  return new Promise((resolve, reject) => {
-    // Connect to the address checked by resolvePublicUrl, including on every redirect.
-    request(url, { agent: false, headers, signal, lookup(_host, options, callback) {
-      if (options.all) callback(null, records)
-      else callback(null, records[0].address, records[0].family)
-    } }, resolve).once('error', reject).end()
-  })
-}
-
-export async function responseFor(input, headers, signal, validate) {
-  for (let hop = 0; hop < 5; hop++) {
-    signal.throwIfAborted()
-    if (validate && !validate(input)) throw invalid('参考视频跳转到了不受支持的播放地址。', 422)
-    const { url, records } = await resolvePublicUrl(input)
-    if (url.username || url.password || url.port) throw invalid('请使用不带账号、密码或端口的公开链接。')
-    const response = await publicRequest(url, records, headers, signal)
-    const next = response.headers.location
-    if (response.statusCode >= 300 && response.statusCode < 400 && next) {
-      response.destroy()
-      input = new URL(next, url).href
-    } else if (response.statusCode === 200) return { url, response }
-    else {
-      response.destroy()
-      throw invalid('链接没有返回可读取的公开视频，请尝试上传本地文件。', 422)
-    }
-  }
-  throw invalid('链接跳转次数过多，请上传本地视频。', 422)
 }
 
 function mediaFromPage(html, page) {
@@ -77,52 +46,24 @@ function mediaFromPage(html, page) {
   }
 }
 
-async function resolveDouyinShortLink(raw, headers, signal) {
-  let current = raw
-  for (let hop = 0; hop < 4 && isDouyinShortLink(current); hop++) {
-    const { url, records } = await resolvePublicUrl(current)
-    const response = await publicRequest(url, records, headers, signal)
-    const next = response.statusCode >= 300 && response.statusCode < 400 ? response.headers.location : null
-    response.destroy()
-    if (!next) break
-    current = new URL(next, url).href
-    const video = douyinVideoUrl(current)
-    if (video) return video
-  }
-  throw invalid('抖音短链接没有指向可识别的作品。请复制具体作品的分享链接。', 422)
-}
-
-async function download(input, target, signal) {
+export async function downloadReferenceVideo(input, target, signal) {
   const headers = { 'user-agent': 'Mozilla/5.0', accept: 'video/*,text/html,application/octet-stream' }
   let current = input
   for (let page = 0; page < 3; page++) {
-    const initial = new URL(current)
-    const douyin = douyinVideoUrl(current) || (isDouyinShortLink(current) ? await resolveDouyinShortLink(current, headers, signal) : null)
-    let title
-    if (douyin) {
-      const media = await douyinReferenceMedia(douyin, signal)
-      current = media.url
-      headers.referer = media.referer
-      title = media.title
-    } else if (['bilibili.com', 'www.bilibili.com', 'm.bilibili.com'].includes(initial.hostname) && initial.pathname.startsWith('/video/')) {
-      const media = await bilibiliReferenceMedia(current, signal)
-      current = media.url
-      headers.referer = media.referer
+    current = await resolveVideoShare(current, signal)
+    if (isVideoMaterialUrl(current)) {
+      const video = douyinVideoUrl(current)
+      const native = video ? (_url, sig) => douyinReferenceMedia(video, sig) : bilibiliReferenceMedia
+      return downloadPlatformReference(current, target, signal, { native })
     }
-    const { response, url } = await responseFor(current, headers, signal, douyin ? isDouyinPlaybackUrl : undefined)
-    if (!douyin && douyinVideoUrl(url.href)) {
-      response.destroy()
-      current = url.href
-      continue
-    }
-    if (/^(www\.|m\.)?bilibili\.com$/.test(url.hostname) && url.pathname.startsWith('/video/')) {
+    const { response, url } = await responseFor(current, headers, signal)
+    if (isVideoMaterialUrl(url.href)) {
       response.destroy()
       current = url.href
       continue
     }
     const type = response.headers['content-type'] || ''
     if (type.includes('text/html')) {
-      if (douyin) { response.destroy(); break }
       const chunks = []
       let size = 0
       for await (const data of response) {
@@ -139,19 +80,8 @@ async function download(input, target, signal) {
       response.destroy()
       break
     }
-    if (Number(response.headers['content-length']) > MAX_BYTES) {
-      response.destroy()
-      throw invalid('参考视频超过 200 MB，请上传较短的片段。', 413)
-    }
-    await pipeline(response, async function* (chunks) {
-      let size = 0
-      for await (const chunk of chunks) {
-        size += chunk.byteLength
-        if (size > MAX_BYTES) throw invalid('参考视频超过 200 MB，请上传较短的片段。', 413)
-        yield chunk
-      }
-    }, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal })
-    return title
+    await saveResponse(response, target, signal)
+    return
   }
   throw invalid('没有从页面取到可解码的视频。请使用公开直链或上传 MP4、MOV、WebM 文件。', 422)
 }
@@ -176,7 +106,9 @@ export async function inspectVideo(path, signal) {
   const video = info.streams.find(row => row.codec_type === 'video' && !row.disposition?.attached_pic)
   const duration = Number(video?.duration || info.format?.duration)
   if (!video || !Number.isFinite(duration) || !(duration > 0)) throw invalid('文件里没有可播放的视频轨。', 422)
-  return { args, duration, hasAudio: info.streams.some(row => row.codec_type === 'audio') }
+  const [numerator, denominator] = String(video.avg_frame_rate || '').split('/').map(Number)
+  const frameRate = denominator > 0 ? numerator / denominator : undefined
+  return { args, duration, frameRate, width:video.width, height:video.height, hasAudio: info.streams.some(row => row.codec_type === 'audio') }
 }
 
 export async function sampleStoryboardVideo(store, row, parentSignal) {
@@ -185,7 +117,7 @@ export async function sampleStoryboardVideo(store, row, parentSignal) {
   const path = local?.path || join(scratch, 'download')
   const signal = turnSignal(parentSignal, 120_000)
   try {
-    if (!local) await download(row.src, path, signal)
+    if (!local) await downloadReferenceVideo(row.src, path, signal)
     else if ((await stat(path)).size > MAX_VIDEO_BYTES) throw invalid('本地参考视频超过 1 GB，请上传较小的文件。', 413)
     const media = await inspectVideo(path, signal)
     const duration = Number(media.duration.toFixed(3))
@@ -296,7 +228,7 @@ export async function studyReference(ctx, store, item, { direction = '', onProgr
     if (local && (await stat(file)).size > MAX_VIDEO_BYTES) throw invalid('本地参考视频超过 1 GB，请上传较小的文件。', 413)
     let sourceTitle
     if (!local) {
-      try { sourceTitle = await download(url, file, AbortSignal.any([signal, AbortSignal.timeout(90_000)])) }
+      try { sourceTitle = await downloadReferenceVideo(url, file, AbortSignal.any([signal, AbortSignal.timeout(90_000)])) }
       catch (error) {
         if (error.status) throw error
         throw invalid('无法读取参考链接中的视频。请检查链接，或上传本地视频。', 422)

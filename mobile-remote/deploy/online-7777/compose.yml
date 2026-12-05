@@ -32,6 +32,9 @@ services:
     depends_on:
       database:
         condition: service_healthy
+    group_add: ['59321']
+    volumes:
+      - /run/deepoperation-honeypot-admin:/run/deepoperation-honeypot-admin:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

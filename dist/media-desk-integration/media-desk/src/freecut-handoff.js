@@ -37,9 +37,10 @@ export function handoffRequest(message) {
 
 async function originalCapture(store,itemId,target,{requestId,groupId,revision,sessionId,format}) {
   if (!uuid.test(requestId || '') || !formats.has(format) || !/^[\w-]+$/.test(itemId) || typeof groupId !== 'string') return
+  const current=await realpath(join(store.root,'projects',itemId)).catch(()=>null)
   const workspaces = await realpath(join(store.root,'toonflow','workspaces')).catch(()=>null)
-  if (!workspaces) return
-  const workspace = join(workspaces,itemId)
+  const workspace = current || workspaces && join(workspaces,itemId)
+  if(!workspace)return
   if (await realpath(workspace).catch(()=>null) !== workspace || await realpath(target.directory).catch(()=>null) !== workspace) return
   const root = join(workspace,'assets','freecut',digest(JSON.stringify(groupId)),'handoffs')
   if (await realpath(root).catch(()=>null) !== root) return

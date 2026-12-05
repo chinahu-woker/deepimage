@@ -436,7 +436,8 @@ class _RootGateState extends ConsumerState<RootGate> {
         });
         // The native shell or the web page, by 界面 (ui_mode_state.dart); an
         // install from before usage statistics is told about them there, once.
-        child = UsageUpgradeNotice(child: widget.home ?? const ModeHome());
+        final home = widget.home ?? const ModeHome();
+        child = AppInfo.deepOperationRelay ? home : UsageUpgradeNotice(child: home);
       }
     }
     if (child is! _Splash && !_launchReady) {

@@ -21,6 +21,8 @@ import '../shell/page_frame.dart';
 import 'credential_recovery_dialog.dart';
 import 'settings_widgets.dart';
 import 'usage_stats_section.dart';
+import '../../state/app_info.dart';
+import 'installation_statistics_switch.dart';
 
 class PrivacyPage extends ConsumerWidget {
   const PrivacyPage({super.key});
@@ -53,7 +55,7 @@ class PrivacyPage extends ConsumerWidget {
               ),
             ],
           ),
-        const UsageStatsSection(),
+        if (AppInfo.deepOperationRelay) const InstallationStatisticsSwitch() else const UsageStatsSection(),
         SettingsSection(
           title: l10n.errorSyncTitle,
           footer: Text(l10n.errorSyncDisclosure),

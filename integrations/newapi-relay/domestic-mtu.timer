@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh domestic chat API routes after DNS rotation
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=5min
+Unit=domestic-mtu.service
+
+[Install]
+WantedBy=timers.target
