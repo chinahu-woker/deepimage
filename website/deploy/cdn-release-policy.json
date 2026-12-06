@@ -1,0 +1,29 @@
+{
+  "domain": "download.deepoperation.aikna.cn",
+  "origin": "jzaicenter.oss-cn-hangzhou.aliyuncs.com",
+  "releasePrefix": "/deepoperation-releases/",
+  "condition": {
+    "match": {
+      "logic": "or",
+      "criteria": [{
+        "matchType": "uri",
+        "matchObject": "",
+        "matchOperator": "contains",
+        "matchValue": ["/deepoperation-releases/*"],
+        "caseSensitive": true,
+        "negate": false
+      }]
+    },
+    "status": "enable"
+  },
+  "pluginRedirect": {
+    "regex": "^/api/packages/file/(deepoperation-integrated-([0-9]+\\.[0-9]+\\.[0-9]+)\\.tgz)$",
+    "replacement": "https://download.deepoperation.aikna.cn/deepoperation-releases/$2/$1",
+    "flag": "redirect"
+  },
+  "cleanup": {
+    "productKinds": ["plugin", "installer"],
+    "preserveHashedCanvasRuntime": true,
+    "backupVisibility": "private"
+  }
+}
