@@ -1,6 +1,6 @@
 import { fingerprint } from './studio/repository.js'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
-import {canvasTaskRows,abandonCanvasTask} from './studio/canvas-task-queue.js'
+import {canvasTaskRows,abandonCanvasTask,abandonFailedCanvasTasks} from './studio/canvas-task-queue.js'
 import { styleCover } from './style-cover-catalog.js'
 import { studioSkillExamples, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
 import { WorkspaceStore } from './db/workspace-store.js'
@@ -506,7 +506,8 @@ async function chatGenerations(state, item, chat, canvas) {
   return statuses
 }
 
-function readCreativeTasks(desk,state,scope) {
+async function readCreativeTasks(desk,state,scope) {
+  if(desk.studio?.canvasApi)for(const item of state.items.filter(item=>!item.archived && (!scope?.itemId || item.id===scope.itemId)))await abandonFailedCanvasTasks(desk.studio.canvasApi,item.id)
   return creativeTaskOverview(state,{
     ...scope,
     listCanvasTasks:desk.studio?.canvasApi ? item=>canvasTaskRows(desk.studio,item.id) : undefined,
@@ -1840,6 +1841,18 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
       if ((allowUnavailable && error.status === 409) || (item.id && error.code === 'CREATIVE_SKILL_REQUIRED')) return undefined
       throw error
     }
+  }
+  if(path==='chat/background-tasks' || path==='chat/background-tasks/ack') {
+    requireOwner('后台任务仅对本机所有者开放。')
+    if(!localCanvas || nativeCaller)return reply(403,{error:'请在本机创作工作台查看后台任务。'})
+    const state=await store.read()
+    if(path.endsWith('/ack')) {
+      if(method!=='POST')return reply(405,{error:tr('不支持的方法')})
+      desk.studio.deliveries.ack(body.ids,state.items.filter(row=>!row.archived).map(row=>row.id))
+      return reply(200,{ok:true})
+    }
+    if(method!=='GET')return reply(405,{error:tr('不支持的方法')})
+    return reply(200,await desk.studio.backgroundTasks(state))
   }
   if (path === 'chat/tasks' || path === 'chat/tasks/abandon') {
     requireOwner('创作任务仅对本机所有者开放。')

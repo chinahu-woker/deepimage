@@ -1,5 +1,5 @@
 import {abandonCanvasTask} from './canvas-task-queue.js'
-import { randomUUID } from 'node:crypto'
+import { randomUUID,createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { basename, extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,7 @@ const ok=data => ({code:200,message:'成功',data})
 
 export class StudioCanvasApi {
   constructor(studio) {
-    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map()
+    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map();this.resultFiles=new Map()
     this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_preferences(id INTEGER PRIMARY KEY CHECK(id=1),settings_json TEXT NOT NULL,revision INTEGER NOT NULL)')
   }
 
@@ -148,21 +148,41 @@ export class StudioCanvasApi {
     return {job:this.workspace.listJobs(projectId).find(row => row.id === job.id)}
   }
 
+  async completedResult(projectId,job) {
+    const asset=this.workspace.getAsset(job.outputAssetId)
+    if(!asset || asset.projectId!==projectId)throw studioError('ASSET_NOT_FOUND','原任务结果不属于当前项目。',404)
+    const files=this.studio.canvasFiles,cached=this.resultFiles.get(job.id)
+    if(cached?.assetId===asset.id && files.db.prepare('SELECT revision FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,cached.path)?.revision===cached.revision)return cached.result
+    const name=basename(asset.filePath),bytes=await readFile(this.workspace.localFilePath(asset.filePath)),hash=createHash('sha256').update(bytes).digest('hex')
+    let path=`04-生成任务与版本/${name}`
+    let existing=await files.read(projectId,path).catch(error=>{if(error.code!=='ENOENT')throw error})
+    if(existing && existing.revision!==hash){path=`04-生成任务与版本/${hash.slice(0,16)}-${name}`;existing=await files.read(projectId,path).catch(error=>{if(error.code!=='ENOENT')throw error})}
+    if(!existing) {
+      try {await files.write(projectId,path,bytes,{exclusive:true})}
+      catch(error){if(error.code!=='EEXIST')throw error}
+    }
+    if((await files.read(projectId,path)).revision!==hash)throw studioError('ASSET_CONFLICT','生成版本的项目文件已变化，保留已有文件并等待恢复。',409)
+    const mimeType=({'.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.mp4':'video/mp4','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav'}[extname(name)] || `${job.kind}/octet-stream`)
+    const result=[{path,mimeType,mediaType:job.kind}]
+    this.resultFiles.set(job.id,{assetId:asset.id,path,result,revision:files.db.prepare('SELECT revision FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path).revision})
+    return result
+  }
+
   async status(projectId,ids,resume=false) {
     const tasks=await Promise.all(ids.map(async taskId => {
       const job=this.job(projectId,taskId)
       if (!job) return await this.studio.desk.toonflow.legacyTasks?.status(projectId,taskId,resume) || {taskId,state:'interrupted',resumable:false,result:{code:404,message:'找不到原任务，请检查历史任务。',data:null}}
+      if(job.status==='failed' && !job.request.cancelRequested) {
+        await abandonCanvasTask(this,projectId,taskId,{automatic:true})
+        return {taskId,state:'cancelled',resumable:false,result:{code:422,data:null,message:job.error || '生成失败，已自动放弃本地任务。'}}
+      }
       if(job.request.cancelRequested)return {taskId,state:'cancelled',resumable:false,result:{code:409,data:null,message:'已放弃本地任务。'}}
       const approval=this.studio.repository.approval(projectId,job.request.approvalId)
       if (approval?.status === 'rejected' && job.status === 'awaiting_approval') this.workspace.updateJob(job.id,{status:'cancelled',error:'用户拒绝本次收费生成，已有素材已保留。'})
       const current=this.workspace.getJob(job.id)
 
       if (current.status === 'completed') {
-        const asset=this.workspace.getAsset(current.outputAssetId)
-        const name=basename(asset.filePath),path=`04-生成任务与版本/${name}`
-        if (!this.studio.canvasFiles.list(projectId,'04-生成任务与版本').some(row => row.path === path)) await this.studio.canvasFiles.write(projectId,path,await readFile(this.workspace.localFilePath(asset.filePath)))
-        const mimeType=({'.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.mp4':'video/mp4','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav'}[extname(name)] || `${job.kind}/octet-stream`)
-        return {taskId,canvasPath:job.request.nativeInput?.canvasPath,nodeId:job.request.nativeInput?.nodeId,state:'succeeded',resumable:false,result:ok([{path,mimeType,mediaType:job.kind}])}
+        return {taskId,canvasPath:job.request.nativeInput?.canvasPath,nodeId:job.request.nativeInput?.nodeId,state:'succeeded',resumable:false,result:ok(await this.completedResult(projectId,current))}
       }
       if (['failed','cancelled','needs_attention'].includes(current.status)) return {taskId,state:current.status === 'needs_attention' ? 'failed' : current.status,resumable:false,result:{code:422,data:null,message:current.error || '任务未完成。'}}
       if (['unknown','waiting'].includes(current.status)) return {taskId,state:'interrupted',resumable:Boolean(current.request.providerTaskId),result:{code:409,data:null,message:current.error || '已保留原任务，需要核对服务商状态。'}}

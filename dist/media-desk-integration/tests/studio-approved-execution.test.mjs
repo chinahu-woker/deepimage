@@ -9,6 +9,7 @@ import {execFile} from 'node:child_process'
 import {Readable} from 'node:stream'
 import {WorkspaceStore} from '../media-desk/src/db/workspace-store.js'
 import {StudioService} from '../media-desk/src/studio/service.js'
+import {StudioCanvasFiles} from '../media-desk/src/studio/canvas-files.js'
 import {StudioLegacyTasks} from '../media-desk/src/studio/legacy-tasks.js'
 import {registerStudioTools} from '../media-desk/src/studio/tools.js'
 import {createStudioAgent} from '../media-desk/src/studio/creative-agent.js'
@@ -47,9 +48,12 @@ async function fixture(t) {
   const service=new StudioService(ctx,store,desk);desk.studio=service
   const services=[service]
   new StudioLegacyTasks(service)
-  const files=new Map([['film.json',Buffer.from(JSON.stringify({nodes:[{id:'shot',type:'remote-videoGenerationNode',data:{prompt:'真实镜头',ratio:'16:9',duration:3}}],edges:[]}))]])
-  service.canvasFiles={migrate:async()=>{},revision:()=> 'fixed',list:(_id,prefix='')=>[...files.keys()].filter(p=>p.startsWith(prefix)).map(path=>({path})),
-    read:async(_id,path)=>({body:files.get(path),revision:'fixed'}),write:async(_id,path,body)=>files.set(path,body)}
+  const files=new StudioCanvasFiles(workspace,store)
+  service.canvasFiles=files
+  async function nativeTask(taskId) {
+    await files.write('P','film.json',JSON.stringify({toonflowCanvas:true,nodes:[{id:'shot',type:'remote-videoGenerationNode',data:{prompt:'真实镜头',ratio:'16:9',duration:3,mediaTask:{taskId,nodeId:'shot',canvasPath:'film.json',state:'queued',mediaType:'video'}}}],edges:[]}))
+  }
+  await nativeTask('initial-task')
   service.project=async()=>({item:state.items[0],runs:service.repository.listRuns('P'),approvals:service.repository.approvals('P'),jobs:workspace.listJobs('P')})
   service.inspect=async()=>({ok:true,issues:[]})
   registerStudioTools(ctx,service,{publish:false})
@@ -74,7 +78,7 @@ async function fixture(t) {
     await routeUnifiedV2(owner,desk,req,res,new URL('http://localhost/'),'v2/projects/P/approvals/'+id,'POST')
     assert.equal(status,200,JSON.stringify(body));return body
   }
-  return {service,services,ctx,store,queue,workspace,desk,state,frames,started,release,calls,review,decide,files,failModel:()=>{modelFailure=true}}
+  return {service,services,ctx,store,queue,workspace,desk,state,frames,started,release,calls,review,decide,files,nativeTask,failModel:()=>{modelFailure=true}}
 }
 
 test('fee confirmation queues real frame sampling and completes one visual report without another planning call',async t=>{
@@ -152,6 +156,7 @@ test('a text-only model is rejected before a visual fee confirmation is created'
 
 test('approved native video dispatches once, polls the original provider task and returns a playable project result',async t=>{
   const f=await fixture(t),taskId=randomUUID()
+  await f.nativeTask(taskId)
   f.service.repository.createRun('P',{turnId:'video-parent',message:'生成视频'})
   f.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,'P','video-parent')
   const {approvalId}=await f.service.canvasApi.prepare('P',{taskId,nodeId:'shot',canvasPath:'film.json',mediaType:'video',modelId:'newapi:1:video:test',prompt:'真实镜头',duration:3,ratio:'16:9',resolution:'1080p'})
@@ -167,12 +172,14 @@ test('approved native video dispatches once, polls the original provider task an
   assert.equal(f.service.repository.getRun('video-parent').status,'completed')
   const [status]=await f.service.canvasApi.status('P',[taskId])
   assert.equal(status.state,'succeeded');assert.equal(status.result.data[0].mediaType,'video')
-  assert.ok(f.files.get(status.result.data[0].path).length>0)
+  assert.ok((await f.files.read('P',status.result.data[0].path)).body.length>0)
+  assert.equal(JSON.parse((await f.files.read('P','film.json')).body).nodes[0].data.mediaTask.applied,true)
   await f.service.recoverGenerations('P');assert.equal(f.calls.submit,1)
 })
 
 for(const recovery of ['checking','waiting'])test(`video recovery from ${recovery} completes its parent and preserves the original task`,async t=>{
   const f=await fixture(t),taskId=randomUUID(),runId='video-parent'
+  await f.nativeTask(taskId)
   f.service.repository.createRun('P',{turnId:runId,message:'生成视频'})
   f.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,'P',runId)
   const {approvalId}=await f.service.canvasApi.prepare('P',{taskId,nodeId:'shot',canvasPath:'film.json',mediaType:'video',modelId:'newapi:1:video:test',prompt:'真实镜头',duration:3,ratio:'16:9'})

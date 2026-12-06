@@ -17,13 +17,20 @@ const graphNodes="json_each(CASE WHEN json_valid(CAST(f.body AS TEXT)) THEN CAST
 // Node locations are optional navigation hints. A copied node can still carry its source's task ID.
 function savedGraph(studio,projectId) {
   const db=studio.workspace.db
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_canvas_files'").get())return {tasks:new Map(),history:new Map(),locations:new Map()}
   let projects=savedByProject.get(db)
   if(!projects){projects=new Map();savedByProject.set(db,projects)}
   const revisions=JSON.stringify(db.prepare("SELECT path,revision,updated_at FROM studio_canvas_files WHERE project_id=? AND kind='file' AND path LIKE '%.json' AND body IS NOT NULL ORDER BY path").all(projectId))
   const cached=projects.get(projectId)
   if(cached?.revisions===revisions)return cached
-  const tasks=new Map(),locations=new Map()
-  const nodes=db.prepare(`SELECT ${nodeFields} FROM studio_canvas_files f,${graphNodes}
+  const tasks=new Map(),history=new Map(cached?.history),locations=new Map()
+  const historyId=db.prepare('SELECT MAX(id) AS id FROM studio_canvas_file_history WHERE project_id=?').get(projectId)?.id || 0
+  for(const row of db.prepare(`SELECT ${nodeFields},f.created_at AS updatedAt FROM studio_canvas_file_history f,${graphNodes}
+    WHERE f.project_id=? AND f.id>? AND f.id<=? AND f.path LIKE '%.json' AND n.type='object'
+    AND n.value->>'$.data.mediaTask.taskId' IS NOT NULL ORDER BY f.id`).iterate(projectId,cached?.historyId || 0,historyId)) {
+    if(row.nodeId===row.ownerId)history.set(row.taskId,row)
+  }
+  const nodes=db.prepare(`SELECT ${nodeFields},f.updated_at AS updatedAt FROM studio_canvas_files f,${graphNodes}
     WHERE f.project_id=? AND f.kind='file' AND f.path LIKE '%.json' AND n.type='object'
     ORDER BY (f.path=n.value->>'$.data.mediaTask.canvasPath'),f.updated_at,f.path`).iterate(projectId)
   for(const row of nodes) {
@@ -32,7 +39,7 @@ function savedGraph(studio,projectId) {
     locations.get(row.nodeId).add(row.canvasId)
     if(row.taskId && row.nodeId===row.ownerId)tasks.set(row.taskId,row)
   }
-  const result={revisions,tasks,locations}
+  const result={revisions,tasks,history,historyId,locations}
   projects.set(projectId,result)
   return result
 }
@@ -42,16 +49,17 @@ function needsApplication(node) {
 }
 
 export function canvasTaskRows(studio,projectId) {
-  const db=studio.workspace.db,graph=savedGraph(studio,projectId),byId=new Map(graph.tasks)
+  const db=studio.workspace.db,graph=savedGraph(studio,projectId),byId=new Map([...graph.history,...graph.tasks])
   const legacy=db.prepare(`SELECT id AS taskId,record_json->>'$.mediaType' AS kind,record_json->>'$.nodeId' AS nodeId,
     record_json->>'$.canvasPath' AS canvasId,record_json->>'$.state' AS state,record_json->>'$.cancelRequested' AS abandoned,
-    record_json->>'$.title' AS title,record_json->>'$.modelId' AS model,record_json->>'$.result.message' AS error
+    record_json->>'$.title' AS title,record_json->>'$.modelId' AS model,COALESCE(record_json->>'$.result.message',record_json->>'$.error') AS error,
+    record_json->>'$.autoAbandoned' AS autoAbandoned
     FROM studio_legacy_tasks WHERE project_id=?`).all(projectId)
   for(const row of legacy)byId.set(row.taskId,{...byId.get(row.taskId),...row})
   for(const job of db.prepare(`SELECT kind,model_id AS model,status AS state,error,updated_at AS updatedAt,
     request_json->>'$.nativeTaskId' AS taskId,request_json->>'$.nativeInput.canvasPath' AS canvasId,
     request_json->>'$.nativeInput.nodeId' AS nodeId,substr(request_json->>'$.nativeInput.prompt',1,60) AS title,
-    request_json->>'$.cancelRequested' AS abandoned FROM generation_jobs
+    request_json->>'$.cancelRequested' AS abandoned,request_json->>'$.autoAbandoned' AS autoAbandoned FROM generation_jobs
     WHERE project_id=? AND request_json->>'$.nativeTaskId' IS NOT NULL`).all(projectId))byId.set(job.taskId,job)
   return Array.from(byId.values()).flatMap(row=>{
     const saved=graph.tasks.get(row.taskId)
@@ -63,14 +71,19 @@ export function canvasTaskRows(studio,projectId) {
     const waitingForNode=['completed','succeeded'].includes(row.state) && needsApplication(saved)
     const status=abandoned ? 'abandoned' : waitingForNode ? 'attention' : states[row.state] || 'attention'
     return [{taskId:row.taskId,nodeId,canvasId,title:saved?.title || row.title,kind,model:row.model || saved?.model,
-      status,abandoned,active:status==='active',done:status==='completed' ? 1 : 0,total:1,
+      status,abandoned,autoAbandoned:Boolean(row.autoAbandoned),failed:row.state==='failed',waitingForNode,active:status==='active',done:status==='completed' ? 1 : 0,total:1,
       canAbandon:!abandoned && status!=='completed',canLocate:Boolean(paths?.has(canvasId)),
-      error:waitingForNode && !abandoned ? '生成结果等待写入原节点。' : status==='attention' ? row.error || saved?.error || (row.state==='interrupted' ? '上次提交的结果待核对。' : undefined) : undefined,
+      error:waitingForNode && !abandoned ? '生成结果等待写入原节点。' : status==='attention' || row.autoAbandoned ? row.error || saved?.error || (row.state==='interrupted' ? '上次提交的结果待核对。' : undefined) : undefined,
       at:Date.parse(row.updatedAt || '') || 0}]
   })
 }
 
-export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false}={}) {
+export async function abandonFailedCanvasTasks(api,projectId) {
+  for(const row of canvasTaskRows(api.studio,projectId))if(row.failed && !row.abandoned)
+    await abandonCanvasTask(api,projectId,row.taskId,{automatic:true})
+}
+
+export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false,automatic=false}={}) {
   if(typeof taskId!=='string' || !taskId || taskId.length>256)throw studioError('TASK_REQUIRED','请选择要放弃的生成任务。',400)
   const {studio,workspace}=api,db=workspace.db
   if(!api.job(projectId,taskId))await studio.desk.toonflow.legacyTasks?.migrate(projectId)
@@ -89,6 +102,7 @@ export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false}={
     const receipt={projectId,taskId,canvasId:saved?.canvasId || origin.canvasPath || origin.canvasId,nodeId:origin.nodeId}
     if(job?.request.cancelRequested || record?.cancelRequested)return receipt
     const state=job?.status || origin.state
+    if(automatic && state!=='failed')return receipt
     if(['completed','succeeded'].includes(state) && !needsApplication(saved || archived)) {
       if(fromQueue)throw studioError('TASK_SETTLED','任务已经完成，请查看最新结果。',409)
       return receipt
@@ -97,9 +111,9 @@ export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false}={
       if(job.status==='awaiting_approval' && ['pending','approved'].includes(studio.repository.approval(projectId,job.request.approvalId)?.status))
         studio.repository.decideApproval(projectId,job.request.approvalId,false)
       const keepTracking=job.outputAssetId || ['completed','failed','needs_attention','unknown'].includes(job.status) || job.request.providerTaskId || job.request.dispatchStarted
-      workspace.updateJob(job.id,{status:keepTracking ? job.status : 'cancelled',request:{...job.request,cancelRequested:true}})
+      workspace.updateJob(job.id,{status:keepTracking ? job.status : 'cancelled',request:{...job.request,cancelRequested:true,...(automatic && {autoAbandoned:true})}})
     } else {
-      const updated={...origin,taskId,mediaType:origin.mediaType || origin.kind,canvasPath:receipt.canvasId,cancelRequested:true}
+      const updated={...origin,taskId,mediaType:origin.mediaType || origin.kind,canvasPath:receipt.canvasId,cancelRequested:true,...(automatic && {autoAbandoned:true})}
       db.prepare('INSERT INTO studio_legacy_tasks VALUES(?,?,?) ON CONFLICT(project_id,id) DO UPDATE SET record_json=excluded.record_json')
         .run(projectId,taskId,JSON.stringify(updated))
     }

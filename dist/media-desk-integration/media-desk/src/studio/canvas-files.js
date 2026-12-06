@@ -189,20 +189,30 @@ export class StudioCanvasFiles {
     try {return await task} finally {if(this.writes.get(key) === task)this.writes.delete(key)}
   }
 
-  async writeFile(projectId,path,body,{exclusive = false,expectedRevision} = {}) {
+  async writeFile(projectId,path,body,{exclusive = false,expectedRevision,updateBody} = {}) {
     path=this.path(path)
     if (!path) throw studioError('INVALID_PATH','请选择文件。')
-    const old=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path)
+    let old=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path),deliveryMerged=false
     if (exclusive && old) throw studioError('EEXIST','项目文件已经存在。',409)
+    const normalized=await this.normalizeWrite?.(projectId,path,body)
+    if(normalized){body=normalized.body;deliveryMerged=true}
     if (expectedRevision !== undefined) {
       const current=old ? await this.read(projectId,path) : null
-      if (current?.revision !== expectedRevision) throw studioError('REVISION_CONFLICT','文件已被修改，请读取最新版本。',409)
+      if (current?.revision !== expectedRevision) {
+        const merged=current && await this.mergeConflict?.(projectId,path,body,expectedRevision,current)
+        if(!merged)throw studioError('REVISION_CONFLICT','文件已被修改，请读取最新版本。',409)
+        body=merged.body;expectedRevision=current.revision;deliveryMerged=true
+        old=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path)
+      }
     }
     const previous=await this.historyRow(old)
     if(expectedRevision !== undefined && previous?.body && createHash('sha256').update(previous.body).digest('hex') !== expectedRevision)throw studioError('REVISION_CONFLICT','原文件内容已变化，请重新读取。',409)
     this.workspace.transaction(() => {
       const latest=this.db.prepare('SELECT revision FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path)
       if ((latest?.revision || 0) !== (old?.revision || 0)) throw studioError('REVISION_CONFLICT','文件刚被另一项操作修改，请重试。',409)
+      // Internal result projections read cancellation and the original document
+      // in the same synchronous commit, after this file's write queue drains.
+      if(updateBody)body=updateBody(previous?.body)
       if (previous) this.archive(projectId,path,previous)
       let parent=dirname(path)
       while (parent && parent !== '.') {
@@ -219,7 +229,7 @@ export class StudioCanvasFiles {
     await writeFile(temporary,body,{mode:0o600})
     await rename(temporary,physical)
     this.db.prepare('UPDATE studio_canvas_files SET source_path=?,updated_at=? WHERE project_id=? AND path=?').run(physical,new Date().toISOString(),projectId,path)
-    return {revision:createHash('sha256').update(body).digest('hex')}
+    return {revision:createHash('sha256').update(body).digest('hex'),...(deliveryMerged && {deliveryMerged:true})}
   }
 
   async mkdir(projectId,path) {

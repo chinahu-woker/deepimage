@@ -19,11 +19,12 @@ function useTaskOrigin(itemId,beforeNavigate,onOpened) {
   const [opening,setOpening] = React.useState(false)
   const mounted = React.useRef(false)
   const navigating = React.useRef(false)
+  const origin = React.useRef({focusId:getDesk().focusId,view:getDesk().view})
   React.useEffect(()=>{
     mounted.current = true
     return ()=>{ mounted.current = false }
   },[])
-  const currentScope = () => mounted.current && getDesk().focusId === (itemId ?? null) && (itemId || getDesk().view === 'home')
+  const currentScope = () => mounted.current && (itemId ? getDesk().focusId===itemId : getDesk().focusId===origin.current.focusId && getDesk().view===origin.current.view)
   async function openOrigin(destination) {
     if (navigating.current) return
     navigating.current = true
@@ -79,6 +80,7 @@ function TaskRow({row,onOpen,opening,onAbandon,targeted}) {
       <strong>{row.title || kind}</strong>
       <small className="md-muted">{meta}</small>
       {row.taskId && <small className="md-muted">{[row.canvasId?.replace(/\.json$/i,''),row.model,row.canLocate===false && t('原节点不可定位')].filter(Boolean).join(' · ')}</small>}
+      {row.taskId && row.at>0 && <small className="md-muted">{new Date(row.at).toLocaleString()}{row.autoAbandoned && ' · '+t('失败后自动放弃')}</small>}
       {row.error && <small className="md-msg-error">{row.error}</small>}
       {Boolean(row.lanes?.length) && <dl className="md-task-lanes" aria-label={t('创作环节')}>
         {row.lanes.map(lane=><div key={lane.kind} className={lane.status === 'attention' ? 'needs-attention' : undefined}>
@@ -132,7 +134,7 @@ export function CreativeTasks({itemId,targetId,onClose,beforeNavigate}) {
       try {
         const epoch=sequence.current
         const result = await request('chat/tasks'+(itemId ? '?itemId='+encodeURIComponent(itemId) : ''))
-        if (live && epoch===sequence.current) { setTasks(result.tasks); setReadError('') }
+        if (live && epoch===sequence.current) { setTasks(result.tasks); setReadError('');if(itemId && result.tasks.some(row=>row.waitingForNode && !row.abandoned))window.dispatchEvent(new CustomEvent('studio:recover-generations',{detail:{projectId:itemId}})) }
       } catch (error) {
         if (live) setReadError(error.message)
         if (error.status === 403) return
@@ -172,7 +174,7 @@ export function CreativeTasks({itemId,targetId,onClose,beforeNavigate}) {
       {readError && <p className="md-msg-error" role="alert">{t('创作任务更新失败（{error}）',{error:readError})}</p>}
       {navigationError && <p className="md-msg-error" role="alert">{navigationError}</p>}
       {tasks && !shown.length && <p className="md-muted" role="status">{t(tasks.length ? '没有符合条件的创作任务。' : '暂无创作任务。')}</p>}
-      <ul>{shown.map(row=><TaskRow key={row.id} row={row} opening={opening} onOpen={openOrigin} onAbandon={abandon} targeted={Boolean(targetId && row.taskId===targetId)} />)}</ul>
+      {[['当前任务',shown.filter(row=>!['completed','paused','abandoned'].includes(row.status))],['历史记录',shown.filter(row=>['completed','paused','abandoned'].includes(row.status))]].map(([label,rows])=>rows.length>0 && <section key={label} aria-label={t(label)}><h3 className="md-muted">{t(label)} · {rows.length}</h3><ul>{rows.map(row=><TaskRow key={row.id} row={row} opening={opening} onOpen={openOrigin} onAbandon={abandon} targeted={Boolean(targetId && row.taskId===targetId)} />)}</ul></section>)}
     </div>
   </Dialog>
 }

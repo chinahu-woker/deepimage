@@ -18,9 +18,11 @@ import { CreativeBatchCanvas } from './creativeBatchCanvas.jsx'
 import { CreativeTasks, CreativeTasksButton, useCreativeTasks } from './creativeTasks.jsx'
 import { hideCanvasSessions } from './harness-workspace-list.js'
 import { Loading } from './loading.jsx'
+import {useBackgroundTasks} from './backgroundTasks.js'
 
 export { relayVideoInputs } from '../../src/video-pricing.js'
 export { connectErrorNotices } from './desk.js'
+export {connectTaskNotices} from './desk.js'
 
 const PANEL_ID = 'deepoperation'
 export function openPluginUpdates() {
@@ -149,6 +151,8 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     return production?.status === 'running' || [production?.cover, ...(production?.images || []), ...(production?.shots || [])].some(asset => ['pending', 'running'].includes(asset?.status))
   }).map(item => item.id).join(' '))
   const rootRef = React.useRef(null)
+  const backgroundTaskQueue=useDesk(s=>Boolean(s.backgroundTaskQueue))
+  useBackgroundTasks(rootRef,ready && !isLogin)
   const planningTrigger = React.useRef(null)
   const [publishingPlanning, setPublishingPlanning] = React.useState(null)
   const [width, setWidth] = React.useState(1600)
@@ -246,6 +250,7 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
         {ready ? <Studio /> : null}
         {creativeTasks.open && <CreativeTasks onClose={creativeTasks.close} />}
       </div>
+      {ready && !isLogin && backgroundTaskQueue && <CreativeTasks onClose={()=>setDesk({backgroundTaskQueue:false})}/>}
       <div className="md-retained-ui" hidden={isLogin}>
         {ready ? <CaptureDialog /> : null}
         {publishingPlanning ? <PublishingAccountPlanning target={publishingPlanning} onClose={() => setPublishingPlanning(null)} /> : null}

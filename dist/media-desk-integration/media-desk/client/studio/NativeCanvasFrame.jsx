@@ -19,9 +19,10 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
   loaded.current=onLoad
   const [error,setError]=React.useState('')
   const [attempt,retry]=React.useState(0)
+  const recoverOnActivate=React.useRef(null)
   React.useImperativeHandle(forwarded,() => element.current)
   const active=React.useRef(foreground)
-  React.useEffect(() => {active.current=foreground;mounted.current?.setActive(foreground)},[foreground])
+  React.useEffect(() => {active.current=foreground;mounted.current?.setActive(foreground);if(foreground)void recoverOnActivate.current?.()},[foreground])
   React.useEffect(() => {
     let stopped=false,events,instance,connecting=false,announced=false,lastState='',documentsKey='',syncing=false,resync=false,lastDocumentsCanvas='',lastSentAt=0,pendingState=null,streamReady=false
     const calls=new Map()
@@ -68,7 +69,27 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
         documentsKey=key;setError('')
       } catch(error) {if(!stopped)setError(error.message)} finally{syncing=false;if(resync){resync=false;void syncDocuments(true)}}
     }
-    let navigation
+    let navigation,recovery,recoveryAgain=false
+    const recoveryController=new AbortController()
+    async function recoverTasks() {
+      if(stopped || !active.current || !instance?.state().ready)return
+      if(recovery){recoveryAgain=true;return recovery}
+      const canvasId=instance.state().canvasId
+      recovery=(async()=>{
+        for(let round=0;round<3;round++) {
+          if(stopped || !active.current || instance.state().canvasId!==canvasId)return
+          const result=await instance.call('studio:recover-generations',{},canvasId,recoveryController.signal)
+          if(!result.pending)return
+          if(recoveryController.signal.aborted)return
+          await new Promise(resolve=>{const finish=()=>{clearTimeout(timer);recoveryController.signal.removeEventListener('abort',finish);resolve()};const timer=setTimeout(finish,1000);recoveryController.signal.addEventListener('abort',finish,{once:true})})
+        }
+      })().catch(error=>{if(!stopped)console.error('恢复画布生成结果失败：',error.message)})
+        .finally(()=>{recovery=null;if(recoveryAgain){recoveryAgain=false;void recoverTasks()}})
+      return recovery
+    }
+    const recoverFromQueue=event=>{if(event.detail?.projectId===projectId)void recoverTasks()}
+    recoverOnActivate.current=recoverTasks
+    window.addEventListener('studio:recover-generations',recoverFromQueue)
     const receive=event => {
       if(event.source !== window || event.origin !== window.location.origin || !instance)return
       if(event.data?.projectId && event.data.projectId !== projectId)return
@@ -100,8 +121,11 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
       events.addEventListener('error',() => {streamReady=false})
       events.addEventListener('ready',() => {
         streamReady=true;lastSentAt=0
-        if(instance){void publish(instance.state());void syncDocuments(true)}
+        if(instance){void publish(instance.state());void syncDocuments(true);void recoverTasks()}
       })
+      events.addEventListener('generation.completed',()=>{void recoverTasks()})
+      for(const name of ['generation.completed','generation.failed','generation.delivered','job.updated'])events.addEventListener(name,()=>window.dispatchEvent(new CustomEvent('studio:background-task-update',{detail:{projectId}})))
+      events.addEventListener('generation.delivered',()=>{void recoverTasks()})
       events.addEventListener('canvas.task-abandoned',event=>{
         const detail=JSON.parse(event.data)
         window.dispatchEvent(new CustomEvent('studio:task-abandoned',{detail:{...detail,projectId}}))
@@ -141,11 +165,12 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
       instance.setActive(active.current)
       loaded.current?.()
       await publish(instance.state())
+      void recoverTasks()
       if(!lastDocumentsCanvas && !syncing)void syncDocuments()
     }
     void run().catch(error => {events?.close();console.error('Studio canvas startup',error);if(!stopped)setError(error.message)})
     return () => {
-      stopped=true;navigation?.controller.abort();for(const controller of calls.values())controller.abort();events?.close();window.removeEventListener('message',receive);window.removeEventListener('pagehide',disconnect);mounted.current=null
+      stopped=true;navigation?.controller.abort();recoveryController.abort();if(recoverOnActivate.current===recoverTasks)recoverOnActivate.current=null;window.removeEventListener('studio:recover-generations',recoverFromQueue);for(const controller of calls.values())controller.abort();events?.close();window.removeEventListener('message',receive);window.removeEventListener('pagehide',disconnect);mounted.current=null
       void instance?.dispose().catch(error => toast(error.message,{error:true,title:'保存画布失败'}))
       void request(base+'canvas/disconnect',{connectionId}).catch(() => {})
     }

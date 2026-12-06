@@ -542,7 +542,15 @@ export function createStudioAgent(ctx, store, studio, queue) {
   }
   const executeTurn = async (input) => {
     const { projectId, threadId, signal, history, ...fields } = input
-    if(input.generationContinuation && studio.canAutoContinue && !studio.canAutoContinue(input))throw studioError('CONTINUATION_SUPERSEDED','已有新消息或任务已停止，自动续跑已取消。',409)
+    if(input.generationContinuation && studio.canAutoContinue && !studio.canAutoContinue(input)) {
+      const old=studio.repository.getRun(input.turnId)
+      if(old?.projectId===projectId && old.input.generationContinuation && !['completed','cancelled'].includes(old.status)) {
+        if(old.status==='needs_attention')studio.repository.updateRun(old.id,{status:'cancelled'})
+        else studio.runtime.cancel(projectId,old.id)
+      }
+      if(input.turnId)studio.repository.settleQueuedTurn(projectId,input.turnId)
+      throw studioError('CONTINUATION_SUPERSEDED','生成后自动剪辑已取消，请在画布预览或主动打开剪辑。',409)
+    }
     if (!projectId) throw studioError('PROJECT_REQUIRED', '请打开创作项目。', 400)
     const id = input.turnId || randomUUID()
     const stored = await store.read()

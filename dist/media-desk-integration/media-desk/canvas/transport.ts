@@ -38,6 +38,7 @@ function attach(instance:typeof axios) {
     }
     const revision=response.headers['x-studio-revision'] || response.data?.data?.revision
     if (projectId && revision && response.config.params?.path) revisions.set(`${decodeURIComponent(projectId)}:${response.config.params.path}`,revision)
+    if(projectId && response.data?.data?.deliveryMerged)window.dispatchEvent(new CustomEvent('studio:recover-generations',{detail:{projectId:decodeURIComponent(projectId)}}))
     return response
   },error=>{
     const details=error.response?.data

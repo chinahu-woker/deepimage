@@ -24,6 +24,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   const active=ref(true)
   const panel=ref<InstanceType<typeof CanvasHost>>()
   const app=createApp({render:() => h(CanvasHost,{ref:panel,active:active.value,settingsVisible:false})})
+  app.provide('canvasOverlayTarget',element)
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
     const {webViewport}=await import('../src/studio/web-viewport.js')
     return webViewport({html},fallback)
@@ -93,6 +94,18 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
         if(!panel.value?.canvasReady || panel.value?.canvasId !== boundCanvasId || context.id !== boundCanvasId)throw new Error('CANVAS_CHANGED: 当前画布已切换，原操作未继续，请回到原画布后重试。')
       }
       if(name === 'studio:describe')return {tools:canvasOperations.filter(tool=>!Array.isArray(args.names) || args.names.includes(tool.name)).map(tool=>({name:tool.name,description:tool.description,parameters:z.toJSONSchema(tool.parameters,{io:'input',unrepresentable:'any'})}))}
+      if(name === 'studio:recover-generations') {
+        const graph=(panel.value as any).studioRead(),results=[]
+        for(const node of graph.nodes) {
+          const task=node.data?.mediaTask
+          if(!task || task.nodeId!==node.id || task.directory!==options.directory || task.canvasPath!==boundCanvasId || ['failed','cancelled'].includes(task.state) || task.state==='succeeded' && task.applied)continue
+          assertCanvas()
+          try {const value=await context.call({name:'nodeTools',args:{nodeId:node.id,name:'node:resumeGeneration',args:{taskId:task.taskId}}} as never,signal);results.push(value)}
+          catch(error) {results.push({pendingRecovery:true,error:error instanceof Error?error.message:String(error)})}
+        }
+        assertCanvas();await panel.value?.flushSave()
+        return {pending:results.some((row:any)=>row.pendingRecovery || row.details?.pendingRecovery),results}
+      }
       if(name === 'studio:read') {await panel.value?.flushSave();assertCanvas();return (panel.value as any).studioRead()}
       if(name === 'studio:prepare-generation') {
         // Flush node editors first. Validate only this shot and its references,

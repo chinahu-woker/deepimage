@@ -58,6 +58,9 @@ export function newCreationRequestId() {
 
 let toastTimer = null
 let notifyError
+let notifyTask
+export function connectTaskNotices(notify){notifyTask=notify}
+export function taskNotice(notice){notifyTask?.(notice)}
 export function connectErrorNotices(notify) {
   notifyError = notify
 }

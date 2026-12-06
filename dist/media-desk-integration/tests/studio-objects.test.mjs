@@ -8,7 +8,7 @@ import { StudioService } from '../media-desk/src/studio/service.js'
 import { StudioCanvasFiles } from '../media-desk/src/studio/canvas-files.js'
 import { StudioObjects } from '../media-desk/src/studio/objects.js'
 import {randomUUID} from 'node:crypto'
-import {canvasTaskRows,abandonCanvasTask} from '../media-desk/src/studio/canvas-task-queue.js'
+import {canvasTaskRows,abandonCanvasTask,abandonFailedCanvasTasks} from '../media-desk/src/studio/canvas-task-queue.js'
 import {StudioLegacyTasks} from '../media-desk/src/studio/legacy-tasks.js'
 import {fingerprint} from '../media-desk/src/studio/repository.js'
 import {creativeTaskOverview} from '../media-desk/src/creative-task-overview.js'
@@ -312,6 +312,33 @@ test('a canvas task without a chat appears in the queue and abandoning it surviv
   assert.equal((await tasks()).find(row=>row.taskId===orphan).canLocate,false)
   assert.equal((await tasks()).find(row=>row.taskId===orphan).status,'abandoned')
   assert.equal((await service.canvasApi.status('A',[orphan],true))[0].state,'cancelled')
+})
+
+test('task history survives node reuse and only definite failures are automatically abandoned',async t=>{
+  const {service,files,workspace}=await fixture(t)
+  service.desk.toonflow={legacyTasks:new StudioLegacyTasks(service,{})}
+  const failed=randomUUID(),unknown=randomUUID(),completed=randomUUID(),graphOnly=randomUUID(),canvasId='创作.json'
+  const make=(taskId,state,id)=>({id,type:'remote-videoGenerationNode',data:{label:id,mediaTask:{taskId,nodeId:id,canvasPath:canvasId,mediaType:'video',state}}})
+  const historyOnly=make(graphOnly,'failed','history-only');historyOnly.data.mediaTask.error='旧服务商明确拒绝'
+  await files.write('A',canvasId,JSON.stringify({nodes:[make(failed,'failed','old'),make(unknown,'interrupted','unknown'),make(completed,'running','ready'),historyOnly]}))
+  for(const [taskId,status,nodeId] of [[failed,'failed','old'],[unknown,'unknown','unknown'],[completed,'completed','ready']]) {
+    const job=workspace.createJob('A',{id:'native-'+fingerprint(['A',taskId]).slice(0,32),nodeId,kind:'video',status,
+      request:{nativeTaskId:taskId,nativeInput:{taskId,nodeId,canvasPath:canvasId}}})
+    if(status==='failed')workspace.updateJob(job.id,{error:'服务商明确拒绝参数'})
+  }
+  await files.write('A',canvasId,JSON.stringify({nodes:[make(randomUUID(),'submitting','old'),make(unknown,'interrupted','unknown'),make(completed,'running','ready')]}))
+  await abandonFailedCanvasTasks(service.canvasApi,'A')
+  await abandonFailedCanvasTasks(service.canvasApi,'A')
+  const rows=canvasTaskRows(service,'A'),old=rows.find(row=>row.taskId===failed)
+  assert.equal(old.status,'abandoned');assert.equal(old.autoAbandoned,true);assert.match(old.error,/明确拒绝/)
+  assert.equal(rows.find(row=>row.taskId===graphOnly).status,'abandoned')
+  assert.equal(rows.find(row=>row.taskId===graphOnly).error,'旧服务商明确拒绝')
+  assert.equal(rows.find(row=>row.taskId===unknown).status,'attention')
+  const waiting=rows.find(row=>row.taskId===completed)
+  assert.equal(waiting.waitingForNode,true);assert.equal(waiting.abandoned,false)
+  // Old graph-only task IDs also remain visible after the node is reused.
+  assert.ok(rows.length>=4)
+  assert.equal(workspace.listJobs('A').length,3)
 })
 
 for(const code of ['CANVAS_DISCONNECTED','CANVAS_TIMEOUT'])test(`selection falls back to its saved project snapshot on ${code}`,async t=>{

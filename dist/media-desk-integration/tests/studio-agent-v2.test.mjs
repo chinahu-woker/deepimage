@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {StudioRepository} from '../media-desk/src/studio/repository.js'
 import {StudioService} from '../media-desk/src/studio/service.js'
 import {decideApprovalBatch} from '../media-desk/src/studio/batch-approvals.js'
-import {continueAfterGeneration,continuationAllowed} from '../media-desk/src/studio/auto-continuation.js'
+import {continuationAllowed} from '../media-desk/src/studio/auto-continuation.js'
 import {canvasRevision,canvasRevisionMatches,restoreNodeData} from '../media-desk/src/studio/canvas-revision.js'
 import {toolContext} from '../media-desk/src/studio/tool-context.js'
 import {localOutputIntent} from '../media-desk/src/studio/output-intent.js'
@@ -42,26 +42,34 @@ test('a stale or stopped batch accepts nothing; a rejected batch keeps existing 
   await assert.rejects(decideApprovalBatch(f.service,'P',{requestId:'stop',items:[{id:a.id,bindingHash:a.bindingHash}]}),{code:'RUN_STOPPED'})
   assert.equal(f.executed.length,0)
 })
-test('generation completion reserves one durable followup per parent, at most three, and new messages or stop block it',t=>{
-  const f=fixture(t),calls=[]
-  f.db.exec('CREATE TABLE studio_agent_loops(run_id TEXT,lane TEXT,state_json TEXT)')
-  f.repository.createRun('P',{turnId:'root',message:'生成视频'});f.repository.updateRun('root',{status:'completed'})
-  f.db.prepare('INSERT INTO studio_agent_loops VALUES(?,?,?)').run('root','main',JSON.stringify({output:'video'}))
-  f.service.desk={harness:async body=>{calls.push(body)}}
-  let parent=f.repository.getRun('root')
-  for(let i=0;i<4;i++){
-    const approval=f.repository.requestApproval('P',{runId:parent.id,binding:{id:i},reason:'test'});f.repository.settleApproval('P',approval.id,{})
-    const id=continueAfterGeneration(f.service,'P',parent)
-    if(i===3){assert.equal(id,undefined);break}
-    assert.ok(id);assert.equal(continueAfterGeneration(f.service,'P',parent),undefined)
-    assert.equal(f.repository.turnBody('P',id).generationContinuation,true)
-    parent=f.repository.createRun('P',calls.at(-1));f.repository.updateRun(id,{status:'completed'})
+test('generation settles on canvas and retired automatic editing turns cannot resume',async t=>{
+  for(const message of ['生成视频效果','制作一个27秒宣传视频','参考剪辑脚本生成视频效果，完成后只在原节点预览','生成一个介绍“剪辑视频”技巧的单镜头视频']) {
+    const f=fixture(t),calls=[]
+    f.repository.createRun('P',{turnId:'root',message});f.repository.updateRun('root',{status:'awaiting_generation'})
+    const fee=f.repository.requestApproval('P',{runId:'root',binding:{},reason:'test'});f.repository.settleApproval('P',fee.id,{})
+    f.service.desk={harness:async body=>calls.push(body)}
+    f.service.runtime.active=new Set()
+    f.service.executionState=async()=>({failed:[],pending:false})
+    await StudioService.prototype.settleRun.call(f.service,'P','root')
+    assert.equal(f.repository.getRun('root').status,'completed')
+    assert.equal(calls.length,0)
+    assert.equal(continuationAllowed(f.service,{projectId:'P',continuationRootId:'root',generationContinuation:true}),false)
   }
-  assert.equal(calls.length,3)
-  f.repository.createRun('P',{turnId:'new-user',message:'换个方案'})
-  assert.equal(continuationAllowed(f.service,{projectId:'P',continuationRootId:'root'}),false)
-  f.repository.updateRun('root',{status:'cancelled'})
-  assert.equal(continuationAllowed(f.service,{projectId:'P',continuationRootId:'root'}),false)
+})
+test('retiring an old automatic editing turn settles its durable queue without changing the original generation',async t=>{
+  const f=fixture(t),ctx={get:()=>assert.fail('retired turns must not access a model')}
+  f.repository.createRun('P',{turnId:'root',message:'生成视频'});f.repository.updateRun('root',{status:'completed'})
+  const input={projectId:'P',turnId:'retired',continuationRootId:'root',generationContinuation:true,message:'旧自动剪辑'}
+  f.repository.enqueueOpening('P',input);f.repository.createRun('P',input)
+  f.db.prepare("UPDATE studio_turn_queue SET status='running' WHERE id='retired'").run()
+  f.service.canAutoContinue=value=>continuationAllowed(f.service,value)
+  f.service.runtime=new StudioAgentRuntime(ctx,f.repository,f.service)
+  t.after(()=>f.service.runtime.stop())
+  const agent=createStudioAgent(ctx,{read:()=>assert.fail('retired turns must not read the conversation')},f.service)
+  await assert.rejects(agent(input),{code:'CONTINUATION_SUPERSEDED'})
+  assert.equal(f.repository.getRun('retired').status,'cancelled')
+  assert.equal(f.repository.queuedTurns('P').length,0)
+  assert.equal(f.repository.getRun('root').status,'completed')
 })
 test('persisted revisions ignore mount, viewport and progress but detect actual content; numeric ledger survives remount and undo',t=>{
   const f=fixture(t),graph={canvasId:'main',nodes:[{id:'a',type:'text',position:{x:0,y:0},data:{text:'original',loading:false}}],edges:[]}
@@ -118,17 +126,6 @@ test('ordinary generation quotes bind real configuration and batch confirmation 
   assert.ok(quotes.every(row=>row.binding.configuration==='configuration'))
   await decideApprovalBatch(f.service,'P',{requestId:'ordinary',items:quotes.map(({id,bindingHash})=>({id,bindingHash}))})
   assert.equal(f.executed.length,2)
-})
-test('native generation followup retains real canvas IDs and fixed generated assets',t=>{
-  const f=fixture(t),calls=[]
-  f.db.exec('CREATE TABLE studio_agent_loops(run_id TEXT,lane TEXT,state_json TEXT)')
-  f.repository.createRun('P',{turnId:'root',message:'video'});f.repository.updateRun('root',{status:'completed'})
-  f.db.prepare('INSERT INTO studio_agent_loops VALUES(?,?,?)').run('root','main',JSON.stringify({output:'video'}))
-  const fee=f.repository.requestApproval('P',{runId:'root',binding:{},reason:'test'});f.repository.settleApproval('P',fee.id,{})
-  f.workspace.listJobs=()=>[{id:'job',nodeId:'task-node-internal',status:'completed',outputAssetId:'fresh',request:{runId:'root',nativeInput:{nodeId:'real-canvas-shot'}}}]
-  f.service.desk={harness:async value=>calls.push(value)}
-  continueAfterGeneration(f.service,'P',f.repository.getRun('root'))
-  assert.deepEqual(calls[0].completedGenerations,[{jobId:'job',nodeId:'real-canvas-shot',assetId:'fresh'}])
 })
 test('node style sizes are durable changes while measured dimensions are transient',()=>{
   const graph={nodes:[{id:'n',position:{x:0,y:0},style:{width:'300px',height:'300px'},data:{}}],edges:[]},before=canvasRevision(graph)

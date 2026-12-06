@@ -9,11 +9,10 @@ import {WorkspaceStore} from '../media-desk/src/db/workspace-store.js'
 import {StudioRepository} from '../media-desk/src/studio/repository.js'
 import {StudioCanvasFiles} from '../media-desk/src/studio/canvas-files.js'
 import {StudioTimelines} from '../media-desk/src/studio/timelines.js'
-import {continueAfterGeneration} from '../media-desk/src/studio/auto-continuation.js'
 import {prepareMediaTools,ffmpegPath,openFilmEnv} from '../media-desk/src/openfilm-runtime.js'
 import {canvasSchemas} from '../../toonflow-integration/packages/tools/canvas/src/runtime.ts'
 
-test('native generation hands its fresh immutable asset to an editable timeline and reads back the actual MP4 export',async t=>{
+test('an explicitly requested timeline uses the existing immutable asset and reads back the actual MP4 export',async t=>{
   const root=await mkdtemp(join(tmpdir(),'studio-timeline-v2-')),workspace=new WorkspaceStore(root)
   workspace.createProject({id:'P',title:'隔离交付验收'})
   const state={items:[{id:'P',title:'隔离交付验收',videoProject:{toonflow:{canvasId:'main.json'}}}]}
@@ -28,9 +27,9 @@ test('native generation hands its fresh immutable asset to an editable timeline 
   const graph={toonflowCanvas:true,nodes:[{id:'real-shot',type:'remote-videoGenerationNode',data:{label:'镜头'}}],edges:[]}
   await files.write('P','main.json',JSON.stringify(graph))
   const actions=[],sessionId='a1b2c3d4-1234-4321-abcd-000000000001',exportRevision='delivery/'+'a'.repeat(64)
-  let assembled,exportRequest,continuation
+  let assembled,exportRequest
   const studio={workspace,legacy,repository,canvasFiles:files,runtime:{closed:false},objects:{captureAsset:(_id,row)=>({resourceId:row.id,versionId:'v1'})},
-    readCanvas:async()=>({...JSON.parse((await files.read('P','main.json')).body),canvasId:'main.json'}),desk:{harness:async body=>{continuation=body}}}
+    readCanvas:async()=>({...JSON.parse((await files.read('P','main.json')).body),canvasId:'main.json'}),desk:{}}
   studio.desk.toonflow={canvasTarget:async()=>({directory:files.directory('P'),canvasId:'main.json'}),call:async(name,args)=>{
     assert.equal(name,'groupTimeline');canvasSchemas.groupTimeline.parse(args);actions.push(args.action)
     if(args.action==='assemble'){assembled=args;return {details:{groupId:args.groupId}}}
@@ -47,12 +46,7 @@ test('native generation hands its fresh immutable asset to an editable timeline 
     }
     assert.fail('unexpected action '+args.action)
   }}
-  repository.createRun('P',{turnId:'root',message:'制作视频',canvasId:'main.json'});repository.updateRun('root',{status:'completed'})
-  workspace.db.exec('CREATE TABLE studio_agent_loops(run_id TEXT,lane TEXT,state_json TEXT)')
-  workspace.db.prepare('INSERT INTO studio_agent_loops VALUES(?,?,?)').run('root','main',JSON.stringify({output:'video'}))
-  const fee=repository.requestApproval('P',{runId:'root',binding:{},reason:'test'});repository.settleApproval('P',fee.id,{})
-  workspace.listJobs=()=>[{id:'job',nodeId:'task-node-hidden',status:'completed',outputAssetId:asset.id,request:{runId:'root',nativeInput:{nodeId:'real-shot'}}}]
-  continueAfterGeneration(studio,'P',repository.getRun('root'))
+  const continuation={canvasId:'main.json',completedGenerations:[{assetId:asset.id,nodeId:'real-shot'}]}
   studio.timelines=new StudioTimelines(studio)
   const created=await studio.timelines.create('P',{nodeIds:['real-shot'],sourceAssets:continuation.completedGenerations,requestId:'one-create'},new AbortController().signal)
   assert.deepEqual((await files.read('P',assembled.sources[0].path)).body,bytes)

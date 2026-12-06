@@ -477,6 +477,7 @@ window.__ModuleLoader__.load({
     let operationNotices = { login: null, mobile: null, error: null, update: null, updateResult: null }
     let openPluginGateway
     let openPluginUpdates
+    let openTaskWorkspace
     function subscribeOperationNotices(listener) {
       operationNoticeListeners.add(listener)
       return () => operationNoticeListeners.delete(listener)
@@ -550,7 +551,7 @@ window.__ModuleLoader__.load({
       const notices = React.useSyncExternalStore(subscribeOperationNotices, () => operationNotices, () => operationNotices)
       React.useEffect(watchPluginUpdates, [])
       const login = notices.login?.dismissed ? null : notices.login
-      if (!login && !notices.mobile && !notices.error && !notices.update && !notices.updateResult) return null
+      if (!login && !notices.mobile && !notices.error && !notices.update && !notices.updateResult && !notices.tasks) return null
       return createPortal(h('aside', { className: 'dop-notices', 'aria-label': 'deepOperation 通知' },
         h('style', null, `
           .dop-notices{position:fixed;z-index:100;inset-inline-end:16px;inset-block-start:64px;display:grid;gap:8px;width:min(360px,calc(100% - 32px));max-height:calc(100dvh - 80px);overflow:auto;pointer-events:none;font:var(--dsw-font-s-14,14px/22px sans-serif);color:var(--dsw-alias-label-primary,#151820)}
@@ -564,12 +565,15 @@ window.__ModuleLoader__.load({
           .dop-notice-action:hover,.dop-notice-action:active{background:var(--dsw-alias-button-primary-hover,#303236)}
           .dop-notice button:focus-visible{outline:2px solid var(--dsw-alias-link,#4263d9);outline-offset:2px}
         `),
-        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error], ['update', notices.update], ['updateResult', notices.updateResult]].filter(([, notice]) => notice).map(([kind, notice]) => {
-          const dismiss = () => setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
+        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error], ['update', notices.update], ['updateResult', notices.updateResult], ['tasks',notices.tasks]].filter(([, notice]) => notice).map(([kind, notice]) => {
+          const dismiss = () => {
+            if(kind==='tasks' && notice.onDismiss){void Promise.resolve(notice.onDismiss()).then(()=>{if(operationNotices.tasks===notice)setOperationNotice(kind,null)}).catch(error=>notifyOperationError('通知未标记已读',error.message));return}
+            setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
+          }
           const action = kind === 'login' && openPluginGateway ? { run: openPluginGateway, label: notice.accountId && !notice.signedOut ? '重新登录' : '前往登录' }
             : (kind === 'update' || kind === 'updateResult') && openPluginUpdates ? { run: openPluginUpdates, label: '查看更新' } : notice.action
           return h('section', { key: kind, className: 'dop-notice', 'aria-label': notice.title },
-            h('div', { role: kind === 'update' || (kind === 'updateResult' && !notice.failed) ? 'status' : 'alert' }, h('strong', null, notice.title), h('p', null, notice.message)),
+            h('div', { role: kind === 'tasks' || kind === 'update' || (kind === 'updateResult' && !notice.failed) ? 'status' : 'alert' }, h('strong', null, notice.title), h('p', null, notice.message)),
             h('button', { type: 'button', className: 'dop-notice-close', 'aria-label': `关闭通知：${notice.title}`, onClick: dismiss }, '×'),
             action && h('button', { type: 'button', className: 'dop-notice-action', onClick: () => { action.run(); dismiss() } }, action.label))
         })), document.body)

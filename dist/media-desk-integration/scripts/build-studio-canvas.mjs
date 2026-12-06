@@ -7,14 +7,45 @@ import { cp, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
 const root=fileURLToPath(new URL('..',import.meta.url))
 const canvas=process.env.DEEP_OPERATION_TOONFLOW_ROOT || resolve(root,'../toonflow-integration')
 const require=createRequire(resolve(canvas,'apps/web/package.json'))
-const {build}=await import(require.resolve('vite'))
+const {build,loadConfigFromFile}=await import(require.resolve('vite'))
 const vue=(await import(require.resolve('@vitejs/plugin-vue'))).default
 const components=(await import(require.resolve('unplugin-vue-components/vite'))).default
 const {ElementPlusResolver}=await import(require.resolve('unplugin-vue-components/resolvers'))
 const {i18nPlugin}=await import(resolve(canvas,'packages/i18n/src/vite.ts')).catch(() => ({i18nPlugin:() => ({name:'studio-i18n'})}))
 const target=resolve(root,'media-desk/studio-canvas')
 const outDir=target+'.pending'
-const nodeDir=resolve(canvas,'build/nodes')
+const nodeDir=target+'.nodes.pending'
+await rm(nodeDir,{recursive:true,force:true})
+await cp(resolve(canvas,'build/nodes'),nodeDir,{recursive:true})
+// History belongs to the embedded canvas. Rebuild its consumers with the same
+// host injection without changing the provisioned Toonflow source tree.
+for(const name of ['videoNode','videoGenerationNode','comfyuiWorkflowNode','imageGenerationNode','audioGenerationNode']) {
+  const loaded=await loadConfigFromFile({command:'build',mode:'production'},resolve(canvas,'packages/nodes',name,'vite.config.ts'))
+  if(!loaded)throw new Error('无法读取节点构建配置：'+name)
+  const config=loaded.config
+  await build({...config,configFile:false,plugins:[{
+    name:'studio-canvas-history',enforce:'pre',
+    transform(code,id) {
+      if(id.endsWith('/useNodeGeneration.ts'))return code.replace('  function needsRecovery() {',`  nodeTools.register({
+    name: "resumeGeneration",
+    description: "只恢复指定的已有任务并回填结果，不创建或重新提交生成请求",
+    parameters: z.strictObject({ taskId: z.string().min(1) }),
+    async execute({ taskId }) {
+      if (savedData.value.mediaTask?.taskId !== taskId) return { ...getStatus(), pendingRecovery: false, changed: true };
+      if (!generating.value && needsRecovery()) await resume();
+      return { ...getStatus(), pendingRecovery: needsRecovery() };
+    },
+  });
+
+  function needsRecovery() {`)
+      if(!id.endsWith('/components/videoVersionHistory.vue'))return
+      return code.replace('<teleport to="body">','<teleport :to="overlayTarget">')
+        .replace('class="videoVersionHistory"','class="videoVersionHistory" :class="{ embedded: overlayTarget !== \'body\' }"')
+        .replace('const canvasActive =','const overlayTarget = inject<HTMLElement | string>("canvasOverlayTarget", "body");\nconst canvasActive =')
+        .replace('  .versionHeader {','  &.embedded { position: absolute; width: min(350px, calc(100% - 20px)); box-sizing: border-box; }\n\n  .versionHeader {')
+    },
+  },...(config.plugins || [])],build:{...config.build,outDir:nodeDir,emptyOutDir:false}})
+}
 const nodeModules=Object.fromEntries(await Promise.all((await readdir(nodeDir)).filter(file=>file.endsWith('.umd.js')).map(async file=>{
   const bytes=await readFile(resolve(nodeDir,file))
   return [file.slice(0,-7),{version:createHash('sha256').update(bytes).digest('hex').slice(0,16),richText:bytes.includes('toonflowTiptapHost')}]
@@ -89,7 +120,8 @@ async function loadRemoteNodes(`)
   }],
   build:{outDir,emptyOutDir:true,lib:{entry:resolve(root,'media-desk/canvas/entry.ts'),formats:['es'],fileName:() => 'canvas.js'},sourcemap:false,minify:true,cssCodeSplit:false},
 })
-await cp(resolve(canvas,'build/nodes'),resolve(outDir,'nodes'),{recursive:true})
+await cp(nodeDir,resolve(outDir,'nodes'),{recursive:true})
+await rm(nodeDir,{recursive:true,force:true})
 await cp(resolve(canvas,'LICENSE'),resolve(outDir,'LICENSE.toonflow'))
 await rm(target+'.previous',{recursive:true,force:true})
 await rename(target,target+'.previous').catch(error => {if(error.code !== 'ENOENT')throw error})

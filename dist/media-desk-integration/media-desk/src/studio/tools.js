@@ -120,7 +120,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     return {composition,artifacts:composition.members.map(member=>({...service.objects.reference(id,member.resourceId,member.versionId),role:member.role}))}
   })
   register('canvas','读取或修改共享画布。read 返回节点、连线和 revision。apply 支持 add_node/update_node/delete_nodes/connect/disconnect/auto_layout，需 baseRevision。调用 native 前先 describe（name 可选）读取当前原生工具的精确参数；未知节点先 findCanvasNodes，getCanvasNodes/getNodeTools 必须提供 nodeIds。节点业务操作先 getNodeTools 获取实际函数定义。修改需 baseRevision，保留人工编辑和原生撤销。',{
-    action:{type:'string',enum:['read','describe','apply','native'],required:true},ops:{type:'array',items:object},baseRevision:{type:'string'},nodeIds:{type:'array',items:{type:'string'}},offset:{type:'integer'},limit:{type:'integer'},requestId:text('幂等请求编号'),name:text('原画布工具名'),args:object,
+    action:{type:'string',enum:['read','describe','apply','native'],required:true},ops:{type:'array',items:object},baseRevision:text('画布 revision，取自 action=read 的返回值；apply 与修改类 native 必填，放在顶层，不放进 args'),nodeIds:{type:'array',items:{type:'string'}},offset:{type:'integer'},limit:{type:'integer'},requestId:text('幂等请求编号'),name:text('原画布工具名'),args:object,
   },async (id,args,run,scope) => {
     if(args.action==='read'){
       const graph=await service.readCanvas(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
@@ -141,16 +141,19 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     }
     if (!allowed.has(args.name)) throw studioError('INVALID_TOOL','不支持的画布工具。')
     const target=await service.desk.toonflow.canvasTarget(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
-    const readOnly=isReadOnlyCanvasTool(args.name,args.args)
-    if(!readOnly && typeof args.baseRevision !== 'string')throw studioError('REVISION_REQUIRED','请先读取画布并提供 baseRevision。',409)
-    let nativeArgs=args.args || {}
+    // Models often nest baseRevision inside the native args. Accept either
+    // location and keep it out of the native call's own arguments.
+    let {baseRevision:nestedRevision,...nativeArgs}=args.args || {}
+    const baseRevision=typeof args.baseRevision === 'string' ? args.baseRevision : typeof nestedRevision === 'string' ? nestedRevision : undefined
+    const readOnly=isReadOnlyCanvasTool(args.name,nativeArgs)
+    if(!readOnly && !baseRevision)throw studioError('REVISION_REQUIRED','请先调用 studio_canvas(action="read") 读取画布，并把返回的 revision 作为顶层 baseRevision 传入（与 action、name、args 同级）。',409)
     if(args.name === 'nodeTools' && ['node:setVideo','node:setImage','node:setAudio'].includes(nativeArgs.name) && /^media-desk\/files\//.test(nativeArgs.args?.path || '')) {
       const asset=service.workspace.listAssets(id).find(row=>row.filePath === nativeArgs.args.path)
       if(!asset)throw studioError('ASSET_NOT_FOUND','找不到当前项目的素材，请从项目素材库重新选择。',404)
       const {path}=await service.canvasFiles.materializeAsset(id,asset.id)
       nativeArgs={...nativeArgs,args:{...nativeArgs.args,path}}
     }
-    return readOnly ? await service.desk.toonflow.call(args.name,nativeArgs,target,{signal:run.signal}) || {} : service.checkedCanvas(id,{name:args.name,args:nativeArgs,baseRevision:args.baseRevision,requestId:args.requestId || run.callId},target,run.signal)
+    return readOnly ? await service.desk.toonflow.call(args.name,nativeArgs,target,{signal:run.signal}) || {} : service.checkedCanvas(id,{name:args.name,args:nativeArgs,baseRevision,requestId:args.requestId || run.callId},target,run.signal)
   })
   register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头用 shots 一次填写；同一轮批量确认，逐项锁定报价和一次提交。',{
     nodeId:text('单个生成节点 ID'),modelId:text('当前目录中的模型 ID'),

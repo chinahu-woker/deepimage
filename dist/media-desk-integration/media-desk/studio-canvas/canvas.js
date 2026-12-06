@@ -1,8 +1,8 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-BZDOMN2E.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-DXv_S0LZ.js";
 import { B as a, Ht as o, tt as s, vn as c } from "./runtime-core.esm-bundler-V7Jky3G7.js";
 import { i as l } from "./runtime-dom.esm-bundler-DDARCU8t.js";
-import { n as u, t as d } from "./workspace-sqe4kIFU.js";
-import { N as f, Y as p, o as m } from "./settings-3-x0yz04.js";
+import { n as u, t as d } from "./workspace-CJzQOa3Q.js";
+import { N as f, Y as p, o as m } from "./settings-DeWPUFHW.js";
 import "./css-Coe0X4Ue.js";
 import { y as h } from "./schemas-BcHsNqWu.js";
 import { t as g } from "./appearance-BuUD5TXl.js";
@@ -68,7 +68,7 @@ async function w(_, y) {
 		active: b.value,
 		settingsVisible: !1
 	}) });
-	w.provide("studioMeasureWeb", async (e, t) => {
+	w.provide("canvasOverlayTarget", _), w.provide("studioMeasureWeb", async (e, t) => {
 		let { webViewport: n } = await import("./web-viewport-Bh4Dbcj7.js");
 		return n({ html: e }, t);
 	}), w.provide("studioWebPreview", e), w.provide("studioWebViewportPicker", r), w.provide("studioArtworkToolbar", n), w.provide("studioArtworkContext", {
@@ -162,6 +162,35 @@ async function w(_, y) {
 					unrepresentable: "any"
 				})
 			})) };
+			if (e === "studio:recover-generations") {
+				let e = x.value.studioRead(), t = [];
+				for (let n of e.nodes) {
+					let e = n.data?.mediaTask;
+					if (!(!e || e.nodeId !== n.id || e.directory !== y.directory || e.canvasPath !== o || ["failed", "cancelled"].includes(e.state) || e.state === "succeeded" && e.applied)) {
+						s();
+						try {
+							let r = await a.call({
+								name: "nodeTools",
+								args: {
+									nodeId: n.id,
+									name: "node:resumeGeneration",
+									args: { taskId: e.taskId }
+								}
+							}, i);
+							t.push(r);
+						} catch (e) {
+							t.push({
+								pendingRecovery: !0,
+								error: e instanceof Error ? e.message : String(e)
+							});
+						}
+					}
+				}
+				return s(), await x.value?.flushSave(), {
+					pending: t.some((e) => e.pendingRecovery || e.details?.pendingRecovery),
+					results: t
+				};
+			}
 			if (e === "studio:read") return await x.value?.flushSave(), s(), x.value.studioRead();
 			if (e === "studio:prepare-generation") {
 				await x.value?.flushSave(), s();

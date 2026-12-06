@@ -50,6 +50,20 @@ test('native media tools translate only project-owned library paths and retain r
   assert.equal(copies,1);assert.equal(writes.length,1)
 })
 
+test('native canvas edits accept a baseRevision nested in args and strip it from the native call',async t=>{
+  const {service,invoke}=fixture(t),writes=[]
+  service.desk={toonflow:{canvasTarget:async()=>({canvasId:'original.json'}),call:async(name,args)=>{writes.push({name,args});return {details:{saved:true}}}}}
+  const nested={action:'native',name:'addNode',args:{type:'remote-htmlArtifactNode',label:'UI',baseRevision:'canvas-v2:1:abc'}}
+  assert.equal((await invoke('studio_canvas',nested)).isError,false)
+  assert.equal(writes[0].args.baseRevision,'canvas-v2:1:abc')
+  assert.equal(writes[0].args.args.baseRevision,undefined)
+  assert.equal(writes[0].args.args.label,'UI')
+  const missing=await invoke('studio_canvas',{action:'native',name:'addNode',args:{type:'remote-htmlArtifactNode'}})
+  assert.equal(missing.isError,true)
+  assert.match(JSON.stringify(missing.error),/顶层 baseRevision/)
+  assert.equal(writes.length,1)
+})
+
 function nativeTeam(t,work) {
   const f=fixture(t),{ctx,service,agent,hooks,invoke}=f
   const children=new Map([[agent.id,agent]]);ctx.agents={get:id=>children.get(id)}

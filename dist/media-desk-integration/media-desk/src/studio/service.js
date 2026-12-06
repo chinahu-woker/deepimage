@@ -1,4 +1,6 @@
-import { continueAfterGeneration,continuationAllowed } from './auto-continuation.js'
+import { continuationAllowed } from './auto-continuation.js'
+import {abandonFailedCanvasTasks} from './canvas-task-queue.js'
+import {StudioGenerationDelivery} from './generation-delivery.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mediaModelId } from '../canvas-project.js'
@@ -22,10 +24,13 @@ import { StudioCreativeTeam } from './team.js'
 import { StudioWebDocuments } from './web-documents.js'
 import { validateStudioMedia } from './media-validation.js'
 import { generationSource } from './generation-source.js'
+import { canvasConflicts,canvasDiff,canvasEditTargets,snapshotContent } from './canvas-merge.js'
 import { repairStudioMedia } from './media-repair.js'
 import { conversationVideo,digestVideo,visionRoute } from '../local-video.js'
 
 export class StudioService {
+  get canvasFiles(){return this._canvasFiles}
+  set canvasFiles(files){this._canvasFiles=files;this.deliveries?.attach(files)}
   constructor(ctx, legacy, desk) {
     this.ctx = ctx; this.legacy = legacy; this.desk = desk; this.workspace = desk.workspaceStore
     this.repository = new StudioRepository(this.workspace)
@@ -33,6 +38,7 @@ export class StudioService {
     this.generations = new Map()
     this.generationControllers=new Map()
     this.canvasApi = new StudioCanvasApi(this)
+    this.deliveries=new StudioGenerationDelivery(this)
     this.timelines = new StudioTimelines(this)
     this.motion=new StudioMotion(this)
     this.editorMedia=new StudioEditorMedia(this)
@@ -111,7 +117,7 @@ export class StudioService {
     const state=await this.legacy.read(),item=state.items.find(row=>row.id === projectId)
     const native=this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE project_id=? AND json_extract(request_json,'$.runId')=?").all(projectId,runId).map(row=>this.workspace.getJob(row.id))
     const jobs=[...native,...(item?.workflowRuns || []).filter(row=>row.studioRunId === runId),...this.motion.list(projectId).filter(row=>row.runId === runId)]
-    return {failed:jobs.filter(row=>['failed','unknown','needs_attention','cancelled'].includes(row.status)),pending:jobs.some(row=>['awaiting_approval','submitting','processing','waiting','queued','running','rendering','repairing','checking'].includes(row.status))}
+    return {failed:jobs.filter(row=>['failed','unknown','needs_attention','cancelled'].includes(row.status)),pending:this.deliveries.pending(native.map(row=>row.id)) || jobs.some(row=>['awaiting_approval','submitting','processing','waiting','queued','running','rendering','repairing','checking'].includes(row.status))}
   }
 
   async executeApproval(projectId,approvalId) {
@@ -196,7 +202,6 @@ export class StudioService {
     const inspection=refs.length ? await this.inspect(projectId,{targets:refs}) : {ok:true,issues:[],checked:[]}
     if(this.repository.getRun(runId)?.status === 'cancelled')return
     const settled=this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...run.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
-    if(inspection.ok)continueAfterGeneration(this,projectId,settled)
     return settled
   }
 
@@ -236,11 +241,53 @@ export class StudioService {
   persistCanvasRevision(projectId,graph) {
     if(!graph?.canvasId || !graph.revision?.startsWith('content-v2:'))return graph
     const db=this.workspace.db
+    if(Array.isArray(graph.nodes))StudioService.prototype.saveCanvasSnapshot.call(this,projectId,graph)
     db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_revisions(project_id TEXT NOT NULL,canvas_id TEXT NOT NULL,digest TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(project_id,canvas_id))')
     const old=db.prepare('SELECT * FROM studio_canvas_revisions WHERE project_id=? AND canvas_id=?').get(projectId,graph.canvasId)
     const revision=old?.digest===graph.revision ? old.revision : (old?.revision || 0)+1
     db.prepare('INSERT INTO studio_canvas_revisions VALUES(?,?,?,?) ON CONFLICT(project_id,canvas_id) DO UPDATE SET digest=excluded.digest,revision=excluded.revision').run(projectId,graph.canvasId,graph.revision,revision)
     return {...graph,revision:'canvas-v2:'+revision+':'+graph.revision.split(':').at(-1)}
+  }
+
+  // Keep the exact content behind each revision handed to the agent, so a
+  // later edit with that revision can be compared against the live canvas.
+  saveCanvasSnapshot(projectId,graph) {
+    const db=this.workspace.db,digest=graph.revision.split(':').at(-1)
+    db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_snapshots(project_id TEXT NOT NULL,canvas_id TEXT NOT NULL,digest TEXT NOT NULL,content TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(project_id,canvas_id,digest))')
+    db.prepare('INSERT INTO studio_canvas_snapshots VALUES(?,?,?,?,?) ON CONFLICT(project_id,canvas_id,digest) DO UPDATE SET created_at=excluded.created_at').run(projectId,graph.canvasId,digest,snapshotContent(graph),Date.now())
+    db.prepare('DELETE FROM studio_canvas_snapshots WHERE project_id=? AND canvas_id=? AND digest NOT IN (SELECT digest FROM studio_canvas_snapshots WHERE project_id=? AND canvas_id=? ORDER BY created_at DESC LIMIT 30)').run(projectId,graph.canvasId,projectId,graph.canvasId)
+  }
+
+  canvasSnapshot(projectId,canvasId,revision) {
+    if(typeof revision !== 'string' || !canvasId)return null
+    try {return this.workspace.db.prepare('SELECT content FROM studio_canvas_snapshots WHERE project_id=? AND canvas_id=? AND digest=?').get(projectId,canvasId,revision.split(':').at(-1))?.content || null}
+    catch {return null}
+  }
+
+  // Run a revision-checked canvas edit. When only unrelated parts of the canvas
+  // changed since the agent's read (manual edits, generation results), rebase
+  // the same edit onto the live revision instead of failing the turn.
+  async rebasedCanvasEdit(projectId,target,input,targets,attempt,signal) {
+    let baseRevision=input.baseRevision,rebased=null
+    for(let round=0;;round++) {
+      try {
+        const result=await attempt(baseRevision)
+        return rebased ? {result,rebased} : {result}
+      } catch(error) {
+        const code=error.code || /^([A-Z_]+):/.exec(error.message || '')?.[1]
+        if(code !== 'REVISION_CONFLICT' || round >= 2)throw error
+        const base=StudioService.prototype.canvasSnapshot.call(this,projectId,target.canvasId,input.baseRevision)
+        if(!base)throw studioError('REVISION_CONFLICT','画布在读取后已被修改，且找不到读取时的版本快照。请重新读取画布后重算本次改动。',409)
+        const live=await StudioService.prototype.readCanvas.call(this,projectId,target.canvasId,signal,target.connectionId)
+        const conflicts=canvasConflicts(targets,canvasDiff(base,snapshotContent(live)))
+        if(conflicts.length) {
+          const names=conflicts.slice(0,8).map(row=>row.nodeId ? `${row.nodeId}（${row.changes.join('、')}）` : `连线 ${row.edgeId}`).join('；')
+          throw studioError('REVISION_CONFLICT',`本次要修改的对象在读取后已被改动：${names}。请用 studio_canvas(action="read",nodeIds=[...]) 读取这些节点，在最新内容上重算，保留用户的修改。`,409,{conflicts,revision:live.revision})
+        }
+        baseRevision=live.revision
+        rebased={from:input.baseRevision,to:live.revision}
+      }
+    }
   }
 
   async readCanvas(projectId,canvasId,signal,connectionId) {
@@ -264,7 +311,9 @@ export class StudioService {
     if(db.prepare('SELECT 1 FROM studio_native_commands WHERE id=?').get(id))return this.applyCanvas(projectId,{...input,requestId:id},signal)
     db.prepare("INSERT INTO studio_native_commands VALUES(?,?,?,'pending',NULL,NULL)").run(id,projectId,hash)
     try {
-      const {details}=await this.desk.toonflow.call('studio:apply',{ops:input.ops,baseRevision:input.baseRevision},target,{signal})
+      const {result:{details},rebased}=await StudioService.prototype.rebasedCanvasEdit.call(this,projectId,target,input,canvasEditTargets('apply',input),
+        baseRevision=>this.desk.toonflow.call('studio:apply',{ops:input.ops,baseRevision},target,{signal}),signal)
+      if(rebased)details.rebased=rebased
       if(details.graph)details.graph=this.persistCanvasRevision(projectId,details.graph)
       const refs=this.objects.graph(projectId,details.graph)
       const touched=new Set((details.receipts || []).flatMap(row=>row.nodeId ? [row.nodeId] : row.nodeIds || []))
@@ -287,8 +336,16 @@ export class StudioService {
     }
     db.prepare("INSERT INTO studio_native_commands VALUES(?,?,?,'pending',NULL,NULL)").run(id,projectId,hash)
     try {
-      const result=await this.desk.toonflow.call('studio:checked',input,target,{signal})
-      if(result?.details?.revision){const graph=this.persistCanvasRevision(projectId,{canvasId:target.canvasId,revision:result.details.revision});result.details.revision=graph.revision}
+      const {result,rebased}=await StudioService.prototype.rebasedCanvasEdit.call(this,projectId,target,input,canvasEditTargets('native',input),
+        baseRevision=>this.desk.toonflow.call('studio:checked',{...input,baseRevision},target,{signal}),signal)
+      if(result?.details?.revision) {
+        // Capture the post-edit content so the next edit can also be rebased.
+        let graph
+        try {graph=await StudioService.prototype.readCanvas.call(this,projectId,target.canvasId,signal,target.connectionId)} catch {}
+        if(graph?.revision?.split(':').at(-1) !== result.details.revision.split(':').at(-1))graph=StudioService.prototype.persistCanvasRevision.call(this,projectId,{canvasId:target.canvasId,revision:result.details.revision})
+        result.details.revision=graph.revision
+      }
+      if(rebased && result?.details)result.details.rebased=rebased
       db.prepare("UPDATE studio_native_commands SET status='completed',result_json=? WHERE id=?").run(JSON.stringify(result || {}),id)
       return result || {}
     }catch(error){db.prepare("UPDATE studio_native_commands SET status='failed',error_json=? WHERE id=?").run(JSON.stringify({code:error.code,message:error.message}),id);throw error}
@@ -590,9 +647,10 @@ export class StudioService {
       this.repository.event(projectId,'generation.checked',{jobId:job.id,inspection})
       const node=this.workspace.getNode(binding.nodeId)
       if (node?.projectId === projectId) this.workspace.upsertNodes(projectId,[{id:node.id,data:{assetId:asset.id,src,status:'completed',versions:[...(node.data.versions || []),{id:job.id,assetId:asset.id,src}],activeVersionId:job.id}}],{undoable:false})
-      this.workspace.updateJob(job.id,{status:'completed',outputAssetId:asset.id})
-      this.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,assetId:asset.id})
-      this.repository.event(projectId,'generation.completed',{jobId:job.id,asset})
+      this.workspace.transaction(()=>{this.workspace.updateJob(job.id,{status:binding.nativeInput?'checking':'completed',outputAssetId:asset.id});this.deliveries.enqueue(this.workspace.getJob(job.id))})
+      await this.deliveries.deliver(this.workspace.getJob(job.id))
+      if(!binding.nativeInput)this.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,assetId:asset.id})
+      if(this.workspace.getJob(job.id).status==='completed')this.repository.event(projectId,'generation.completed',{jobId:job.id,asset})
       if(job.request.runId) {
         const run=this.repository.getRun(job.request.runId)
         if(run && ['awaiting_generation','awaiting_approval'].includes(run.status))await this.settleRun(projectId,run.id)
@@ -603,6 +661,8 @@ export class StudioService {
       const status=this.runtime.closed && current?.outputAssetId ? 'checking' : this.runtime.closed && !current?.request.dispatchStarted && !current?.request.providerTaskId ? 'awaiting_approval' : current?.outputAssetId ? 'needs_attention' : error.definiteRejection || error.terminalFailure ? 'failed' : current?.request?.providerTaskId ? 'waiting' : current?.request?.cancelRequested && !current.request.dispatchStarted ? 'cancelled' : 'unknown'
       this.workspace.updateJob(job.id,{status,error:error.message})
       this.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,error:error.message},status === 'awaiting_approval' ? 'approved' : status)
+      if(status==='failed' && job.request.nativeTaskId && this.canvasFiles)await abandonFailedCanvasTasks(this.canvasApi,projectId)
+      if(status==='failed')this.deliveries.notice(this.workspace.getJob(job.id),'failed',error.message)
       this.repository.event(projectId,'generation.failed',{jobId:job.id,status,error:error.message})
       const run=job.request.runId && this.repository.getRun(job.request.runId)
       if(run?.status === 'awaiting_generation' && ['failed','unknown','needs_attention'].includes(status))this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'GENERATION_FAILED',message:error.message,jobId:job.id}})
@@ -615,12 +675,14 @@ export class StudioService {
     for(const controller of this.generationControllers.values())controller.abort(new DOMException('工作台关闭，保留原任务编号。','AbortError'))
     await Promise.allSettled([this.runtime.stop(),this.team.stop(),this.motion.stop(),this.editorMedia.stop(),this.canvasLanguage.stop(),...tasks])
     while(this.resumingApprovals?.size)await delay(10)
+    await this.deliveries.stop()
     await this.canvasFiles?.stop()
   }
 
   async recoverGenerations(projectId) {
     const jobs=this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE status IN ('submitting','processing','waiting','unknown','checking')"+(projectId ? ' AND project_id=?' : '')).all(...(projectId ? [projectId] : [])).map(row=>this.workspace.getJob(row.id))
     for (const job of jobs) {
+      if(!job.outputAssetId && job.request.accountId && job.request.accountId!==String(this.desk.activeCatalog?.()?.id || ''))continue
       if(!job.request.providerTaskId && /returned HTTP (?:400|422)\b/.test(job.error || '') && /buildSubmitRequest failed/.test(job.error)) {
         this.workspace.updateJob(job.id,{status:'failed'})
         this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,error:job.error},'failed')
@@ -637,9 +699,10 @@ export class StudioService {
           const node=this.workspace.getNode(job.nodeId)
           if(node?.projectId === job.projectId)this.workspace.upsertNodes(job.projectId,[{id:node.id,data:{assetId:asset.id,src:asset.filePath,status:'completed',
             versions:(node.data.versions || []).some(version=>version.id === job.id) ? node.data.versions : [...(node.data.versions || []),{id:job.id,assetId:asset.id,src:asset.filePath}],activeVersionId:job.id}}],{undoable:false})
-          this.workspace.updateJob(job.id,{status:'completed'})
-          this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,assetId:asset.id,inspection})
-          this.repository.event(job.projectId,'generation.completed',{jobId:job.id,asset,recovered:true})
+          this.workspace.transaction(()=>{this.workspace.updateJob(job.id,{status:job.request.nativeInput?'checking':'completed'});this.deliveries.enqueue(this.workspace.getJob(job.id))})
+          await this.deliveries.deliver(this.workspace.getJob(job.id))
+          if(!job.request.nativeInput)this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,assetId:asset.id,inspection})
+          if(this.workspace.getJob(job.id).status==='completed')this.repository.event(job.projectId,'generation.completed',{jobId:job.id,asset,recovered:true})
         }catch(error){
           this.workspace.updateJob(job.id,{status:'needs_attention',error:error.message})
           this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,error:error.message},'needs_attention')
@@ -659,6 +722,25 @@ export class StudioService {
         if(job.request.runId)await this.settleRun(job.projectId,job.request.runId)
       }
     }
+    if(this.canvasFiles) {
+      const state=await this.legacy.read()
+      await this.deliveries.recover(state.items.filter(item=>!item.archived && (!projectId || item.id===projectId)).map(item=>item.id))
+    }
+  }
+
+  async backgroundTasks(state) {
+    const items=state.items.filter(row=>!row.archived && !row.sample),ids=items.map(row=>row.id),allowed=new Map(items.map(row=>[row.id,row]))
+    await this.deliveries.recover(ids)
+    if(this.runtime.closed)throw studioError('RUNTIME_CLOSING','工作台正在关闭，后台进度已保存。',503)
+    const active=[]
+    for(const id of ids)for(const row of this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE project_id=? AND status IN ('submitting','processing','waiting','unknown','checking') AND COALESCE(json_extract(request_json,'$.cancelRequested'),0)=0").all(id)) {
+      const job=this.workspace.getJob(row.id)
+      const accountRequired=Boolean(!job.outputAssetId && job.request.accountId && job.request.accountId!==String(this.desk.activeCatalog?.()?.id || ''))
+      active.push({id:job.id,projectId:id,project:allowed.get(id).title,kind:job.kind,status:accountRequired?'awaiting_account':job.status,accountRequired,nodeId:job.request.nativeInput?.nodeId,canvasId:job.request.nativeInput?.canvasPath})
+    }
+    for(const id of new Set(active.filter(row=>!row.accountRequired).map(row=>row.projectId)))void this.recoverGenerations(id).catch(error=>console.error('查询原后台任务失败：',error.message))
+    const notices=this.workspace.db.prepare('SELECT * FROM studio_background_notices WHERE seen_at IS NULL ORDER BY created_at DESC').all().filter(row=>allowed.has(row.project_id)).map(row=>({id:row.id,projectId:row.project_id,project:allowed.get(row.project_id).title,jobId:row.job_id,status:row.status,message:row.message,at:row.created_at}))
+    return {active,notices}
   }
 
   async recoverApproved(projectId) {
