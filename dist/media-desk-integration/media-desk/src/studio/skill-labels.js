@@ -1,5 +1,7 @@
 export const STUDIO_SKILL_LABELS={
   'deepoperation-visual':'图片与视频生成',
+  'deepoperation-create-mv':'音乐视频与 MV 导演',
+  'deepoperation-create-motion':'UI 与品牌动效导演',
   'deepoperation-create-advertisement':'广告与产品短片',
   'deepoperation-create-drama':'短剧与连续性制作',
   'deepoperation-create-poster':'营销海报',

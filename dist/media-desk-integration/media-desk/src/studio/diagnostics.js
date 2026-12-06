@@ -18,7 +18,12 @@ export function classifyStudioError(error, target) {
     code === 'MISSING_ASSET' ? '检查项目原素材和索引，保留缺失引用，不换成其他素材。' :
       code === 'INVALID_ARGUMENT' ? '读取工具参数与项目当前状态，修正后再执行。' :
         transient ? '先核对原任务是否已提交；只对读取或确定未提交的操作重试。' : '读取检查结果，定位失败步骤，保留成功产物。'
-  return { code, message, target, transient, recoverable: !['AUTH_REQUIRED','APPROVAL_REQUIRED','APPROVAL_STALE'].includes(code),
+  const recovery=target==='studio_timeline'&&!['AUTH_REQUIRED','ACCOUNT_CHANGED','RUN_STOPPED','ASSEMBLY_ONLY','CONTINUATION_SUPERSEDED'].includes(code)?{
+    action:['INVALID_TIMING','SOURCE_RANGE','INVALID_ARGUMENT'].includes(code)?'correct_edit_plan':'alternate_local_delivery',
+    tool:'studio_timeline',method:'deliver',
+    instruction:'先核对实际素材 ID、数字时间和时长；原生路径不可用时用 deliver 后台本地组接。复用已完成镜头，不重新生成、不扩大费用授权；保留用户现有工程和特效，不声称未执行的效果已完成。'
+  }:undefined
+  return { code, message, target, transient, ...(recovery&&{recovery}), ...(error?.definiteRejection === true && {definiteRejection:true}), recoverable: !['AUTH_REQUIRED','APPROVAL_REQUIRED','APPROVAL_STALE'].includes(code),
     retryAfterMs: Number(error?.providerRetryAfterMs || error?.retryAfterMs) || 0, hint, fingerprint: fingerprint({ code, target, message }) }
 }
 

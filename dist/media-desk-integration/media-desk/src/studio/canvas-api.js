@@ -1,3 +1,4 @@
+import { assertModelCandidate, assertNoUnresolvedGeneration } from './model-alternatives.js'
 import {abandonCanvasTask} from './canvas-task-queue.js'
 import { randomUUID,createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
@@ -107,10 +108,12 @@ export class StudioCanvasApi {
     }
     const origin=workspace.db.prepare('SELECT * FROM studio_native_requests WHERE task_id=? AND project_id=?').get(input.taskId,projectId)
     if(origin?.run_id)studio.runtime.beforePaidRequest({runId:origin.run_id})
+    assertNoUnresolvedGeneration(studio,projectId,input.nodeId)
     const kind=input.mediaType,adapter={image:studio.desk.imageAdapter,video:studio.desk.video.adapter,audio:studio.desk.audioAdapter}[kind]
     const models=await adapter?.list?.() || []
     const model=models.find(row => row.id === input.modelId || mediaModelId(kind,row.id) === input.modelId)
     if (!model || model.unavailableReason) throw studioError('MODEL_UNAVAILABLE','模型已变化，请重新选择当前账号中的可用模型。',409)
+    assertModelCandidate(studio,origin?.run_id,kind,model.id)
     if(kind === 'video') {
       const issue=await adapter.outputIssue?.(model.id,{duration:input.duration,ratio:input.ratio,resolution:input.resolution})
       if(issue)throw Object.assign(studioError('INVALID_GENERATION_SPEC',issue,422),{definiteRejection:true})
@@ -158,6 +161,7 @@ export class StudioCanvasApi {
         throw studioError('INVALID_GENERATION_SPEC',issue,422)
       }
     }
+    assertNoUnresolvedGeneration(this.studio,projectId,input.nodeId,approvalId)
     this.studio.repository.claimApproval(projectId,approvalId,binding)
     this.workspace.updateJob(job.id,{status:'submitting'})
     if(approval.runId && this.studio.repository.getRun(approval.runId)?.status !== 'cancelled')this.studio.repository.updateRun(approval.runId,{status:'awaiting_generation'})

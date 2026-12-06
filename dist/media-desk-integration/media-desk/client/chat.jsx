@@ -17,6 +17,7 @@ import { CanvasPhotoEdit } from './canvasPhotoEdit.jsx'
 import { ShotTakePlayers } from './shotTakeHistory.jsx'
 import { VisualDraft } from './visualDraft.jsx'
 import { Loading } from './loading.jsx'
+import { CallChip, GenerationCalls } from './agent-activity.jsx'
 import { ExecutionSteps,MessageErrors } from './chat-execution.jsx'
 import { AgentAppearance,AgentPrompt,AgentCopyButton,AgentStatus } from './agent-ui.jsx'
 import { ResourceOutputs,ResourceReferences } from './studio/ResourceOutputs.jsx'
@@ -217,9 +218,7 @@ function Message({ message, canvasBound, canUndoThis, onReceipt, onEdit, onResen
       {campaignPackage && <a className="md-btn is-small" href={campaignPackage} download>{t('下载品牌交付包')}</a>}
       {message.creativeBriefDelivery && <BriefDeliveryLink itemId={message.itemId} threadId={message.threadId} {...message.creativeBriefDelivery} />}
       {message.shotTakeCompare && <ShotTakePlayers {...message.shotTakeCompare} />}
-      {task && <p role={failed ? 'alert' : 'status'} className={failed ? 'md-msg-error' : 'md-msg-note'}>
-        {t(labels[task.status] || '正在生成，完成后会回到原节点。')}{task.error ? ` · ${task.error}` : ''}
-      </p>}
+      {task && <div role={failed ? 'alert' : 'status'}><CallChip label={t(labels[task.status] || '正在生成，完成后会回到原节点。')} status={failed || task.status === 'unknown' ? 'error' : task.status === 'completed' ? 'done' : task.status === 'cancelled' ? 'idle' : 'running'} startedAt={task.createdAt} endedAt={['completed','failed','cancelled','unknown'].includes(task.status) ? task.updatedAt : undefined}/>{task.error && <p className="md-msg-error">{task.error}</p>}</div>}
       {generatedFile && <a className="md-btn is-small" href={generatedFile} download>{t(message.generation?.kind === 'audio' ? '下载本次音频' : '下载本次图片')}</a>}
       {message.creativeImageSetId && <CreativeImageSet message={message} onReceipt={onReceipt} onUseOutput={onUseOutput}
         onEditingChange={message.creativeRunId ? setEditingImages : undefined} />}
@@ -306,7 +305,7 @@ function Message({ message, canvasBound, canUndoThis, onReceipt, onEdit, onResen
   )
 }
 
-function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, canvasBound, pendingStatus, historyDisabled, historyAction, fallbackTurn, resume, feedback, feedbackKey, generations, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey }) {
+function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, canvasBound, pendingStatus, historyDisabled, historyAction, fallbackTurn, resume, feedback, feedbackKey, generations, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey,generationJobs=[] }) {
   const all = useDesk(s => s.state.chat)
   const pin = useDesk(s => s.projectChatPin)
   const scoped = React.useMemo(()=>all.filter(row=>inConversation(row,itemId,threadId)),[all,itemId,threadId])
@@ -443,8 +442,9 @@ function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, crea
         <ol>{active.steps.map((step, i) => <li key={i}>{step.label}</li>)}</ol>
       </details>}
     </div> : null}
-    {pendingStatus && <AgentStatus {...pendingStatus}/>}
+    {pendingStatus && <AgentStatus key={pendingStatus.runId} {...pendingStatus}/>}
     {feedback}
+    <GenerationCalls jobs={generationJobs}/>
     {approvalContent}
     {thinking && !pendingStatus ? <div className="md-msg is-bot"><Loading dots label={typeof thinking === 'string' ? thinking : ''} /></div> : null}
   </div>
@@ -473,7 +473,7 @@ function writeComposerDraft(key,draft) {
   } catch { /* Storage availability should not block editing. */ }
 }
 
-export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, placeholder, disabled = false, creative = false, canvasBound = false, planning, onReference, referenceOpen, onReceipt, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey }) {
+export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, placeholder, disabled = false, creative = false, canvasBound = false, planning, onReference, referenceOpen, onReceipt, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey,generationJobs=[] }) {
   const key = chatKey(itemId, threadId)
   const InputEditor = canvasBound ? DocumentMentionEditor : MentionEditor
   const hasChat = useDesk(s => s.state.chat.some(m => !m.taskRecord && inConversation(m, itemId, threadId)))
@@ -766,7 +766,8 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
   const activeSteps = activity?.active?.steps || []
   const latestStepLabel = activity?.cancelling
     ? t('正在停止当前任务…')
-    : activeSteps.at(-1)?.label
+    : activeSteps.findLast(step=>step.status === 'running')?.label
+      || (activeSteps.at(-1)?.type !== 'thinking' ? activeSteps.at(-1)?.label : '')
       || (typeof progress === 'string' ? progress : '')
       || (typeof planning === 'string' ? planning : '')
       || (activity?.studioRun && t(({queued:'等待执行',running:'正在执行本轮创作…',checking:'检查中',repairing:'正在修复',awaiting_approval:'等待确认',awaiting_generation:'等待原生成任务'})[activity.studioRun.status] || '正在执行本轮创作…'))
@@ -855,8 +856,8 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         </div>
       ) : null}
       <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active || activity?.opening} generations={activity?.generations} thinking={!project && (busy ? progress : planning)} creative={creative} historyAction={historyAction} historyDisabled={historyDisabled} fallbackTurn={fallbackTurn}
-        approvalContent={approvalContent} approvalKey={approvalKey}
-        canvasBound={canvasBound} pendingStatus={canvasBound && creative && busy ? {label:latestStepLabel,status:activity?.studioRun?.status,steps:activeSteps,stopping:isStopping} : null}
+        approvalContent={approvalContent} approvalKey={approvalKey} generationJobs={generationJobs}
+        canvasBound={canvasBound} pendingStatus={canvasBound && creative && busy ? {runId:activeId,startedAt:activity?.studioRun?.id === activeId ? activity.studioRun.createdAt : undefined,label:latestStepLabel,status:activity?.studioRun?.status,steps:activeSteps,stopping:isStopping} : null}
         onOpenDeliveries={onOpenDeliveries} beforeTaskNavigate={beforeTaskNavigate}
         feedback={project && <ProjectFeedback project={project} live={live} activity={busy && !activity?.active?.exportProgress ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} compact={canvasBound}/>} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}
         resume={!busy && pendingVideo && (!canvasId || canvasId === pendingVideo.canvasId) && { shots:pendingVideo.shots, run:resumeVideo, busy:!canSend }}

@@ -82,3 +82,40 @@
 @keyframes md-agent-blink{0%,100%{opacity:.25}50%{opacity:1}}
 @container md-composer (max-width:280px){.md-root .md-agent-ui .md-turn-controls>button{width:auto;gap:4px;padding-inline:6px;font-size:12px}.md-agent-ui .md-model-trigger-label{max-width:86px}}
 @media(prefers-reduced-motion:reduce){.md-agent-ui *,.md-agent-picker,.md-agent-picker *{animation:none!important;transition:none!important}}
+/* Compact task feedback: real elapsed clocks, indeterminate work, final outcomes. */
+.md-thought-line{min-width:0;color:var(--ink3);font-size:12px;line-height:20px}
+.md-thought-head{display:flex;align-items:center;gap:8px;min-height:30px;max-width:100%;padding:3px 0;text-align:left;color:inherit;border-radius:6px}
+button.md-thought-head:hover{color:var(--ink)}
+.md-thought-glyph{display:inline-flex;align-items:center;flex:none}
+.md-thought-label{min-width:0;overflow-wrap:anywhere}
+.md-thought-line[data-working=true] .md-thought-glyph{animation:md-agent-blink 1.6s ease-in-out infinite}
+.md-thought-line[data-working=true] .md-thought-label{background:linear-gradient(100deg,var(--ink3) 20%,var(--ink) 48%,var(--ink3) 76%);background-size:220% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;animation:md-thought-sheen 1.8s linear infinite}
+.md-thought-head>svg:last-child{flex:none;transition:transform 180ms var(--ease)}
+.md-thought-line[data-expanded=true] .md-thought-head>svg:last-child{transform:rotate(180deg)}
+.md-activity-clock{flex:none;min-width:4.3ch;font-size:11px;font-variant-numeric:tabular-nums;opacity:.65}
+.md-activity-clock:empty{display:none}
+.md-thought-body{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:8px 0 4px 7px;padding-left:15px;border-left:1px solid var(--line);animation:md-agent-reveal 180ms var(--ease) both}
+.md-thought-body[hidden]{display:none}
+.md-call-chip{position:relative;display:inline-flex;align-items:center;gap:7px;max-width:100%;min-height:30px;box-sizing:border-box;overflow:hidden;padding:5px 9px;border:1px solid var(--line);border-radius:9px;background:var(--hover);color:var(--ink2);font-size:12px;line-height:18px}
+.md-call-chip-fill{position:absolute;inset:0;background:color-mix(in srgb,var(--ink) 6%,transparent);transform-origin:left;pointer-events:none}
+.md-call-chip[data-status=running] .md-call-chip-fill{animation:md-call-sweep 2.8s ease-in-out infinite}
+.md-call-chip[data-status=done] .md-call-chip-fill{background:color-mix(in srgb,#22a369 9%,transparent);animation:md-call-settle 500ms var(--ease) both}
+.md-call-chip[data-status=error]{animation:md-call-shake 400ms var(--ease) both}
+.md-call-chip[data-status=error] .md-call-chip-fill{background:color-mix(in srgb,var(--danger,#dd524c) 9%,transparent)}
+.md-call-chip[data-status=idle] .md-call-chip-fill{display:none}
+.md-call-chip-glyph,.md-call-chip-label,.md-call-chip .md-activity-clock{position:relative}
+.md-call-chip-glyph{display:flex;flex:none;align-items:center}
+.md-call-chip[data-status=done] .md-call-chip-glyph{color:#22a369}
+.md-call-chip[data-status=error] .md-call-chip-glyph{color:var(--danger,#dd524c)}
+.md-call-chip-label{min-width:0;overflow-wrap:anywhere}
+.md-model-candidates-hint{margin:4px 8px;color:var(--ink3);font-size:11px;line-height:18px}
+.md-model-order{flex:none;display:grid;place-items:center;min-width:18px;height:18px;border-radius:5px;background:var(--active);font-size:11px;font-variant-numeric:tabular-nums}
+@keyframes md-call-sweep{0%{transform:translateX(-100%) scaleX(.4);opacity:.4}60%,100%{transform:translateX(100%) scaleX(.8);opacity:.8}}
+@keyframes md-call-settle{from{transform:scaleX(.85);opacity:1}to{transform:scaleX(1);opacity:0}}
+@keyframes md-call-shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}50%{transform:translateX(3px)}75%{transform:translateX(-1px)}}
+@media(prefers-reduced-motion:reduce){.md-thought-line *,.md-thought-body,.md-call-chip,.md-call-chip *{animation:none!important;transition:none!important}.md-call-chip[data-status=running] .md-call-chip-fill{transform:none;opacity:.5}}
+
+.md-generation-calls{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
+
+@keyframes md-thought-sheen{from{background-position:100% 0}to{background-position:-100% 0}}
+@media(prefers-reduced-motion:reduce){.md-thought-line[data-working=true] .md-thought-label{background:none;color:var(--ink3)}}

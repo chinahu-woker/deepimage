@@ -14,12 +14,14 @@ export function ApprovalCards({approvals,project,decisions,onDecide,onBatch}) {
       return <div className="md-approval-card" key={'batch-'+rows[0].runId}><header><strong>{t('本轮费用确认')}</strong><span>{rows.length} 项</span></header><p>{total}</p><footer><button className="md-btn" onClick={()=>onBatch(rows,false)}>{t('全部拒绝')}</button><button className="md-btn is-primary" onClick={()=>onBatch(rows,true)}>{t('全部确认')}（{rows.length} 项{known?'，'+t('合计')+total:''}）</button></footer></div>
     })}
     {approvals.map(approval=>{
+      const replacement=project?.jobs?.find(job=>job.request?.alternativeApprovalId === approval.id)
       const info=approvalDisplay(approval,project),action=decisions[approval.id] || {},view=approvalState(approval,project,action)
       return <article className={'md-approval-card'+(view.compact ? ' is-compact' : '')} key={approval.id} aria-label={t('费用确认：{name}',{name:t(info.title)})} aria-busy={Boolean(action.busy)}>
         <header><strong>{t(info.title)}</strong><span>{t(view.status)}</span></header>
         {info.subject && <p className="md-approval-subject">{info.subject}{info.subjects.length>1 && t(' 等 {n} 份作品',{n:info.subjects.length})}</p>}
         <p className="md-approval-meta">{[info.model,info.frameCount && t('{n} 个采样画面',{n:info.frameCount}),info.range && t('{range} 秒',{range:info.range}),
           info.duration != null && t('{n} 秒',{n:info.duration}),info.resolution,info.ratio].filter(Boolean).join(' · ')}</p>
+        {!view.compact && (replacement || approval.reason?.startsWith('原分析模型明确失败')) && <p className="md-approval-subject">{t('原模型已失败，申请换用此候选模型。确认后仅提交本次请求。')}</p>}
         {!view.compact && <p className="md-approval-price">{t('费用')} · {t(info.price)}</p>}
         {(action.error || view.error) && <p className="md-msg-error" role="alert">{action.error || view.error}</p>}
         {(!onBatch || !grouped.has(approval.id)) && (view.canApprove || view.canReject || view.canRetry) && <footer>

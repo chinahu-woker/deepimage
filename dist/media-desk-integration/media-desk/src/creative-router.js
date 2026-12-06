@@ -836,12 +836,15 @@ export function createChatTurnRouter({
       const item=state.items.find(row => row.id === focusId)
       if (!item) throw Object.assign(new Error('找不到当前项目。'),{status:404})
       const turn=await resolveTurn(ctx,store,desk,body.turn,loadCreativeSkill)
-      const materials=body.materialIds === undefined ? item.creativeReferences || [] : await turnMaterials(store,state,focusId,body.materialIds)
+      const creativeSkill=Object.hasOwn(body.turn || {},'skill') ? turn?.creativeSkill : await loadCreativeSkill?.(item)
+      const materials=body.materialIds === undefined
+        ? [...new Map([...(item.materials || []),...(item.creativeReferences || [])].map(row=>[row.id || row.src,row])).values()]
+        : await turnMaterials(store,state,focusId,body.materialIds)
       const selected=selection?.storyboardMaterials || []
-      const mats=[...new Map([...materials,...selected].map(row => [row.id,row])).values()]
+      const mats=[...new Map([...materials,...selected].map(row => [row.id || row.src,row])).values()]
       if(body.selectedNodeIds?.length && selection?.error)throw Object.assign(new Error(selection.error),{status:409})
-      const result=await harness({projectId:focusId,threadId:body.threadId,turnId:body.turnId,message:body.message,workflow:body.workflow,...(body.regenerateOf && {regenerateOf:body.regenerateOf}),creativeSkill:turn?.creativeSkill,
-        selection:turn?.models?.text || modelInfo(ctx),mediaSelection:Object.fromEntries(Object.entries(turn?.models || {}).filter(([kind])=>kind !== 'text')),canvasId:body.canvasId || selection?.canvasId || item.videoProject?.toonflow?.canvasId,
+      const result=await harness({projectId:focusId,threadId:body.threadId,turnId:body.turnId,message:body.message,workflow:body.workflow,...(body.regenerateOf && {regenerateOf:body.regenerateOf}),creativeSkill,
+        selection:turn?.models?.text || modelInfo(ctx),mediaCandidates:turn?.modelCandidates,mediaSelection:Object.fromEntries(Object.entries(turn?.models || {}).filter(([kind])=>kind !== 'text')),canvasId:body.canvasId || selection?.canvasId || item.videoProject?.toonflow?.canvasId,
         elementSelection:body.elementSelection,selectedNodeIds:body.selectedNodeIds,canvasSelection:selection?.nodes?.map(({id,type,label})=>({id,type,label})),resourceReferences:body.resourceReferences,connectionId:body.connectionId,timeline:body.timeline,references:creativeMaterialContext({creativeReferences:mats}),materials:mats,
         history:state.chat.filter(row => !row.taskRecord && inConversation(row,focusId,body.threadId)),signal})
       const current=await store.read(),recorded=findTurnAnswer(current.chat,focusId,body.turnId,body.threadId)

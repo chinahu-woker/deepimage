@@ -49,6 +49,7 @@ test('an explicitly requested timeline uses the existing immutable asset and rea
   const continuation={canvasId:'main.json',completedGenerations:[{assetId:asset.id,nodeId:'real-shot'}]}
   studio.timelines=new StudioTimelines(studio)
   const created=await studio.timelines.create('P',{nodeIds:['real-shot'],sourceAssets:continuation.completedGenerations,requestId:'one-create'},new AbortController().signal)
+  assert.equal(assembled.open,false)
   assert.deepEqual((await files.read('P',assembled.sources[0].path)).body,bytes)
   const result=await studio.timelines.export('P',{groupId:created.groupId,requestId:'one-export'},continuation,new AbortController().signal)
   assert.equal(result.asset.kind,'video');assert.equal(result.inspection.width,160);assert.equal(result.inspection.height,90)

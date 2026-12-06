@@ -1,3 +1,4 @@
+import { resolveMediaChoices } from '../../shared/model-candidates.js'
 import { fingerprint } from './studio/repository.js'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
 import {canvasTaskRows,abandonCanvasTask,abandonFailedCanvasTasks} from './studio/canvas-task-queue.js'
@@ -251,25 +252,11 @@ async function resolveTurn(ctx, store, desk, input, loadCreativeSkill) {
     models.text = { provider, model }
     tags.push({ key: 'text', text: found.name || model })
   }
-  for (const [kind, adapter] of Object.entries({ image: desk.imageAdapter, video: desk.video.adapter, audio: desk.audioAdapter })) {
-    const id = input.models?.[kind]
-    if (id === undefined) continue
-    if (typeof id !== 'string' || !id.trim() || id.length > 250) throw invalid('所选媒体模型无效。')
-    const found = (await adapter?.list?.())?.find(row => row.id === id || row.aliases?.includes(id))
-    if (!found || found.unavailableReason) throw invalid(found?.unavailableReason || '所选媒体模型不可用，请重新选择。')
-    models[kind] = id
-    tags.push({ key: kind, text: found.label || id })
-  }
-  for (const [kind, id] of Object.entries(input.models || {})) {
-    if (!isAnalysisModel(kind)) continue
-    const details = typeof id === 'string' && desk.activeCatalog?.()?.modelDetails?.[id]
-    if (details?.category !== kind) throw invalid('所选分析模型已不可用，请重新选择。')
-    models[kind] = id
-    tags.push({ key:kind, text:id })
-  }
+  const media = await resolveMediaChoices(input, {image:desk.imageAdapter, video:desk.video.adapter, audio:desk.audioAdapter}, desk.activeCatalog?.()?.modelDetails)
+  Object.assign(models, media.models)
   const {creativeSkill, styleId, tag} = await resolveProjectSkillChoice(input.skill, store, loadCreativeSkill)
   if (tag) tags.push({key:'skill', text:tag})
-  return { models, tags, creativeSkill, styleId }
+  return { models, modelCandidates:media.modelCandidates, tags, creativeSkill, styleId }
 }
 
 async function captureChatSelection(canvas, id, canvasId, connectionId, selectedNodeIds, reference, selectedVersionId) {
@@ -536,7 +523,7 @@ function guidedRequest(body, parent, job) {
 
 function startsStudioProject(body) {
   return !body.focusId && (body.creative === true ||
-    body.workbench === true && /创作|生成|制作|广告|短剧|海报|PPT|宣传视频|剪辑|分镜|脚本/i.test(body.message || ''))
+    body.workbench === true && !taskProgressTurn(body) && /创作|生成|制作|广告|短剧|海报|PPT|宣传视频|剪辑|分镜|脚本/i.test(body.message || ''))
 }
 
 async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, harness, workflowRunner, submit = false, nativeCaller) {

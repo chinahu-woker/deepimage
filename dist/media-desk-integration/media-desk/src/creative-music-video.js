@@ -271,5 +271,11 @@ export function timeMusicVideoPcm(pcm, {rate,channels,duration,...options}) {
     cuts.push({from,to,onBeat:onBeat !== undefined,energy:level < peakLevel * 0.09 ? '较轻' : level > peakLevel * 0.25 ? '较强' : '中等'})
     from = to
   }
-  return {duration,renderSeconds,cuts}
+  const energyWindows = []
+  for (let index = 0; index < levels.length; index += 100) {
+    const window = levels.slice(index, index + 100)
+    energyWindows.push({start:roundTime(index / 100),end:roundTime(Math.min(duration,(index + window.length) / 100)),rms:Math.round(window.reduce((sum,n)=>sum+n,0)/Math.max(1,window.length)*100000)/100000})
+  }
+  return {duration,renderSeconds,cuts,anchors:attacks.map(time=>({time,type:'audible_onset'})),energyWindows,
+    timingEvidence:'local_pcm_energy_and_onsets',timingLimitations:['起音不是可靠拍点，未推断 BPM、拍号或乐段语义。']}
 }

@@ -2,6 +2,7 @@ import React from 'react'
 import { Icon } from './ui.jsx'
 import { t } from './i18n.js'
 import css from './agent-ui.css'
+import { ThoughtLine, CallChip } from './agent-activity.jsx'
 
 // Original implementation using the host theme and existing task state.
 // Visual and interaction reference: https://www.rareui.com/components
@@ -47,17 +48,13 @@ export function AgentCopyButton({text}) {
   </button>
 }
 
-export function AgentStatus({label,status,steps=[],stopping=false}) {
+export function AgentStatus({label,status,steps=[],stopping=false,startedAt}) {
   const waiting=['queued','awaiting_approval','awaiting_generation'].includes(status)
-  const icon=stopping ? 'stop' : status === 'checking' ? 'target' : status === 'repairing' ? 'refresh' : waiting ? 'clock' : 'spark'
-  return <div className="md-agent-status" data-active={!waiting && !stopping} role="status" aria-live="polite">
-    <div className="md-agent-status-line">
-      <span className="md-agent-status-icon" aria-hidden="true"><Icon name={icon} size={15}/></span>
-      <span key={label} className="md-agent-status-label">{label}</span>
-    </div>
-    {steps.length > 1 && <details className="md-agent-trace">
-      <summary>{t('执行步骤（{n}）',{n:steps.length})}<Icon name="chevD" size={12}/></summary>
-      <ol>{steps.map((step,index)=><li key={index}><span aria-hidden="true">{index+1}</span>{step.label || step.tool || step.type}</li>)}</ol>
-    </details>}
+  const calls=steps.filter(step=>step.type === 'tool').slice(-6)
+  return <div className="md-agent-status" role="status" aria-live="polite">
+    <ThoughtLine label={label} working={!stopping} waiting={waiting || stopping} startedAt={startedAt}>
+      {calls.length ? calls.map((step,index)=><CallChip key={step.callId || index} label={step.label || step.tool}
+        status={stopping && (!step.status || step.status === 'running') ? 'idle' : step.status || 'running'} startedAt={step.at} endedAt={step.endedAt}/>) : null}
+    </ThoughtLine>
   </div>
 }

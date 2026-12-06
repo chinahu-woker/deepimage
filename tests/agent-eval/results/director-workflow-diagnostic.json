@@ -1,0 +1,655 @@
+{
+  "schemaVersion": 1,
+  "sourceDirty": true,
+  "createdAt": "2026-12-06T09:17:58.705Z",
+  "commit": "e735b67b13dda743288b55ef7d19e1bc0b4651e3",
+  "corpusHash": "eca7dadfc96fe724f3fab99d9df148b6fcdb5a287029356e685234331d8cfd7a",
+  "mode": "isolated-delivery-guard",
+  "note": "No external models or paid generations were called. Scripted diagnostics do not measure creative quality, tokens or user interactions.",
+  "summary": {
+    "total": 30,
+    "measured": 0,
+    "deliveryRate": null,
+    "averageModelRounds": null,
+    "averageTokens": null,
+    "averageVersionConflicts": null,
+    "averageUserClicks": null
+  },
+  "diagnosticSummary": {
+    "recognized": 30,
+    "guarded": 30,
+    "total": 30
+  },
+  "cases": [
+    {
+      "caseId": "poster-01",
+      "category": "poster",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-01",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "poster-02",
+      "category": "poster",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-02",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "poster-03",
+      "category": "poster",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-03",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "poster-04",
+      "category": "poster",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-04",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "poster-05",
+      "category": "poster",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-05",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "poster-06",
+      "category": "poster",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "poster-06",
+        "detectedDeliverable": "poster",
+        "expectedDeliverable": "poster",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-01",
+      "category": "presentation",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-01",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-02",
+      "category": "presentation",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-02",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-03",
+      "category": "presentation",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-03",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-04",
+      "category": "presentation",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-04",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-05",
+      "category": "presentation",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-05",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "presentation-06",
+      "category": "presentation",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "presentation-06",
+        "detectedDeliverable": "presentation",
+        "expectedDeliverable": "presentation",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-01",
+      "category": "web",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-01",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-02",
+      "category": "web",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-02",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-03",
+      "category": "web",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-03",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-04",
+      "category": "web",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-04",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-05",
+      "category": "web",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-05",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "web-06",
+      "category": "web",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "web-06",
+        "detectedDeliverable": "web",
+        "expectedDeliverable": "web",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-01",
+      "category": "image",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-01",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-02",
+      "category": "image",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-02",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-03",
+      "category": "image",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-03",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-04",
+      "category": "image",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-04",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-05",
+      "category": "image",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-05",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "image-06",
+      "category": "image",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "image-06",
+        "detectedDeliverable": "image",
+        "expectedDeliverable": "image",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-01",
+      "category": "video",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-01",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-02",
+      "category": "video",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-02",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-03",
+      "category": "video",
+      "register": "formal",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-03",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-04",
+      "category": "video",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-04",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-05",
+      "category": "video",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-05",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    },
+    {
+      "caseId": "video-06",
+      "category": "video",
+      "register": "colloquial",
+      "metrics": {
+        "delivered": null,
+        "editable": null,
+        "modelRounds": null,
+        "tokens": null,
+        "versionConflicts": null,
+        "userClicks": null
+      },
+      "diagnostic": {
+        "caseId": "video-06",
+        "detectedDeliverable": "video",
+        "expectedDeliverable": "video",
+        "deliveryGuard": true,
+        "diagnosticModelRounds": 2,
+        "status": "needs_attention"
+      }
+    }
+  ]
+}

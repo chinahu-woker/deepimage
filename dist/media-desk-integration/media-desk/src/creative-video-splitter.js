@@ -137,6 +137,7 @@ export async function inspectMediaFile(store, src, signal, options = {}) {
     width,
     height,
     hasAudio: Boolean(audio),
+    fps: video?.avg_frame_rate?.split('/').map(Number).reduce((a,b)=>b?a/b:0) || 0,
     exceedsVideoBytes,
     exceedsVideoDuration,
     needsSplit: exceedsVideoBytes || exceedsVideoDuration,

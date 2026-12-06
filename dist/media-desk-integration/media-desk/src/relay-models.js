@@ -11,6 +11,15 @@ const audioTypes = { ...workflowMimes, '.m4a': 'audio/mp4', '.aac': 'audio/aac',
 
 export const isAnalysisModel = category => Object.hasOwn(routes, category)
 
+// Shared by submission and Studio's unresolved-request guard. Ignore fields the
+// provider never receives, while retaining invalid values for normal validation.
+export function normalizeRelayAnalysisArgs(category,args={}) {
+  const content=value=>typeof value === 'string' ? value.trim() : value && typeof value === 'object' && typeof value.materialId === 'string' ? {materialId:value.materialId} : value
+  if(category === 'embedding')return {input:(Array.isArray(args.input) ? args.input : [args.input]).map(content),...(args.dimensions !== undefined && {dimensions:args.dimensions})}
+  if(category === 'rerank')return {query:content(args.query),documents:Array.isArray(args.documents) ? args.documents.map(content) : args.documents,...(args.topN !== undefined && {topN:args.topN})}
+  return {materialId:args.materialId,...(category === 'asr' && typeof args.language === 'string' && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(args.language) && {language:args.language})}
+}
+
 const validText = value => typeof value === 'string' && value.trim() && value.length <= 24000
 const validList = value => Array.isArray(value) && value.length > 0 && value.length <= 32
 
@@ -56,6 +65,7 @@ async function visualSource(store, row, budget) {
 
 export async function runRelayModel({ store, account, request, category, model, args, rows = [], signal, cache }) {
   if (!isAnalysisModel(category)) throw new Error('请选择 Embedding、Rerank、OCR 或语音识别。')
+  args=normalizeRelayAnalysisArgs(category,args)
   if (!account || !request) throw new Error('请先在模型配置中登录并同步中转站模型。')
   const catalog = Object.entries(account.modelDetails || {}).filter(([, meta]) => meta.category === category)
   const supportsVisual = value => value && typeof value === 'object' && typeof value.materialId === 'string'

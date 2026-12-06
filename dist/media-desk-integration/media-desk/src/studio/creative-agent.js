@@ -17,11 +17,13 @@ import { createStudioRequestContext } from './request-context.js'
 
 import { toolContext } from './tool-context.js'
 import { outputIntent } from './output-intent.js'
+import { creativeGenre, draftCreativePlan, needsCreativePlan } from './creative-plan-model.js'
+import { creativeMethod } from './skills.js'
+import { CREATIVE_SKILL_GUIDANCE } from '../creative-skills.js'
+import { executionBoundary, observeExecutionOutcome, executionOperationKey, reusableToolRead } from './execution-progress.js'
 
 const block = (text) => ({ type: 'text', text })
 const user = (text) => ({ role: 'user', content: [block(text)] })
-const maxRounds = 32
-
 
 function readOnlyTool(name, args) {
   if (['studio_project', 'studio_request_document', 'studio_resource', 'studio_skill', 'studio_context'].includes(name))
@@ -32,7 +34,7 @@ function readOnlyTool(name, args) {
 
 function delivered(kind, name, args, value, intent) {
   if (name === 'studio_motion' && kind === 'video' && args.action === 'render') return Boolean(value.job?.id)
-  if (name === 'studio_timeline' && kind === 'video' && args.action === 'export')
+  if (name === 'studio_timeline' && kind === 'video' && ['export','deliver'].includes(args.action))
     return Boolean(value.asset?.kind === 'video' && value.asset.filePath)
   if (name === 'studio_delegate' && ['media', 'codegen'].includes(args.role) && value.status === 'completed') {
     return value.artifacts?.some((ref) => ref.kind === kind && ref.resourceId && ref.versionId)
@@ -103,7 +105,10 @@ async function outputLimit(ctx,route) {
 }
 
 function progressLabel(name,args={}) {
-  const labels={studio_project:'读取项目与素材',studio_skill:'读取创作技能',studio_generate:'准备生成费用',studio_execute_approved:'执行已确认操作',studio_document:'编辑海报与幻灯片',studio_web:'制作网页与交互',studio_timeline:'编辑与导出时间线',studio_inspect:'检查本轮作品',studio_delegate:'执行专业创作阶段',studio_reference_video:'下载与截取参考视频',studio_canvas:'更新画布'}
+  if(name==='studio_plan')return args.action==='compile'?'正在编写镜头摄影提示词':args.action==='validate'?'正在检查分镜与模型参数':'正在整理创作方案与分镜'
+  if(name==='studio_music')return '正在分析实际音乐与时间点'
+  if(name==='studio_review')return args.action==='record'?'正在保存画面问题与修复建议':'正在查看本轮实际作品'
+  const labels={studio_project:'读取项目与素材',studio_skill:'读取创作技能',studio_generate:'准备生成费用',studio_execute_approved:'执行已确认操作',studio_document:'编辑海报与幻灯片',studio_web:'制作网页与交互',studio_timeline:'编辑与导出时间线',studio_inspect:'检查本轮作品',studio_delegate:'执行专业创作阶段',studio_reference_video:'下载与截取参考视频',studio_canvas:'更新画布',studio_analysis:'执行内容分析'}
   if(name==='studio_canvas'&&args.ops?.length)return '正在修改 '+args.ops.length+' 处画布内容'
   if(name==='studio_generate'&&args.shots?.length)return '准备 '+args.shots.length+' 个镜头'
   return labels[name] || '处理创作内容'
@@ -145,6 +150,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
     const tools = studio.creativeTools
     if (!tools?.size) throw studioError('TOOLS_UNAVAILABLE', '创作工具尚未就绪。', 503)
     const allowed = role ? new Set(creativeRoleToolNames(role)) : new Set(tools.keys())
+    if(input.creativeSkill)system+='\n'+CREATIVE_SKILL_GUIDANCE
     let state = load(runId, lane)
     if (state?.result) return state.result
     if (!state) {
@@ -154,13 +160,16 @@ export function createStudioAgent(ctx, store, studio, queue) {
       const context = {
         projectId,
         title,
+        creativeSkill: input.creativeSkill,
         canvasId: input.canvasId,
         selection: input.canvasSelection,
         references: input.references,
         resources: input.resourceReferences,
         models: input.mediaSelection,
+        modelCandidates: input.mediaCandidates,
         timeline: input.timeline
       }
+      if(input.assemblyOnly)context.completedGenerations=input.completedGenerations
       const previous = history
         .slice(-16)
         .map((row) =>
@@ -169,14 +178,24 @@ export function createStudioAgent(ctx, store, studio, queue) {
             : user(row.text?.slice(0, 4000) || '')
         )
       const intentInvocations=[]
-      const intent=!role && !input.approvalId ? await outputIntent(ctx,route,input.message,history,item?.body || title,signal,metric=>intentInvocations.push(metric)) : null
+      const intent=input.assemblyOnly ? {deliverable:'video',count:1,needsGeneration:false} : !role && !input.approvalId && !input.creativeContinuation ? await outputIntent(ctx,route,input.message,history,item?.body || title,signal,metric=>intentInvocations.push(metric)) : null
+      let creativePlan=!role ? studio.director?.inherit(projectId,runId,input) : null
+      if(!role && !creativePlan && studio.director && !input.assemblyOnly && needsCreativePlan(input.message,intent)) {
+        creativePlan=studio.director.save(projectId,{plan:draftCreativePlan(input.message,intent,input)},scope,runId+':initial-plan').plan
+      }
+      if(creativePlan)context.creativePlan={planId:creativePlan.id,revision:creativePlan.revision,genre:creativePlan.genre,brief:creativePlan.brief,phase:studio.director.state(creativePlan.id).phase}
+      if(!role && studio.director)context.creativeMemory=studio.director.context(projectId,input.threadId || 'main')
+      if(!role && (intent || creativePlan)) {
+        const genre=creativePlan?.genre || creativeGenre(input.message,intent)
+        try {context.method=creativeMethod(genre === 'promo' ? 'promotional' : genre,{limit:6000})} catch {}
+      }
       const recent=studio.repository.listRuns(projectId).filter(row=>row.threadId===(input.threadId || 'main') && row.id!==runId).slice(0,8).flatMap(row=>(row.result?.receipts || []).filter(ref=>ref.kind==='workspace')).slice(0,24)
       context.recentArtifacts=recent
       const preload=intent?.deliverable || input.resourceReferences?.[0]?.kind
       state = {
         invocations:intentInvocations,
         intent,
-        toolGroups:preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing']:['canvas','editing']) : [],
+        toolGroups:preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing',...(creativePlan?['reference']:[])]:['canvas','editing']) : creativePlan ? ['canvas','editing','reference'] : [],
         round: 0,
         next: 0,
         receipts: [],
@@ -189,7 +208,8 @@ export function createStudioAgent(ctx, store, studio, queue) {
         // model turn. Persist the dispatch before starting any paid work.
         pending: !role && input.approvalId ? [{id:'approved-operation',name:'studio_execute_approved',arguments:JSON.stringify({approvalId:input.approvalId})}] : [],
         instructionIndex: previous.length + 1,
-        output: intent?.deliverable
+        output: intent?.deliverable || (input.creativeContinuation && creativePlan?.brief.deliverable),
+        ...(input.creativeContinuation && creativePlan && !creativePlan.delivery.assemble && {delivery:true})
       }
       if (scope.recovered) {
         const steps = db
@@ -212,6 +232,8 @@ export function createStudioAgent(ctx, store, studio, queue) {
     }
     const requestContext = createStudioRequestContext(ctx, state, tools, allowed, () => save(runId, lane, state))
     system += '\n工具按需加载：先查看 studio_context 的功能目录，需要详细参数时用 load_tools 加载对应分组；历史缩略后可用 read_history 读取原文。不得因历史缩略而重复提交已有生成任务。'
+    const readCache=new Map()
+    system += '\n重复调用反馈只作为事实核对与重新规划依据，不按调用次数停止任务。工具返回 unchanged_read 时复用原事实；repeated_error/same_result/returned_state 时核对输入、对象与真实变化，换用有依据的方法。historyOffset 指向原始完整回执，可通过 studio_context.read_history 读取。已受理的生成只查询原任务，新增收费仍需确认。'
     const report = (text) => {
       if (!role) queue?.streamReply(projectId, runId, text)
     }
@@ -283,33 +305,51 @@ export function createStudioAgent(ctx, store, studio, queue) {
             .update(JSON.stringify([runId, lane, state.round, index]))
             .digest('hex')
             .slice(0, 32)
-          let result, args
+          let result, args={}
+          const startedAt=new Date().toISOString()
           try {
-            args = JSON.parse(call.arguments || '{}')
+            const parsed=JSON.parse(call.arguments || '{}')
+            if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed))throw studioError('INVALID_ARGUMENT','工具参数必须是 JSON 对象。')
+            args=parsed
             if (!readOnlyTool(call.name, args)) state.usedTools = true
             if (call.name !== 'studio_context') queue?.recordProgress(projectId, runId, {
-              type: 'tool',
+              type: 'tool', callId:id, status:'running', at:startedAt,
               tool: call.name,
               label: progressLabel(call.name,args)
             })
-            result = await invoke(call.name, args, id)
+            const cacheKey=reusableToolRead(call.name,args) && executionOperationKey(call.name,args)
+            const cached=cacheKey && readCache.get(cacheKey)
+            result=cached ? structuredClone(cached) : await invoke(call.name,args,id)
+            if(cacheKey && !result.isError && !cached)readCache.set(cacheKey,structuredClone(result))
           } catch (error) {
             signal.throwIfAborted()
             result = { isError: true, error: classifyStudioError(error, call.name) }
           }
+          const endedAt=new Date().toISOString(),durationMs=Date.parse(endedAt)-Date.parse(startedAt)
+          if(call.name !== 'studio_context')queue?.recordProgress(projectId,runId,{type:'tool',callId:id,status:result.isError ? 'error' : 'done',endedAt,label:progressLabel(call.name,args)})
           const value = result.isError ? classifyStudioError(result.error, call.name) : result.value
+          const feedback=observeExecutionOutcome(state,{name:call.name,args,value,isError:result.isError,callId:id,historyOffset:state.messages.length,readOnly:readOnlyTool(call.name,args || {})})
+          const compact=feedback?.kind === 'unchanged_read' && !['studio_context','studio_request_document'].includes(call.name)
+          const visibleValue=value?.visualEvidence ? Object.fromEntries(Object.entries(value).filter(([key])=>key!=='visualEvidence')) : value
+          const reported=compact ? {unchanged:true,revision:value?.revision || value?.graph?.revision,executionFeedback:feedback}
+            : feedback ? {...(visibleValue && typeof visibleValue === 'object' && !Array.isArray(visibleValue) ? visibleValue : {result:visibleValue}),executionFeedback:feedback} : visibleValue
           state.messages.push(
             createToolResultMessage({
               callId: call.id,
               isError: !!result.isError,
-              content: [block(toolContext(value))]
+              content: [block(toolContext(reported))]
             })
           )
+          if(!result.isError && value?.visualEvidence?.content?.length)state.messages.push({role:'user',content:[block('以下为刚才工具取得的实际画面。证据编号 '+value.evidenceId+'，仅核查以下覆盖范围：'+JSON.stringify(value.coverage)+'。'+(value.limitations || []).join('；')),...value.visualEvidence.content]})
           state.next++
-          if (result.isError) state.lastError = value
+          if (result.isError) {
+            readCache.clear()
+            state.lastError = value
+            if(call.name !== 'studio_context')state.receipts.push({kind:'studio-tool',tool:call.name,callId:id,text:progressLabel(call.name,args),status:'error',durationMs})
+          }
           else {
             if (state.lastError?.target === call.name) delete state.lastError
-            if (call.name !== 'studio_context') state.receipts.push(...receiptRows(call.name, id, result,{...args,canvasId:input.canvasId}))
+            if (call.name !== 'studio_context') state.receipts.push(...receiptRows(call.name, id, result,{...args,canvasId:input.canvasId}).map(row=>row.kind === 'studio-tool' ? {...row,tool:call.name,status:'done',durationMs} : row))
             if (state.output && delivered(state.output, call.name, args, value,state.intent)) state.delivery = true
           }
           save(runId, lane, state)
@@ -357,20 +397,28 @@ export function createStudioAgent(ctx, store, studio, queue) {
           }
           if (studio.repository.getRun(runId)?.status === 'needs_attention')
             return finish(value?.message || '本次工具修复需要处理。', 'needs_attention', [
-              value?.message || '修复次数已达上限'
+              value?.message || '当前操作需要用户处理。'
             ])
         }
-        if (state.round >= maxRounds)
-          return finish('已保留本轮产物和工具记录，创作尚未完成。', 'needs_attention', [
-            '已达到本轮工具调用上限。'
-          ])
-        if(!role && state.delivery && !state.visualReviewAttempted && ['poster','presentation','web'].includes(state.output) && studio.visualEvidence){
+        const boundary=executionBoundary(state)
+        if(boundary === 'checkpoint') {
+          const current=studio.repository.getRun(runId),phase=state.executionProgress
+          studio.repository.updateRun(runId,{checkpoint:{...current.checkpoint,executionSegments:{...current.checkpoint?.executionSegments,[lane]:{segment:phase.segment,round:state.round,lastProgressRound:phase.lastRound}}}})
+          state.messages.push(user('阶段检查点已保存。继续本次用户需求中尚未完成的步骤，沿用已有节点、作品、生成任务编号和最新版本，不重建、不重放成功操作。同类型节点尽量批量读取和修改，已读取的工具参数无需反复查询。'+(input.assemblyOnly?'镜头已完成，用 studio_timeline.deliver 交付真实 MP4；不生成新素材、不创建收费卡。':'节点准备就绪后，调用 studio_generate 一次传入所有已规划的 shots，准备批量收费确认。')))
+          save(runId,lane,state)
+          queue?.recordProgress(projectId,runId,{type:'checkpoint',callId:`segment-${lane}-${phase.segment}`,status:'done',label:'阶段进度已保存，正在继续剩余创作…'})
+          await delay(0,undefined,{signal})
+        }
+        if(!role && state.delivery && !state.visualReviewAttempted && ['poster','presentation','web','image','video'].includes(state.output) && studio.visualEvidence){
           state.visualReviewAttempted=true;save(runId,lane,state)
           const info=await ctx.get('llm').resolveModelInfo?.(route.provider,route.model)
           if(info?.inputModalities?.includes('image')){
             try {
-              const evidence=await studio.visualEvidence(projectId,state.receipts.filter(ref=>ref.resourceId && ref.versionId),signal)
-              if(evidence?.content?.length)state.messages.push({role:'user',content:[block('以下是本轮实际作品截图，检查文字、布局、对比和需求覆盖，必要时局部修复一轮；保持原对象和人工输入。观察范围：'+JSON.stringify(evidence.coverage)),...evidence.content]})
+              const references=[...(input.creativeContinuation ? input.resourceReferences || [] : []),...state.receipts].filter(ref=>ref.resourceId && ref.versionId)
+              const review=await studio.director?.automaticEvidence(projectId,references,binding,signal)
+              const evidence=review?.visualEvidence || await studio.visualEvidence(projectId,references,signal)
+              if(review?.evidenceId)state.visualReviewEvidenceId=review.evidenceId
+              if(evidence?.content?.length)state.messages.push({role:'user',content:[block('以下是本轮实际作品画面，检查需求覆盖、布局、人物与材质，必要时局部修复；保持原对象和人工输入。视频采样帧不能证明完整动作、节奏或同步通过。'+(review?.evidenceId?'证据编号 '+review.evidenceId+'，用 studio_review record 保存问题和未覆盖范围。':'')+'观察范围：'+JSON.stringify(evidence.coverage)),...evidence.content]})
             }catch(error){signal.throwIfAborted();state.messages.push(user('本地截图复核未完成：'+error.message+'。只说明实际验证范围，不声称视觉检查通过。'))}
             save(runId,lane,state)
           }
@@ -384,6 +432,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
               .get('llm')
               .prepareCall({ provider: route.provider, model: route.model, maxTokens: await outputLimit(ctx,route) }, signal)
             const assembled = new BlockAssembler()
+            queue?.recordProgress(projectId,runId,{type:'thinking',callId:'thinking-'+lane+'-'+state.round,status:'running',label:'正在思考下一步…'})
             let live = '',
               lastSent = 0,
               ended = false
@@ -410,7 +459,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
                 }
               }
             }
-            } finally {metric.usage=assembled.usage || null;save(runId,lane,state)}
+            } finally {queue?.recordProgress(projectId,runId,{type:'thinking',callId:'thinking-'+lane+'-'+state.round,status:'done',endedAt:new Date().toISOString(),label:'思考已完成'});metric.usage=assembled.usage || null;save(runId,lane,state)}
             signal.throwIfAborted()
             const reason = assembled.finish
             if (!ended) throw studioError('TRANSPORT', '模型连接提前结束，已保留此前的工具回执。', 502)
@@ -498,11 +547,19 @@ export function createStudioAgent(ctx, store, studio, queue) {
           save(runId,lane,state);continue
         }
         if (!state.pending.length) {
+          const plan=input.assemblyOnly&&studio.director?.forRun(projectId,runId)
+          if(plan&&studio.director.state(plan.id).phase!=='delivered'){
+            const message=state.lastError?.message || '实际成片与制作方案的交付检查尚未完成。'
+            if(state.planCompletionReminded)return finish('成片交付尚未完成。'+message,'needs_attention',[message])
+            state.planCompletionReminded=true
+            state.messages.push(user('交付状态核对：原制作方案尚未到 delivered，不能仅用文字宣告完成。根据真实回执修复剩余步骤：'+message+'。保留已完成视频，核对实际成片和可编辑工程，再用 studio_plan advance 到 delivered；artifacts 只传 [{resourceId,versionId}]。新增生成与收费仍不允许。'))
+            save(runId,lane,state);continue
+          }
           if (state.output && !state.delivery && !role && !state.reminded) {
             state.reminded = true
             state.messages.push(
               user(
-                '交付检查：当前回执没有目标作品或生成确认。用对应作品工具制作网页、海报或 PPT。若用户要求媒体，请读取画布及 revision，创建或复用已规划的生成节点并调用 studio_generate 准备收费确认。若用户仅要规划、任务已完成或确有阻塞，核实实际状态并说明具体依据。'
+                input.assemblyOnly?'交付检查：只有镜头素材尚未交付成片。读取 completedGenerations 中的视频和音频，调用 studio_timeline.deliver 导出实际 MP4 与可编辑时间线。编辑器工具失败时切换本地合成，不重做镜头、不创建收费确认；如有真实素材缺失，说明具体编号。':'交付检查：当前回执没有目标作品或生成确认。用对应作品工具制作网页、海报或 PPT。若用户要求媒体，请读取画布及 revision，创建或复用已规划的生成节点并调用 studio_generate 准备收费确认。若用户仅要规划、任务已完成或确有阻塞，核实实际状态并说明具体依据。'
               )
             )
           } else {
@@ -561,14 +618,14 @@ export function createStudioAgent(ctx, store, studio, queue) {
   }
   const executeTurn = async (input) => {
     const { projectId, threadId, signal, history, ...fields } = input
-    if(input.generationContinuation && studio.canAutoContinue && !studio.canAutoContinue(input)) {
+    if((input.generationContinuation || input.creativeContinuation) && studio.canAutoContinue && !studio.canAutoContinue(input)) {
       const old=studio.repository.getRun(input.turnId)
-      if(old?.projectId===projectId && old.input.generationContinuation && !['completed','cancelled'].includes(old.status)) {
+      if(old?.projectId===projectId && (old.input.generationContinuation || old.input.creativeContinuation) && !['completed','cancelled'].includes(old.status)) {
         if(old.status==='needs_attention')studio.repository.updateRun(old.id,{status:'cancelled'})
         else studio.runtime.cancel(projectId,old.id)
       }
       if(input.turnId)studio.repository.settleQueuedTurn(projectId,input.turnId)
-      throw studioError('CONTINUATION_SUPERSEDED','生成后自动剪辑已取消，请在画布预览或主动打开剪辑。',409)
+      throw studioError('CONTINUATION_SUPERSEDED','原自动续跑已失效或用户发送了新消息，保留已有素材。',409)
     }
     if (!projectId) throw studioError('PROJECT_REQUIRED', '请打开创作项目。', 400)
     const id = input.turnId || randomUUID()
@@ -599,6 +656,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
         })
       }
     }
+    if(!input.parentRunId && result.status==='awaiting_generation' && studio.settleRun)await studio.settleRun(projectId,id)
     return result
   }
   const delegate = (input) => {

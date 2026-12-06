@@ -136,6 +136,9 @@ async function createStagedFixture(t, modelStream) {
   }
 
   const service = new StudioService(ctx, store, desk)
+  // This fixture isolates generation dependencies; its scripted model has no
+  // director planning phase. Production-plan admission is covered separately.
+  service.director = null
   new StudioLegacyTasks(service)
   const files = new StudioCanvasFiles(workspace, { root, read: async () => state })
   service.canvasFiles = files

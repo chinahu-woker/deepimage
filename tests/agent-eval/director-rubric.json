@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "benchmarkId": "director-y2k-mv-45",
+  "prompt": "制作一支45秒Y2K风格的MV，使用提供的实际歌曲与同一人物参考，保留片名REWIND。人物服装和道具前后一致，画面节奏跟随实际音乐变化，标题与字幕可编辑，交付实际MP4和可编辑工程，完成后留在画布预览。",
+  "durationSeconds": 45,
+  "controlledVariables": ["对话模型及版本", "图片模型及版本", "视频模型及版本", "视频生成分辨率和画幅", "同一音轨文件及源区间", "同一人物参考文件及固定版本", "相同生成预算和重试授权"],
+  "requiredEvidence": ["制作方案及版本", "实际音轨分析与时间锚点", "逐镜头目的和音乐关系", "实际提交参数与任务编号", "固定角色与素材引用", "可播放成片及探测结果", "可编辑工程与素材对应关系", "视觉评审的实际画面版本和未覆盖范围"],
+  "workflowChecks": ["确认后直接执行原操作", "同一任务不重复提交或创建确认卡", "缺失或改变的目标在付费前拦截", "后台任务断开后可恢复", "停止和新消息阻止旧方案自动续跑", "局部修改保留其他镜头与人工编辑", "实际成片覆盖45秒", "不自动打开剪辑界面"],
+  "humanRatings": [
+    {"criterion": "镜头目的与视觉叙事", "scale": [1, 5]},
+    {"criterion": "音乐与剪辑节奏的关系", "scale": [1, 5]},
+    {"criterion": "人物、服装、道具与场景连续性", "scale": [1, 5]},
+    {"criterion": "构图、运动、光线与材质可信度", "scale": [1, 5]},
+    {"criterion": "整体风格与用户需求符合程度", "scale": [1, 5]}
+  ],
+  "recordFields": ["delivered", "editable", "modelRounds", "tokens", "versionConflicts", "userClicks", "approvalCount", "duplicateDispatches", "reusedAssets", "locallyRegeneratedSegments", "measuredDuration", "actualCost", "humanRatings"],
+  "measurementPolicy": "真实模型和生成器未运行的指标保持未知；脚本测试只证明执行契约，不代表成片审美质量。不得用不同模型或分辨率的结果直接归因于Agent能力，也不得把视频采样帧当作完整动作与音画同步验证。"
+}

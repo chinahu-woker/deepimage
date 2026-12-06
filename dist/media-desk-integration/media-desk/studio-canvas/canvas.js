@@ -1,19 +1,108 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-D87VqNAT.js";
-import { B as a, Ht as o, tt as s, vn as c } from "./runtime-core.esm-bundler-BCpYRq0v.js";
-import { i as l } from "./runtime-dom.esm-bundler-DJlltg8e.js";
-import { n as u, t as d } from "./workspace-CbMALnqH.js";
-import { N as f, Y as p, o as m } from "./settings-e0IIFTyM.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-CfDsAE3u.js";
+import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { i as u } from "./runtime-dom.esm-bundler-DJlltg8e.js";
+import { n as d, t as f } from "./workspace-CbMALnqH.js";
+import { N as p, Y as m, o as h } from "./settings-e0IIFTyM.js";
 import "./css-D1xJ0yp_.js";
-import { y as h } from "./schemas-UNls66sV.js";
-import { t as g } from "./appearance-CgRX_aW9.js";
+import { y as g } from "./schemas-UNls66sV.js";
+import { t as _ } from "./appearance-CgRX_aW9.js";
+//#region media-desk/canvas/node-tools.ts
+function v(e, t, n, r, i) {
+	let a = l(), s = l(), c = l({});
+	return o([t, n], ([t, n], l, u) => {
+		if (!t || !n) {
+			a.value = void 0;
+			return;
+		}
+		a.value = e;
+		let d = 0, f = () => {
+			d ||= requestAnimationFrame(v);
+		}, p = new ResizeObserver(f);
+		p.observe(e), p.observe(t);
+		let m = e.closest(".md-workspace-canvas")?.querySelector(".md-canvas-project-bar");
+		m && p.observe(m);
+		let h = /* @__PURE__ */ new Set(), g = o([
+			r,
+			i,
+			s
+		], f, {
+			deep: !0,
+			flush: "post"
+		}), _ = new MutationObserver(f);
+		function v() {
+			d = 0;
+			let n = s.value;
+			if (!e.isConnected || !t.isConnected || !n) return;
+			let r = e.getBoundingClientRect(), i = t.getBoundingClientRect();
+			if (!r.width || !r.height) return;
+			c.value = {
+				left: i.left - r.left + "px",
+				top: i.top - r.top + "px",
+				width: i.width + "px",
+				height: i.height + "px"
+			};
+			let a = window.visualViewport, o = Math.max(r.left, a?.offsetLeft || 0) + 8, l = Math.min(r.right, (a?.offsetLeft || 0) + (a?.width || window.innerWidth)) - 8, u = Math.max(r.top, a?.offsetTop || 0) + 8, f = Math.min(r.bottom, (a?.offsetTop || 0) + (a?.height || window.innerHeight)) - 8, g = Array.from(e.querySelectorAll(".vue-flow__panel:is(.canvasMenuPanel,.canvasControlsPanel,.canvasMiniMap)"), (e) => ({
+				box: e.getBoundingClientRect(),
+				top: e.classList.contains("top"),
+				bottom: e.classList.contains("bottom")
+			}));
+			m && g.push({
+				box: m.getBoundingClientRect(),
+				top: !1,
+				bottom: !0
+			});
+			let _ = new Set(n.querySelectorAll(":scope > .floatingSlot"));
+			for (let e of h) _.has(e) || (p.unobserve(e), h.delete(e));
+			let v = [];
+			for (let e of _) {
+				h.has(e) || (h.add(e), p.observe(e)), e.style.maxWidth = Math.max(1, l - o) + "px";
+				let t = e.getBoundingClientRect().width, n = Math.max(o, Math.min(i.left + (i.width - t) / 2, l - t)), r = u, a = f;
+				for (let e of g) !e.box.height || e.box.right + 8 <= n || e.box.left - 8 >= n + t || (e.top && (r = Math.max(r, e.box.bottom + 8)), e.bottom && (a = Math.min(a, e.box.top - 8)));
+				let s = e.classList.contains("topSlot"), c = Math.max(1, a - r - 8), d = Math.max(1, c * (_.size === 1 ? 1 : s ? .32 : .68));
+				e.style.maxHeight = d + "px", e.style.setProperty("--tools-height", d + "px");
+				let m = e.getBoundingClientRect().height, y = s ? i.top - m - 8 : i.bottom + 8;
+				v.push({
+					slot: e,
+					upper: s,
+					x: n,
+					height: m,
+					ceiling: r,
+					floor: a,
+					y: Math.max(r, Math.min(y, a - m))
+				});
+			}
+			let y = v.find((e) => e.upper), b = v.find((e) => !e.upper);
+			y && b && (y.y = Math.max(y.ceiling, Math.min(y.y, b.floor - b.height - 8 - y.height)), b.y = Math.max(b.y, y.y + y.height + 8));
+			for (let e of v) e.slot.style.left = e.x - i.left + "px", e.slot.style.top = e.y - i.top + "px";
+			n.style.visibility = "visible";
+		}
+		let y = o(s, (e) => {
+			_.disconnect(), e && _.observe(e, {
+				childList: !0,
+				subtree: !0
+			}), f();
+		}, {
+			flush: "post",
+			immediate: !0
+		}), b = window.visualViewport;
+		window.addEventListener("resize", f), window.addEventListener("scroll", f, !0), b?.addEventListener("resize", f), b?.addEventListener("scroll", f), f(), u(() => {
+			g(), y(), p.disconnect(), _.disconnect(), cancelAnimationFrame(d), window.removeEventListener("resize", f), window.removeEventListener("scroll", f, !0), b?.removeEventListener("resize", f), b?.removeEventListener("scroll", f), a.value = void 0;
+		});
+	}, { flush: "post" }), {
+		target: a,
+		element: s,
+		style: c
+	};
+}
+//#endregion
 //#region media-desk/src/studio/canvas-tool-policy.js
-var _ = /* @__PURE__ */ new Set(["node:getConfig", "node:getGenerationStatus"]);
-function v(e, t = {}) {
-	return /^(?:get|find)(?=[A-Z])|Snapshot$/.test(e || "") || ["fitCanvas", "switchCanvas"].includes(e) || e === "nodeTools" && _.has(t.name);
+var y = /* @__PURE__ */ new Set(["node:getConfig", "node:getGenerationStatus"]);
+function b(e, t = {}) {
+	return /^(?:get|find)(?=[A-Z])|Snapshot$/.test(e || "") || ["fitCanvas", "switchCanvas"].includes(e) || e === "nodeTools" && y.has(t.name);
 }
 //#endregion
 //#region media-desk/src/studio/generation-source.js
-var y = (e) => Object.fromEntries([
+var x = (e) => Object.fromEntries([
 	"prompt",
 	"inpaintPrompt",
 	"model",
@@ -31,10 +120,10 @@ var y = (e) => Object.fromEntries([
 	"sound",
 	"inpaint"
 ].filter((t) => t in (e?.data || {})).map((t) => [t, e.data[t]]));
-function b(e) {
-	return Array.isArray(e) ? e.map(b) : e && typeof e == "object" ? Object.fromEntries(Object.keys(e).sort().map((t) => [t, b(e[t])])) : e;
+function S(e) {
+	return Array.isArray(e) ? e.map(S) : e && typeof e == "object" ? Object.fromEntries(Object.keys(e).sort().map((t) => [t, S(e[t])])) : e;
 }
-function x(e, t) {
+function C(e, t) {
 	let n = e.nodes?.find((e) => e.id === t);
 	if (!n) return null;
 	let r = (e.edges || []).filter((e) => e.target === t).map((t) => ({
@@ -44,15 +133,15 @@ function x(e, t) {
 		targetHandle: t.targetHandle,
 		output: e.nodes.find((e) => e.id === t.source)?.data?.outputs?.[t.sourceHandle]
 	}));
-	return JSON.stringify(b({
+	return JSON.stringify(S({
 		nodeId: t,
 		type: n.type,
-		input: y(n),
+		input: x(n),
 		incoming: r
 	}));
 }
-function S(e, t, n) {
-	let r = x(e, t);
+function w(e, t, n) {
+	let r = C(e, t);
 	if (!r) throw Error("NODE_NOT_FOUND: 生成节点已不存在。");
 	if (typeof n != "string" || r !== n) throw Error("REVISION_CONFLICT: 当前镜头的生成参数或参考素材已修改，请重新读取本镜头后继续。");
 	let i = e.nodes.find((e) => e.id === t)?.data?.mediaTask;
@@ -60,66 +149,66 @@ function S(e, t, n) {
 }
 //#endregion
 //#region media-desk/canvas/entry.ts
-var C;
-async function w(_, y) {
-	C = y, p(y.projectId, y.directory);
-	let b = c(!0), x = c(), w = l({ render: () => a(i, {
-		ref: x,
-		active: b.value,
+var T;
+async function E(l, y) {
+	T = y, m(y.projectId, y.directory);
+	let x = c(!0), S = c(), C = u({ render: () => a(i, {
+		ref: S,
+		active: x.value,
 		settingsVisible: !1
 	}) });
-	w.provide("canvasOverlayTarget", _), w.provide("studioMeasureWeb", async (e, t) => {
+	C.provide("canvasOverlayTarget", l), C.provide("studioPositionNodeTools", v.bind(void 0, l)), C.provide("studioMeasureWeb", async (e, t) => {
 		let { webViewport: n } = await import("./web-viewport-tryGH7ui.js");
 		return n({ html: e }, t);
-	}), w.provide("studioWebPreview", e), w.provide("studioWebViewportPicker", r), w.provide("studioArtworkToolbar", n), w.provide("studioArtworkContext", {
+	}), C.provide("studioWebPreview", e), C.provide("studioWebViewportPicker", r), C.provide("studioArtworkToolbar", n), C.provide("studioArtworkContext", {
 		projectId: y.projectId,
 		connectionId: y.connectionId,
-		canvasId: () => x.value?.canvasId,
-		focusNode: (e, t) => x.value?.focusDocumentNode(y.directory, e, t, !1),
-		flush: () => x.value?.flushSave()
+		canvasId: () => S.value?.canvasId,
+		focusNode: (e, t) => S.value?.focusDocumentNode(y.directory, e, t, !1),
+		flush: () => S.value?.flushSave()
 	});
-	let T = u();
-	w.use(T);
-	let E = d(T);
-	E.project = {
+	let E = d();
+	C.use(E);
+	let D = f(E);
+	D.project = {
 		directory: y.directory,
 		name: "创作项目",
 		lastOpenedAt: Date.now()
-	}, await m(), w.mount(_);
+	}, await h(), C.mount(l);
 	try {
-		await s(), y.canvasId && await x.value?.activateCanvas(y.canvasId);
+		await s(), y.canvasId && await S.value?.activateCanvas(y.canvasId);
 	} catch (e) {
-		throw w.unmount(), C === y && (C = void 0), e;
+		throw C.unmount(), T === y && (T = void 0), e;
 	}
-	let D = () => ({
+	let O = () => ({
 		directory: y.directory,
-		canvasId: x.value?.canvasId || "",
-		ready: !!x.value?.canvasReady,
-		active: b.value,
+		canvasId: S.value?.canvasId || "",
+		ready: !!S.value?.canvasReady,
+		active: x.value,
 		panel: "canvas"
-	}), O = o(() => [
-		x.value?.canvasId,
-		x.value?.canvasReady,
-		b.value
-	], () => y.onState?.(D()), { flush: "post" }), k = window.setInterval(() => y.onState?.(D()), 9e4), A = (e) => {
+	}), k = o(() => [
+		S.value?.canvasId,
+		S.value?.canvasReady,
+		x.value
+	], () => y.onState?.(O()), { flush: "post" }), A = window.setInterval(() => y.onState?.(O()), 9e4), j = (e) => {
 		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		let t = e.target?.closest?.(".contentCard, .groupNode");
 		if (!t) return;
 		let n = t.getBoundingClientRect();
 		t.style.setProperty("--spot-x", `${e.clientX - n.left}px`), t.style.setProperty("--spot-y", `${e.clientY - n.top}px`);
 	};
-	return _.addEventListener("pointermove", A, { passive: !0 }), {
-		state: D,
+	return l.addEventListener("pointermove", j, { passive: !0 }), {
+		state: O,
 		async openTask(e, t, n) {
-			let r = x.value;
+			let r = S.value;
 			if (!r) throw Error("画布尚未就绪。");
 			r.canvasId !== e && (await r.flushSave(), await r.activateCanvas(e, n)), n.throwIfAborted(), t && await r.focusDocumentNode(y.directory, e, t, !1);
 		},
 		setActive(e) {
-			b.value = e, e && (C = y, p(y.projectId));
+			x.value = e, e && (T = y, m(y.projectId));
 		},
 		appearance(e) {
-			g.value = e;
+			_.value = e;
 			let t = e.palette || {}, n = {
 				"--el-bg-color": "background",
 				"--el-bg-color-page": "background",
@@ -137,39 +226,39 @@ async function w(_, y) {
 				"--el-color-primary": "accent",
 				"--el-color-danger": "danger"
 			};
-			_.dataset.theme = e.theme;
-			for (let [e, r] of Object.entries(n)) if (t[r]) for (let n of [_, document.documentElement]) n.style.getPropertyValue(e) !== t[r] && n.style.setProperty(e, t[r]);
-			_.style.setProperty("--el-border-radius-base", `${e.radius || 8}px`);
-			for (let n of [_, document.documentElement]) {
+			l.dataset.theme = e.theme;
+			for (let [e, r] of Object.entries(n)) if (t[r]) for (let n of [l, document.documentElement]) n.style.getPropertyValue(e) !== t[r] && n.style.setProperty(e, t[r]);
+			l.style.setProperty("--el-border-radius-base", `${e.radius || 8}px`);
+			for (let n of [l, document.documentElement]) {
 				let r = t.active || t.hover, i = e.theme === "dark" ? "#151517aa" : "#ffffffaa";
 				n.style.getPropertyValue("--el-fill-color-dark") !== r && n.style.setProperty("--el-fill-color-dark", r), n.style.getPropertyValue("--el-mask-color-extra-light") !== i && n.style.setProperty("--el-mask-color-extra-light", i);
 			}
-			_.style.fontFamily = e.fontFamily || "inherit", _.style.colorScheme = e.theme;
+			l.style.fontFamily = e.fontFamily || "inherit", l.style.colorScheme = e.theme;
 		},
 		async call(e, n = {}, r, i = new AbortController().signal) {
-			if (i.throwIfAborted(), e === "studio:flush") return await x.value?.flushSave(), await x.value?.flushGroupEditor(), { saved: !0 };
-			if (e === "studio:reload") return n.discardPending || await x.value?.flushSave(), {
+			if (i.throwIfAborted(), e === "studio:flush") return await S.value?.flushSave(), await S.value?.flushGroupEditor(), { saved: !0 };
+			if (e === "studio:reload") return n.discardPending || await S.value?.flushSave(), {
 				reload: !0,
 				discardPending: !!n.discardPending,
-				canvasId: x.value?.canvasId
+				canvasId: S.value?.canvasId
 			};
-			if (!x.value?.canvasReady) for (let e = 0; e < 200 && !x.value?.canvasReady; e++) i.throwIfAborted(), await new Promise((e) => setTimeout(e, 50));
-			r && x.value?.canvasId !== r && await x.value?.activateCanvas(r, i), i.throwIfAborted();
-			let a = x.value?.getCanvasContext();
+			if (!S.value?.canvasReady) for (let e = 0; e < 200 && !S.value?.canvasReady; e++) i.throwIfAborted(), await new Promise((e) => setTimeout(e, 50));
+			r && S.value?.canvasId !== r && await S.value?.activateCanvas(r, i), i.throwIfAborted();
+			let a = S.value?.getCanvasContext();
 			if (!a) throw Error("画布尚未就绪。");
-			let o = x.value?.canvasId, s = () => {
-				if (i.throwIfAborted(), !x.value?.canvasReady || x.value?.canvasId !== o || a.id !== o) throw Error("CANVAS_CHANGED: 当前画布已切换，原操作未继续，请回到原画布后重试。");
+			let o = S.value?.canvasId, s = () => {
+				if (i.throwIfAborted(), !S.value?.canvasReady || S.value?.canvasId !== o || a.id !== o) throw Error("CANVAS_CHANGED: 当前画布已切换，原操作未继续，请回到原画布后重试。");
 			};
-			if (e === "studio:describe") return { tools: f.filter((e) => !Array.isArray(n.names) || n.names.includes(e.name)).map((e) => ({
+			if (e === "studio:describe") return { tools: p.filter((e) => !Array.isArray(n.names) || n.names.includes(e.name)).map((e) => ({
 				name: e.name,
 				description: e.description,
-				parameters: h(e.parameters, {
+				parameters: g(e.parameters, {
 					io: "input",
 					unrepresentable: "any"
 				})
 			})) };
 			if (e === "studio:recover-generations") {
-				let e = Array.isArray(n.nodeIds) ? new Set(n.nodeIds.map(String)) : null, t = x.value.studioRead(), r = [];
+				let e = Array.isArray(n.nodeIds) ? new Set(n.nodeIds.map(String)) : null, t = S.value.studioRead(), r = [];
 				for (let n of t.nodes) {
 					if (e && !e.has(n.id)) continue;
 					let t = n.data?.mediaTask;
@@ -193,58 +282,67 @@ async function w(_, y) {
 						}
 					}
 				}
-				return s(), await x.value?.flushSave(), {
+				return s(), await S.value?.flushSave(), {
 					pending: r.some((e) => e.pendingRecovery || e.details?.pendingRecovery),
 					results: r
 				};
 			}
-			if (e === "studio:read") return await x.value?.flushSave(), s(), x.value.studioRead();
+			if (e === "studio:read") return await S.value?.flushSave(), s(), S.value.studioRead();
 			if (e === "studio:prepare-generation") {
-				await x.value?.flushSave(), s();
-				let e = x.value.studioRead(), t = String(n.nodeId || "");
-				S(e, t, n.source);
-				let r = e.nodes.find((e) => e.id === t), o = {
+				await S.value?.flushSave(), s();
+				let e = S.value.studioRead(), t = String(n.nodeId || ""), r = e.nodes.find((e) => e.id === t), o = !!(n.settledTaskId && r?.data?.mediaTask?.taskId === n.settledTaskId);
+				o && (r.data = {
+					...r.data,
+					mediaTask: {
+						...r.data.mediaTask,
+						state: "failed"
+					}
+				}), w(e, t, n.source);
+				let c = {
 					"remote-imageGenerationNode": "node:generateImage",
 					"remote-videoGenerationNode": "node:generateVideo",
 					"remote-audioGenerationNode": "node:generateAudio"
 				}[r.type];
-				if (!o) throw Error("INVALID_NODE: 请选择媒体生成节点。");
+				if (!c) throw Error("INVALID_NODE: 请选择媒体生成节点。");
 				if (typeof n.model != "string") throw Error("MODEL_UNAVAILABLE: 请重新选择生成模型。");
-				r.data?.model !== n.model && (await x.value.studioApply([{
+				(r.data?.model !== n.model || o) && (await S.value.studioApply([{
 					op: "update_node",
 					nodeId: t,
-					data: { model: n.model }
-				}], e.revision), await x.value?.flushSave(), s());
-				let c = await a.call({
+					data: {
+						model: n.model,
+						...o ? { mediaTask: r.data.mediaTask } : {}
+					}
+				}], e.revision), await S.value?.flushSave(), s());
+				let l = await a.call({
 					name: "nodeTools",
 					args: {
 						nodeId: t,
-						name: o,
+						name: c,
 						args: { requestId: n.requestId }
 					}
 				}, i);
-				return await x.value?.flushSave(), c;
+				return await S.value?.flushSave(), l;
 			}
 			if (e === "studio:apply") {
-				let e = await x.value.studioApply(n.ops, n.baseRevision);
-				return await x.value?.flushSave(), {
+				let e = await S.value.studioApply(n.ops, n.baseRevision);
+				return await S.value?.flushSave(), {
 					...e,
-					graph: x.value.studioRead()
+					graph: S.value.studioRead()
 				};
 			}
 			if (e === "studio:checked") {
-				if (!t(n.baseRevision, x.value.studioRead().revision)) throw Error("REVISION_CONFLICT: 画布已被修改，请重新读取后重算本次改动。");
-				let e = await x.value.studioChecked(() => a.call({
+				if (!t(n.baseRevision, S.value.studioRead().revision)) throw Error("REVISION_CONFLICT: 画布已被修改，请重新读取后重算本次改动。");
+				let e = await S.value.studioChecked(() => a.call({
 					name: n.name,
 					args: n.args || {}
 				}, i), n.baseRevision);
-				return i.throwIfAborted(), await x.value?.flushSave(), {
+				return i.throwIfAborted(), await S.value?.flushSave(), {
 					...e,
-					revision: x.value.studioRead().revision
+					revision: S.value.studioRead().revision
 				};
 			}
 			if (e === "studio:documents") {
-				let e = x.value.studioRead(), t = [], r = [], i = [], a = [];
+				let e = S.value.studioRead(), t = [], r = [], i = [], a = [];
 				for (let [r, i] of (n.documents || []).entries()) {
 					if (i.canvasId && i.canvasId !== e.canvasId) continue;
 					let n = e.nodes.find((e) => e.type === "studio-document" && (i.nodeId ? e.id === i.nodeId : e.data?.studioDocumentId === i.id));
@@ -329,7 +427,7 @@ async function w(_, y) {
 						canvasId: e.canvasId
 					});
 				}
-				return a.length && await x.value.studioApply(a, e.revision), await x.value?.flushSave(), {
+				return a.length && await S.value.studioApply(a, e.revision), await S.value?.flushSave(), {
 					bindings: t,
 					compositionBindings: r,
 					webBindings: i
@@ -339,20 +437,20 @@ async function w(_, y) {
 				name: e,
 				args: n
 			}, i);
-			return v(e, n) ? {
+			return b(e, n) ? {
 				...c,
-				revision: x.value.studioRead().revision
+				revision: S.value.studioRead().revision
 			} : c;
 		},
 		async dispose(e = !0) {
-			_.removeEventListener("pointermove", A), window.clearInterval(k), O();
+			l.removeEventListener("pointermove", j), window.clearInterval(A), k();
 			try {
-				e ? await x.value?.flushSave() : x.value?.cancelSave();
+				e ? await S.value?.flushSave() : S.value?.cancelSave();
 			} finally {
-				w.unmount(), C === y && (C = void 0);
+				C.unmount(), T === y && (T = void 0);
 			}
 		}
 	};
 }
 //#endregion
-export { w as mountCanvas };
+export { E as mountCanvas };

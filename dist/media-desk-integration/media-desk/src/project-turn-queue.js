@@ -114,7 +114,9 @@ export class ProjectTurnQueue {
     const active = this.findJob(projectId, turnId, true)
     if (!active) return
     const steps = active.steps ||= []
-    steps.push({ at: new Date().toISOString(), ...event })
+    const previous=event.callId && steps.find(row=>row.callId === event.callId)
+    if(previous)Object.assign(previous,event)
+    else steps.push({ at: new Date().toISOString(), ...event })
     if (steps.length > 24) steps.splice(0, steps.length - 24)
     this.notify(projectId, active.body.threadId)
   }

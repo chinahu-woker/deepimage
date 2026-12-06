@@ -151,7 +151,7 @@ export class StudioRepository {
   createRun(projectId, input) {
     const id = input.turnId || randomUUID()
     const hash = fingerprint({message:input.message,threadId:input.threadId || 'main',canvasId:input.canvasId,selectedNodeIds:input.selectedNodeIds,
-      elementSelection:input.elementSelection,selection:input.selection && {provider:input.selection.provider,model:input.selection.model},mediaSelection:input.mediaSelection,timeline:input.timeline,
+      elementSelection:input.elementSelection,selection:input.selection && {provider:input.selection.provider,model:input.selection.model},mediaSelection:input.mediaSelection,mediaCandidates:input.mediaCandidates,timeline:input.timeline,
       materials:input.materials?.map(row => ({id:row.id,versionId:row.versionId})),displayMessage:input.displayMessage})
     const old = this.getRun(id)
     if (old) {
@@ -257,6 +257,9 @@ export class StudioRepository {
   }
 
   settleApproval(projectId, id, receipt, status = 'completed') {
+    // Canvas-button and migrated jobs have no Agent fee confirmation. They
+    // still need recovery, but must not bind undefined as an approval ID.
+    if (!id) return
     this.db.prepare('UPDATE studio_approvals SET status=?,receipt_json=?,updated_at=? WHERE id=? AND project_id=?').run(status,json(receipt),now(),id,projectId)
     this.event(projectId,'approval.changed',{ approval: this.approval(projectId,id) })
   }

@@ -1,4 +1,6 @@
 import test from 'node:test'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -31,7 +33,8 @@ test('later shots submit, poll, return files and resume the original task', asyn
   const runner = new VideoRunner({ store, settings, adapter })
   const bridge = new Toonflow(root, { store, video: runner, settings })
   await bridge.startBroker()
-  const request = (path, body) => fetch(`${bridge.brokerUrl}${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${bridge.brokerToken}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
+  const server=createServer(bridge.handleMediaRequest);server.listen(0,'127.0.0.1');await once(server,'listening')
+  const request = (path, body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
   try {
     const item = data.items[0]
     item.materials = Array.from({ length: 37 }, (_, i) => ({ kind: 'video', src: 'media-desk/files/clip-' + i + '.mp4' }))
@@ -86,8 +89,9 @@ test('later shots submit, poll, return files and resume the original task', asyn
     assert.equal(submitted.length, 3)
     assert.equal((await readFile(join(filesDir, shot.video.src.split('/').at(-1)))).toString(), 'video-result')
   } finally {
-    runner.stop()
-    await new Promise(resolve => bridge.broker.close(resolve))
+    await runner.stop()
+    await bridge.canvasVideo?.stop()
+    await new Promise(resolve => server.close(resolve))
   }
 })
 
@@ -95,6 +99,7 @@ test('the canvas generation entry addresses later nodes and rejects out-of-range
   const shots = Array.from({ length: MAX_STORYBOARD_SHOTS }, () => ({ seconds: 5, prompt: 'test prompt' }))
   const project = { ratio: '9:16', shots, toonflow: { directory: '/tmp/test', canvasId: 'canvas', shots: Object.fromEntries(shots.map((_, i) => [i, `node-${i}`])) } }
   const bridge = new Toonflow('/tmp', { store: { read: async () => ({ items: [{ id: 'test', title: 'test', videoProject: project }] }) } })
+  bridge.canvasTarget=async()=>({projectId:'test',directory:'/tmp/test',canvasId:'canvas',connectionId:'connection'})
   let targetIndex = 0
   bridge.ready = { port: 1234 }
   bridge.call = async (name, args) => {

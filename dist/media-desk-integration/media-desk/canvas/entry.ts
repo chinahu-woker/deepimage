@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import WebPreview from './WebPreview.vue'
 import WebViewportPicker from './WebViewportPicker.vue'
 import ArtifactToolbar from './ArtifactToolbar.vue'
+import {positionNodeTools} from './node-tools'
 import { activateProject } from './transport'
 import CanvasHost from '@canvas/pages/workspace/panels/canvas/canvasHost.vue'
 import { useWorkspaceStore } from '@canvas/stores/workspace'
@@ -25,6 +26,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   const panel=ref<InstanceType<typeof CanvasHost>>()
   const app=createApp({render:() => h(CanvasHost,{ref:panel,active:active.value,settingsVisible:false})})
   app.provide('canvasOverlayTarget',element)
+  app.provide('studioPositionNodeTools',positionNodeTools.bind(undefined,element))
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
     const {webViewport}=await import('../src/studio/web-viewport.js')
     return webViewport({html},fallback)
@@ -125,13 +127,15 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
         assertCanvas()
         const graph=(panel.value as any).studioRead()
         const nodeId=String(args.nodeId || '')
-        assertGenerationSource(graph,nodeId,args.source)
         const node=graph.nodes.find((row:any)=>row.id === nodeId)
+        const settled=Boolean(args.settledTaskId && node?.data?.mediaTask?.taskId === args.settledTaskId)
+        if(settled)node.data={...node.data,mediaTask:{...node.data.mediaTask,state:'failed'}}
+        assertGenerationSource(graph,nodeId,args.source)
         const tool=({'remote-imageGenerationNode':'node:generateImage','remote-videoGenerationNode':'node:generateVideo','remote-audioGenerationNode':'node:generateAudio'} as Record<string,string>)[node.type]
         if(!tool)throw new Error('INVALID_NODE: 请选择媒体生成节点。')
         if(typeof args.model !== 'string')throw new Error('MODEL_UNAVAILABLE: 请重新选择生成模型。')
-        if(node.data?.model !== args.model) {
-          await (panel.value as any).studioApply([{op:'update_node',nodeId,data:{model:args.model}}],graph.revision)
+        if(node.data?.model !== args.model || settled) {
+          await (panel.value as any).studioApply([{op:'update_node',nodeId,data:{model:args.model,...(settled ? {mediaTask:node.data.mediaTask} : {})}}],graph.revision)
           await panel.value?.flushSave()
           assertCanvas()
         }

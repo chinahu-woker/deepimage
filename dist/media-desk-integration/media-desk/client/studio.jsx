@@ -1,3 +1,4 @@
+import { generationJobsForThread } from './agent-activity.jsx'
 import { Loading } from './loading.jsx'
 import { ChatDivider } from './chat-divider.jsx'
 import { ProjectOverlays } from './studio/ProjectOverlays.jsx'
@@ -744,6 +745,7 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
       {foreground && <aside id={`md-canvas-agent-${item.id}`} className="md-canvas-agent" aria-label="画布创作助手" hidden={!chatOpen}>
         <ChatDivider />
         <ChatPanel key={chatKey(item.id, threadId)} threadId={threadId} itemId={item.id} creative canvasBound planning={planning} defaultModel={model}
+          generationJobs={generationJobsForThread(studioProject.project,threadId || 'main')}
           approvalKey={approvalKey+':'+chatOpen}
           approvalContent={<ApprovalCards approvals={approvals} project={studioProject.project} decisions={studioProject.decisions}
             onBatch={(rows,accepted)=>studioProject.decideBatch(rows,accepted,()=>canvas.current?.flush())}

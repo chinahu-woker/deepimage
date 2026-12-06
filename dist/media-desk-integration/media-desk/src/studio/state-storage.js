@@ -22,7 +22,10 @@ export class StudioStateStorage {
       state.items = this.db.prepare('SELECT data_json FROM studio_item_state ORDER BY rowid').all().map(row => JSON.parse(row.data_json))
       const messages = this.db.prepare('SELECT * FROM chat_messages WHERE project_id IN (SELECT id FROM studio_item_state) ORDER BY created_at,id').all()
       this.loadedMessages = new Map(messages.map(row => [row.id,row]))
-      const projectMessages = messages.map(row => ({ ...JSON.parse(row.meta_json || '{}'), id:row.id, role:row.role,text:row.text,itemId:row.project_id,threadId:row.thread_id,turnId:row.turn_id || undefined }))
+      const projectMessages = messages.map(row => {
+        const meta=JSON.parse(row.meta_json || '{}')
+        return { ...meta, id:row.id, role:row.role,...(!meta.taskRecord && {text:row.text}),itemId:row.project_id,threadId:row.thread_id,turnId:row.turn_id || undefined }
+      })
       state.chat = [...(state.chat || []), ...projectMessages].sort((a,b) => (a.studioOrder ?? 0) - (b.studioOrder ?? 0))
       for (const message of state.chat) delete message.studioOrder
       return migrate(state)

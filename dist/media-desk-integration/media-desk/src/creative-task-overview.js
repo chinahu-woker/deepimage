@@ -164,7 +164,7 @@ async function directRows(item,messages,readGenerations,add,turns) {
     const saved = current || generation
     if (!saved.status) continue
     add(answer,{
-      id:answer.id,canvasTaskId:requestId,canvasId:generation.canvasId,kind:({workflow:'workflowNode',video:'videoNode',image:'imageNode',audio:'audioNode'})[generation.kind],
+      id:answer.id,canvasTaskId:generation.requestId,canvasId:generation.canvasId,kind:({workflow:'workflowNode',video:'videoNode',image:'imageNode',audio:'audioNode'})[generation.kind],
       title:turns.get(JSON.stringify([answer.threadId || 'main',answer.turnId]))?.slice(0,100),
       ...statusSummary([saved]),...(saved.status === 'waiting' && saved.error && {error:text(saved.error)}),
     })

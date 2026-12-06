@@ -1,4 +1,7 @@
-import { continuationAllowed } from './auto-continuation.js'
+import { studioAgentContext } from './agent-context.js'
+import { StudioCreativeDirector } from './creative-director.js'
+import { prepareModelAlternative, assertModelCandidate, assertNoUnresolvedGeneration, analysisRequestIdentity } from './model-alternatives.js'
+import { continuationAllowed,queueVideoAssembly } from './auto-continuation.js'
 import { activeGenerationNodeIds, hasEdgeOutput, partitionGenerationShots } from './generation-dependencies.js'
 import {abandonFailedCanvasTasks} from './canvas-task-queue.js'
 import {StudioGenerationDelivery} from './generation-delivery.js'
@@ -57,6 +60,7 @@ export class StudioService {
     this.objects=new StudioObjects(this)
     this.web=new StudioWebDocuments(this)
     this.team=new StudioCreativeTeam(this)
+    this.director=new StudioCreativeDirector(this)
   }
 
   async project(projectId) {
@@ -77,8 +81,18 @@ export class StudioService {
       assets:this.workspace.listAssets(projectId),resources,artifacts,compositions:this.objects.compositions(projectId),webDocuments:this.web.list(projectId),delegations:this.team.list(projectId),jobs,workflowJobs:item.workflowRuns || [],timelines,motionJobs:this.motion.list(projectId)}
   }
 
-  async toolBinding(projectId, tool, args,agent) {
+  async toolBinding(projectId, tool, args,agent,executionScope) {
     args=this.desk.bindMediaTool?.(tool,args,agent) || args
+    let analysisIdentity
+    if(tool === 'studio_analysis') {
+      if(['ocr','asr'].includes(args.category) && (typeof args.args?.materialId !== 'string' || !args.args.materialId))throw studioError('INVALID_ARGUMENT','请明确指定本次分析的素材编号。',400)
+      const scope=executionScope || studioAgentContext(agent)
+      assertModelCandidate(this,scope?.runId,args.category,args.model)
+      if(this.desk.activeCatalog?.()?.modelDetails?.[args.model]?.category !== args.category)throw studioError('MODEL_UNAVAILABLE','分析模型不可用，请重新选择。',409)
+      analysisIdentity=analysisRequestIdentity(args.category,args.args,this.desk.activeCatalog?.()?.id)
+      const unresolved=this.repository.approvals(projectId).find(row=>row.id !== scope?.approvedId && row.binding.analysisIdentity === analysisIdentity && ['submitting','unknown'].includes(row.status))
+      if(unresolved)throw studioError('SUBMISSION_UNCERTAIN','原分析请求的结果尚未确认，请先核对，不能切换模型重复提交。',409)
+    }
     const {item} = await this.project(projectId)
     // Conversation changes do not invalidate approval; creative source changes do.
     const source = {script:item.drafts,storyboard:item.videoProject,materials:item.materials,memory:item.creativeMemory,
@@ -105,7 +119,7 @@ export class StudioService {
       const route=await visionRoute(this.ctx,agent.session.requestContext?.() || agent.options)
       analysis={attachmentId:attachment.attachmentId,sourceHash:await digestVideo(path),route,configurationEpoch:this.modelConfigurationEpoch}
     }
-    return {type:'harness-tool',tool,args,accountId:String(this.desk.activeCatalog?.()?.id || ''),configuration,inputRevision:fingerprint(review ? {review} : {source,analysis}),workflow,analysis,review,...(args.provider && {modelId:args.provider}),...(analysis?.route && {modelId:analysis.route.provider+'/'+analysis.route.model}),...(review && {modelId:review.model.provider+'/'+review.model.model,prompt:args.objective})}
+    return {type:'harness-tool',tool,args,...(analysisIdentity && {analysisIdentity}),accountId:String(this.desk.activeCatalog?.()?.id || ''),configuration,inputRevision:fingerprint(review ? {review} : {source,analysis}),workflow,analysis,review,...(args.provider && {modelId:args.provider}),...(tool === 'studio_analysis' && {modelId:args.model}),...(analysis?.route && {modelId:analysis.route.provider+'/'+analysis.route.model}),...(review && {modelId:review.model.provider+'/'+review.model.model,prompt:args.objective})}
   }
 
   async checkConfiguration(binding) {
@@ -118,7 +132,19 @@ export class StudioService {
   async executionState(projectId,runId) {
     const state=await this.legacy.read(),item=state.items.find(row=>row.id === projectId)
     const native=this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE project_id=? AND json_extract(request_json,'$.runId')=?").all(projectId,runId).map(row=>this.workspace.getJob(row.id))
-    const jobs=[...native,...(item?.workflowRuns || []).filter(row=>row.studioRunId === runId),...this.motion.list(projectId).filter(row=>row.runId === runId)]
+    const replaced=job=>{
+      const seen=new Set()
+      while(job?.request.alternativeApprovalId && !seen.has(job.id)) {
+        seen.add(job.id)
+        const id=job.request.alternativeApprovalId,approval=this.repository.approval(projectId,id)
+        if(!approval || ['rejected','cancelled','stale'].includes(approval.status))return false
+        if(approval.status !== 'failed')return true
+        job=native.find(row=>row.request.approvalId === id)
+      }
+      return false
+    }
+    const effective=native.filter(job=>!replaced(job))
+    const jobs=[...effective,...(item?.workflowRuns || []).filter(row=>row.studioRunId === runId),...this.motion.list(projectId).filter(row=>row.runId === runId)]
     return {failed:jobs.filter(row=>['failed','unknown','needs_attention','cancelled'].includes(row.status)),pending:this.deliveries.pending(native.map(row=>row.id)) || jobs.some(row=>['awaiting_approval','submitting','processing','waiting','queued','running','rendering','repairing','checking'].includes(row.status))}
   }
 
@@ -204,12 +230,22 @@ export class StudioService {
     }
     const refreshed=this.repository.getRun(runId) || run
     if (refreshed.checkpoint?.generationIssues?.length) return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:refreshed.checkpoint.generationIssues.map(row=>row.message).join('；')}})
+    if(refreshed.checkpoint?.assemblyRunId){
+      const assembly=this.repository.getRun(refreshed.checkpoint.assemblyRunId)
+      return this.repository.updateRun(runId,{status:assembly?.status==='completed'?'completed':['needs_attention','cancelled'].includes(assembly?.status)?'needs_attention':'awaiting_generation',error:assembly?.error||null})
+    }
     if((refreshed.status === 'needs_attention' && !checkpoint.followupRunId) || this.runtime.active.has(runId) || refreshed.status === 'queued')return
-    const refs=this.workspace.listJobs(projectId).filter(job=>job.request.runId===runId&&job.outputAssetId).map(job=>({assetId:job.outputAssetId,nodeId:job.nodeId}))
+    const jobs=this.workspace.generationJobsForRun?.(projectId,runId)||this.workspace.listJobs(projectId).filter(job=>job.request.runId===runId)
+    const refs=jobs.filter(job=>job.outputAssetId).map(job=>({assetId:job.outputAssetId,nodeId:job.nodeId}))
     const inspection=refs.length ? await this.inspect(projectId,{targets:refs}) : {ok:true,issues:[],checked:[]}
     if(this.repository.getRun(runId)?.status === 'cancelled')return
     const settled=this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...refreshed.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
-    return settled
+    if(inspection.ok) {
+      const plan=this.director?.forRun(projectId,runId)
+      if(plan)await this.director.continueAfterGeneration(projectId,runId)
+      else queueVideoAssembly(this,settled,jobs)
+    }
+    return this.repository.getRun(runId)
   }
 
   async advanceDeferredGenerations(projectId,runId,checkpoint={}) {
@@ -541,7 +577,7 @@ export class StudioService {
 
   async visualEvidence(projectId,references,signal) {
     const unique=[...new Map(references.map(ref=>[ref.resourceId,ref])).values()].slice(-2)
-    const refs=unique.map(ref=>this.objects.reference(projectId,ref.resourceId,ref.versionId)).filter(ref=>['poster','presentation','web'].includes(ref.kind))
+    const refs=unique.map(ref=>this.objects.reference(projectId,ref.resourceId,ref.versionId)).filter(ref=>['poster','presentation','web','image','video'].includes(ref.kind))
     if(!refs.length)return {content:[],coverage:[]}
     const pageIds=refs.flatMap(ref=>this.objects.read(projectId,ref.resourceId,ref.versionId).snapshot.content?.pages?.map(page=>page.id) || []).slice(0,6)
     return this.team.evidence(projectId,refs,{pageIds},signal)
@@ -629,6 +665,14 @@ export class StudioService {
   }
 
   async generate(projectId,input) {
+    const run=input.runId && this.repository.getRun(input.runId),plan=run && this.director?.forRun(projectId,run.id)
+    const graph=plan ? await this.readCanvas(projectId,input.canvasId,undefined,input.connectionId) : null
+    const preflight=plan ? await this.director.assertGeneration(projectId,[{nodeId:input.nodeId,modelId:input.modelId}],{runId:run.id,input:run.input},graph) : null
+    const approval=await StudioService.prototype.prepareGeneration.call(this,projectId,input)
+    return preflight ? this.director.bindApproval(projectId,approval,preflight) : approval
+  }
+
+  async prepareGeneration(projectId,input) {
     await this.project(projectId)
     const node = this.workspace.getNode(input.nodeId)
     if(!node) {
@@ -637,14 +681,18 @@ export class StudioService {
       const kind={'remote-imageGenerationNode':'image','remote-videoGenerationNode':'video','remote-audioGenerationNode':'audio'}[native?.type]
       if(!native || !kind)throw studioError('NODE_NOT_FOUND','请选择当前画布的媒体生成节点。',404)
       const previous=native.data?.mediaTask
-      if(previous && !['failed','cancelled'].includes(previous.state) && (previous.state !== 'succeeded' || !previous.applied))throw studioError('TASK_UNRESOLVED','此节点已有未决任务，请先核对原任务，不重复提交。',409)
+      const stored=previous?.taskId && this.canvasApi.job(projectId,previous.taskId)
+      const settledTaskId=stored && ['failed','cancelled'].includes(stored.status) ? previous.taskId : undefined
+      assertNoUnresolvedGeneration(this,projectId,native.id)
+      if(!settledTaskId && previous && !['failed','cancelled'].includes(previous.state) && (previous.state !== 'succeeded' || !previous.applied))throw studioError('TASK_UNRESOLVED','此节点已有未决任务，请先核对原任务，不重复提交。',409)
       const adapter={image:this.desk.imageAdapter,video:this.desk.video.adapter,audio:this.desk.audioAdapter}[kind]
       const model=(await adapter.list()).find(row => row.id === input.modelId || mediaModelId(kind,row.id) === input.modelId)
       if(!model || model.unavailableReason)throw studioError('MODEL_UNAVAILABLE','请从当前账号选择可用模型。',409)
+      assertModelCandidate(this,input.runId,kind,model.id)
       const taskId=randomUUID(),modelKey=JSON.stringify(['deepoperation',mediaModelId(kind,model.id)])
       this.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,projectId,input.runId || null)
       const target=await this.desk.toonflow.canvasTarget(projectId,graph.canvasId,undefined,input.connectionId)
-      const {details}=await this.desk.toonflow.call('studio:prepare-generation',{nodeId:native.id,model:modelKey,source:generationSource(graph,native.id),requestId:taskId},target)
+      const {details}=await this.desk.toonflow.call('studio:prepare-generation',{nodeId:native.id,model:modelKey,source:generationSource(graph,native.id),requestId:taskId,settledTaskId},target)
       if(details?.status === 'failed')throw studioError('GENERATION_PREPARATION_FAILED',details.error || '节点参数未通过检查。',422)
       // The same node implementation used by manual generation prepares the
       // exact model, mask, frame roles and references, then waits for approval.
@@ -665,8 +713,10 @@ export class StudioService {
     const modelId = input.modelId || node.data?.modelId
     const model = catalog.find(row => row.id === modelId)
     if (!model || model.unavailableReason) throw studioError('MODEL_UNAVAILABLE','请从当前账号模型清单选择可用模型。',409)
+    assertModelCandidate(this,input.runId,kind,model.id)
     const prompt = String(node.data?.prompt || node.data?.text || '').trim()
     if (!prompt) throw studioError('INVALID_ARGUMENT','请先填写生成提示词。')
+    assertNoUnresolvedGeneration(this,projectId,node.id)
     const binding = {configuration:await this.configuration(),type:'node-generation',nodeId:node.id,kind,modelId:model.id,accountId:String(this.desk.activeCatalog?.()?.id || ''),
       prompt,ratio:node.data.ratio || '16:9',imageSize:node.data.size,seconds:Number(node.data.seconds) || 5,inputRevision:fingerprint(node.data),upstream:this.desk.canvasEngine.resolveNodeInputs(projectId,node.id)}
     let quote = {known:false,label:'以当前模型服务报价为准'}
@@ -685,6 +735,7 @@ export class StudioService {
         fingerprint(this.desk.canvasEngine.resolveNodeInputs(projectId,node.id)) !== fingerprint(binding.upstream) ||
         String(this.desk.activeCatalog?.()?.id || '') !== binding.accountId)
       throw studioError('APPROVAL_STALE','生成节点或账号已变化，请重新确认。',409)
+    assertNoUnresolvedGeneration(this,projectId,node.id,approvalId)
     this.repository.claimApproval(projectId,approvalId,binding)
     const job = this.workspace.createJob(projectId,{nodeId:node.id,kind:binding.kind,providerId:binding.modelId,modelId:binding.modelId,status:'submitting',request:{...binding,approvalId,runId:approval.runId}})
     if(approval.runId && this.repository.getRun(approval.runId)?.status !== 'cancelled')this.repository.updateRun(approval.runId,{status:'awaiting_generation'})
@@ -708,6 +759,7 @@ export class StudioService {
 
   async beforeGenerationRequest(job) {
     await this.assertGenerationRequest(job)
+    this.director?.assertApprovedPlan(job)
     this.workspace.transaction(()=>{
       const latest=this.workspace.getJob(job.id)
       if(latest.request.dispatchStarted && !latest.request.providerTaskId)throw studioError('SUBMISSION_UNCERTAIN','原任务已开始提交，请先核对其结果，不重复提交。',409)
@@ -815,16 +867,21 @@ export class StudioService {
       if(status==='failed' && job.request.nativeTaskId && this.canvasFiles)await abandonFailedCanvasTasks(this.canvasApi,projectId)
       if(status==='failed')this.deliveries.notice(this.workspace.getJob(job.id),'failed',error.message)
       this.repository.event(projectId,'generation.failed',{jobId:job.id,status,error:error.message})
+      let alternative
+      if(status === 'failed') {
+        try {alternative=await prepareModelAlternative(this,projectId,job,error)}
+        catch(preparationError){this.repository.event(projectId,'generation.alternative_unavailable',{jobId:job.id,error:preparationError.message})}
+      }
       const run=job.request.runId && this.repository.getRun(job.request.runId)
-      if(run?.status === 'awaiting_generation' && ['failed','unknown','needs_attention'].includes(status))this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'GENERATION_FAILED',message:error.message,jobId:job.id}})
-      return {error:error.message,jobId:job.id,status}
+      if(!alternative && run?.status === 'awaiting_generation' && ['failed','unknown','needs_attention'].includes(status))this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'GENERATION_FAILED',message:error.message,jobId:job.id}})
+      return {error:error.message,jobId:job.id,status,...(alternative && {alternativeApprovalId:alternative.id,nextAction:'confirm_alternative_model'})}
     } finally {this.generationControllers.delete(job.id)}
   }
 
   async stop() {
     const tasks=[...this.generations.values()]
     for(const controller of this.generationControllers.values())controller.abort(new DOMException('工作台关闭，保留原任务编号。','AbortError'))
-    await Promise.allSettled([this.runtime.stop(),this.team.stop(),this.motion.stop(),this.editorMedia.stop(),this.canvasLanguage.stop(),...tasks])
+    await Promise.allSettled([this.runtime.stop(),this.team.stop(),this.motion.stop(),this.timelines.stop(),this.editorMedia.stop(),this.canvasLanguage.stop(),...tasks])
     while(this.resumingApprovals?.size)await delay(10)
     await this.deliveries.stop()
     await this.canvasFiles?.stop()
@@ -913,6 +970,7 @@ export class StudioService {
       }catch(error){this.repository.event(row.project_id,'approval.changed',{approval,error:error.message})}
       finally{this.resumingApprovals.delete(row.id)}
     }
+    await this.director?.recover(projectId)
   }
 
   documentNodes(projectId,{inlinePreview=true}={}) {

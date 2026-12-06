@@ -1,3 +1,4 @@
+import { maySwitchVideoModel } from '../../../src/video-generation.js'
 import { STUDIO_SKILL_LABELS, isAuthoredCreativeSkill } from './skill-labels.js'
 import { creativeSkillMetadata } from '../../../src/skill-download.js'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +14,7 @@ const stoppableStatuses = new Set(['queued','running','checking','repairing','aw
 export function isStudioPaidTool(name, args = {}) {
   if(name === 'studio_delegate' && args.action !== 'list' && args.role === 'critic')return true
   if (/^generate_(image|video|audio)$/.test(name) || name === 'analyze_uploaded_video') return true
+  if (name === 'studio_analysis') return true
   if (name === 'studio_generate') return false // prepares an approval only
   if(name === 'studio_workflow' && args.action === 'start')return true
   if (/^workbench_/.test(name) && paidActions.has(args.action)) return true
@@ -76,6 +78,7 @@ export class StudioAgentRuntime {
     const saved = repository.getRun(scope.runId)
     if (!saved || ['cancelled','needs_attention'].includes(saved.status) || exec.signal.aborted) return failureResult({code:'RUN_STOPPED',message:'创作任务已停止。'})
     if(this.cancelledAncestor(saved))return failureResult({code:'RUN_STOPPED',message:'原创作任务已停止，已取消后续操作。'})
+    if(scope.input?.assemblyOnly && (isStudioPaidTool(exec.name,exec.arguments)||['studio_generate','studio_execute_approved','studio_workflow','studio_delegate'].includes(exec.name)))return failureResult({code:'ASSEMBLY_ONLY',message:'本次后台续跑只允许复用已完成素材进行组接和导出，不新增生成、分析或收费确认。请使用 studio_timeline.deliver。'})
     if (exec.name === 'workbench_project_chat') return failureResult({code:'NESTED_AGENT',message:'当前已在 Harness 创作循环中，请直接使用项目、画布或作品工具。'})
     if(exec.name.startsWith('workbench_') && isStudioPaidTool(exec.name,exec.arguments))return failureResult({code:'PER_OPERATION_REQUIRED',message:'旧批量创作入口会产生多个收费请求。请用 studio_canvas/studio_document 准备可编辑作品，并逐节点调用 studio_generate 确认；已有任务请查询原编号。'})
     if (exec.name !== 'workbench_edit' && /(?:^|[_:/.])(?:bash|shell|exec(?:_command)?|write(?:_file)?|edit(?:_file)?|apply_patch|remove_file|delete_file|move_file|http_request)(?:$|[_:/])/i.test(exec.name)) return failureResult({code:'PROJECT_TOOL_REQUIRED',message:'项目修复请使用 studio_inspect 和项目工具；运行环境通过受控修复操作处理。'})
@@ -88,12 +91,15 @@ export class StudioAgentRuntime {
         exec.name === 'studio_canvas' && args.action === 'native' && isReadOnlyCanvasTool(args.name,args.args)
     const stepId = `${scope.runId}:${exec.callId}`
     const previous = repository.step(scope.runId,exec.name,args,stepId)
+    // Local delivery has its own frozen-input ledger and atomic file publish.
+    // It is safe to resume an interrupted render; paid submits are unchanged.
+    const resumableDelivery=exec.name==='studio_timeline'&&args.action==='deliver'
     if (previous.status === 'completed' && previous.result) return previous.result
-    if (previous.status === 'failed' && previous.error) return failureResult(previous.error)
-    if (previous.existing && previous.status === 'running' && !readOnly) return failureResult({code:'SUBMISSION_UNCERTAIN',message:'上次调用没有持久化回执。请先读取实际任务和产物，禁止重复提交。'})
+    if (previous.status === 'failed' && previous.error && !(resumableDelivery&&['RUN_STOPPED','ABORT_ERR','TIMEOUT','TRANSPORT'].includes(previous.error.code))) return failureResult(previous.error)
+    if (previous.existing && previous.status === 'running' && !readOnly&&!resumableDelivery) return failureResult({code:'SUBMISSION_UNCERTAIN',message:'上次调用没有持久化回执。请先读取实际任务和产物，禁止重复提交。'})
     let approval
     if (isStudioPaidTool(exec.name,args)) {
-      const binding = await this.service.toolBinding(scope.projectId,exec.name,args,exec.agent)
+      const binding = await this.service.toolBinding(scope.projectId,exec.name,args,exec.agent,scope)
       const accepted = scope.approvedId && repository.approval(scope.projectId,scope.approvedId)
       if(scope.approvedId && (!accepted || accepted.bindingHash !== fingerprint(binding))) {
         const error={code:'APPROVAL_STALE',message:'已确认操作的参数、素材版本或模型配置已变化，未提交新的费用。请重新准备本次操作。'}
@@ -143,10 +149,25 @@ export class StudioAgentRuntime {
       const repeated = prior.fingerprint === error.fingerprint && prior.input === errorInput ? (prior.repeated || 0)+1 : 1
       const repairRound = (prior.round || 0)+1
       repository.finishStep(stepId,null,error)
-      repository.updateRun(scope.runId,{status:latest.status === 'cancelled' ? 'cancelled' : repairRound >= 3 || repeated >= 2 ? 'needs_attention' : 'repairing',repairRound,error,
+      repository.updateRun(scope.runId,{status:latest.status === 'cancelled' ? 'cancelled' : ['AUTH_REQUIRED','ACCOUNT_CHANGED'].includes(error.code) ? 'needs_attention' : 'repairing',repairRound,error,
         checkpoint:{...old,errorFingerprint:error.fingerprint,errorInput,repairOperation:operation,
           repairs:{...repairs,[operation]:{fingerprint:error.fingerprint,input:errorInput,repeated,round:repairRound}},repeated,lastTool:exec.name}})
-      if (approval) repository.settleApproval(scope.projectId,approval.id,{error},'unknown')
+      if (approval) {
+        const analysis=exec.name === 'studio_analysis'
+        const definite=analysis && (error.definiteRejection || !scope.dispatches?.get(exec.callId)?.dispatched)
+        repository.settleApproval(scope.projectId,approval.id,{error},definite ? 'failed' : 'unknown')
+        if(analysis && definite && error.definiteRejection) {
+          const parent=repository.getRun(approval.runId),candidates=parent?.input.mediaCandidates?.[args.category] || []
+          const next=candidates[candidates.indexOf(args.model)+1]
+          if(next && candidates.includes(args.model) && maySwitchVideoModel(error.message) && this.service.canAutoContinue({projectId:scope.projectId,continuationRootId:parent.id})) {
+            const binding={...approval.binding,args:{...approval.binding.args,model:next},modelId:next}
+            const pending=repository.approvals(scope.projectId).find(row=>row.runId === parent.id && row.bindingHash === fingerprint(binding) && row.status === 'pending')
+            const alternative=pending || repository.requestApproval(scope.projectId,{runId:parent.id,binding,reason:'原分析模型明确失败，申请换用所选候选模型。',quote:{known:false,label:'以当前模型服务报价为准'}})
+            repository.updateRun(parent.id,{status:'awaiting_approval',error:null})
+            repository.event(scope.projectId,'approval.changed',{approval:alternative})
+          }
+        }
+      }
       if(externalJob) {
         const job=this.service.workspace.getJob(externalJob.id)
         this.service.workspace.updateJob(job.id,{status:job.request.providerTaskId ? 'waiting' : 'unknown',error:error.message})
@@ -222,10 +243,16 @@ export class StudioAgentRuntime {
           const touched=new Set(this.repository.db.prepare("SELECT input_json,result_json FROM studio_steps WHERE run_id=? AND tool='studio_document' AND status='completed'").all(run.id).flatMap(row => {
             try {const args=JSON.parse(row.input_json),value=JSON.parse(row.result_json);return ['create','update'].includes(args.action) && value.value?.document?.id ? [value.value.document.id] : []}catch{return []}
           }))
-          for(let round=0;!check.ok && round<3;round++) {
+          const checkedLayouts=new Set()
+          let repairPass=0
+          while(!check.ok) {
+            signal.throwIfAborted()
             const ids=[...new Set(check.issues.filter(issue => touched.has(issue.documentId) && ['TEXT_OVERFLOW','ELEMENT_OVERFLOW'].includes(issue.code) && issue.recoverable).map(issue => issue.documentId))]
             if(!ids.length)break
-            this.repository.updateRun(run.id,{status:'repairing',repairRound:round+1,checkpoint:{...current.checkpoint,inspection:check}})
+            const layout=fingerprint(ids.map(id=>[id,this.repository.document(projectId,id)?.content]))
+            if(checkedLayouts.has(layout))break
+            checkedLayouts.add(layout)
+            this.repository.updateRun(run.id,{status:'repairing',repairRound:++repairPass,checkpoint:{...current.checkpoint,inspection:check}})
             for(const id of ids) {
               const document=this.repository.document(projectId,id)
               await this.service.repair(projectId,{action:'layout',documentId:id,baseRevision:document.revision},signal)
@@ -244,7 +271,13 @@ export class StudioAgentRuntime {
         const latest=this.repository.getRun(run.id)
         this.repository.updateRun(run.id,{status:this.closed ? 'queued' : signal.aborted ? 'cancelled' : 'needs_attention',error:classifyStudioError(error,projectId),checkpoint:{...latest.checkpoint,interrupted:this.closed}})
         throw error
-      } finally { this.active.delete(run.id) }
+      } finally {
+        this.active.delete(run.id)
+        if(!this.closed && this.service.director?.forRun(projectId,run.id) && this.repository.getRun(run.id)?.status === 'awaiting_generation') {
+          try {await this.service.settleRun(projectId,run.id)}
+          catch(error){this.repository.event(projectId,'creative.settlement.failed',{runId:run.id,message:error.message})}
+        }
+      }
     })()
     this.active.set(run.id,{promise,controller})
     return promise
@@ -268,7 +301,7 @@ export class StudioAgentRuntime {
 
   activity(projectId,threadId='main') {
     const run=this.repository.latestThreadRun(projectId,threadId,stoppableStatuses)
-    return run ? {id:run.id,status:run.status,text:run.input.displayMessage || run.input.message || ''} : null
+    return run ? {id:run.id,status:run.status,createdAt:run.createdAt,text:run.input.displayMessage || run.input.message || ''} : null
   }
 
   beforePaidRequest(scope,callId) {
@@ -293,7 +326,7 @@ export class StudioAgentRuntime {
   }
 
   cancelledAncestor(run) {
-    if(run?.input.generationContinuation && this.service.canAutoContinue && !this.service.canAutoContinue({...run.input,projectId:run.projectId}))return true
+    if((run?.input.generationContinuation || run?.input.creativeContinuation) && this.service.canAutoContinue && !this.service.canAutoContinue({...run.input,projectId:run.projectId}))return true
     const seen=new Set()
     while(run?.input?.parentRunId && !seen.has(run.id)) {
       seen.add(run.id);run=this.repository.getRun(run.input.parentRunId)

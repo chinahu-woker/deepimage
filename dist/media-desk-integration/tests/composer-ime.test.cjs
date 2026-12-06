@@ -12,6 +12,7 @@ function editor() {
   const el={childNodes:[],isConnected:true,contains:()=>false,closest:()=>({}),focus(){},
     get firstChild(){return this.childNodes[0]},replaceChildren(...nodes){replacements++;this.childNodes=nodes}}
   const React={forwardRef:fn=>fn,createElement:(type,props)=>({type,props}),
+    useState(value){const index=cursor++;if(!(index in hooks))hooks[index]=value;return [hooks[index],next=>{hooks[index]=typeof next==='function'?next(hooks[index]):next}]},
     useRef(value){const index=cursor++;return hooks[index] ||= {current:value}},
     useImperativeHandle(ref,fn){ref.current=fn()},useLayoutEffect(fn){layouts.push(fn)}}
   const module={exports:{}}

@@ -3,12 +3,12 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 const PRESSURE = 64 * 1024
 const TARGET = 48 * 1024
 const RECENT = 16 * 1024
-const CORE = new Set(['studio_project', 'studio_skill', 'studio_request_document'])
+const CORE = new Set(['studio_project', 'studio_skill', 'studio_request_document', 'studio_plan'])
 const GROUPS = {
   canvas: { label: '画布、作品与资源', names: ['studio_canvas', 'studio_build_pipeline', 'studio_composition', 'studio_resource', 'studio_inspect'] },
   generation: { label: '生成模型、工作流与收费确认', names: ['studio_generate', 'studio_workflow', 'studio_wait_approval'] },
   editing: { label: '剪辑、动效、文档与网页', names: ['studio_timeline', 'studio_motion', 'studio_document', 'studio_web'] },
-  reference: { label: '参考视频与专业角色协作', names: ['studio_reference_video', 'studio_delegate'] },
+  reference: { label: '参考、音乐分析与作品评审', names: ['studio_reference_video', 'studio_delegate', 'studio_analysis', 'studio_music', 'studio_review'] },
   other: { label: '其他创作功能', names: [] },
 }
 const groupFor = name => Object.keys(GROUPS).find(group => GROUPS[group].names.includes(name)) || 'other'

@@ -13,6 +13,7 @@ export const CREATIVE_REPORT_SCHEMA={type:'object',additionalProperties:false,pr
   status:{type:'string',enum:['completed','blocked','needs_attention']},summary:{type:'string'},
   findings:{type:'array',items:{type:'object',additionalProperties:false,properties:{severity:{type:'string',enum:['P0','P1','P2']},target:{type:'string'},evidence:{type:'string'},recommendation:{type:'string'}},required:['severity','target','evidence','recommendation']}},
   artifacts:{type:'array',items:{type:'object',additionalProperties:false,properties:{resourceId:{type:'string'},versionId:{type:'string'}},required:['resourceId','versionId']}},
+  creativePlan:{type:'object',additionalProperties:true,description:'规划角色输出的结构化制作方案，字段与 studio_plan 一致。其他角色省略。'},
 },required:['status','summary','findings','artifacts']}
 
 export class StudioCreativeTeam {
@@ -141,6 +142,11 @@ export class StudioCreativeTeam {
         const report=result.structured
         if (!['completed','blocked','needs_attention'].includes(report.status) || typeof report.summary !== 'string' || !Array.isArray(report.artifacts) || !Array.isArray(report.findings)) throw studioError('DELEGATION_INCOMPLETE','子任务报告缺少状态、总结、检查或产物。',422)
         const artifacts=(report.artifacts || []).map(ref=>service.objects.reference(projectId,ref.resourceId,ref.versionId))
+        if(input.role === 'plan' && report.creativePlan && service.director) {
+          const oldPlan=service.director.forRun(projectId,scope.runId)
+          const saved=service.director.save(projectId,{planId:oldPlan?.id,baseRevision:oldPlan?.revision,plan:report.creativePlan},scope,id+':plan')
+          artifacts.push(...saved.artifacts)
+        }
         if(['media','codegen'].includes(input.role) && report.status === 'completed' && !artifacts.length)throw studioError('MISSING_ARTIFACT','制作子任务没有交付可读取的实际产物。',422)
         return {...report,artifacts,coverage:evidence.coverage,delegationId:id,childSessionId:childId}
       })()

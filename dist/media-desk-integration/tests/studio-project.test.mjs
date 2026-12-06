@@ -26,6 +26,30 @@ async function fixture(t) {
   return {root,workspace,repository,engine}
 }
 
+test('layout repair follows actual document changes rather than a fixed pass count',async t=>{
+  for(const cycle of [false,true]) {
+    const {workspace,root,engine}=await fixture(t)
+    const service=new StudioService({}, {root,read:async()=>({items:[{id:'project'}]})},{workspaceStore:workspace,canvasEngine:engine})
+    service.project=async()=>({item:{}})
+    const doc=service.repository.saveDocument('project',{kind:'poster',title:'海报',content:{pages:[{id:'page',width:100,height:100,elements:[{id:'title',type:'text',text:'标题',fontSize:10}]}]}})
+    let repairs=0
+    service.inspect=async()=>({ok:!cycle && repairs>=6,issues:!cycle && repairs>=6 ? [] : [{code:'TEXT_OVERFLOW',documentId:doc.id,recoverable:true,message:'标题溢出'}]})
+    service.repair=async()=>{
+      const current=service.repository.document('project',doc.id),content=structuredClone(current.content)
+      repairs++
+      content.pages[0].elements[0].fontSize=cycle ? (repairs%2 ? 11 : 10) : 10+repairs
+      service.repository.saveDocument('project',{id:doc.id,content,baseRevision:current.revision})
+    }
+    const result=await service.runtime.run('project',{turnId:'layout',message:'修改标题'},async()=>{
+      service.repository.step('layout','studio_document',{action:'update'},'edit')
+      service.repository.finishStep('edit',{value:{document:{id:doc.id}}})
+      return {reply:'已修改',targets:[{documentId:doc.id}]}
+    })
+    assert.equal(repairs,cycle ? 2 : 6)
+    assert.equal(result.status,cycle ? 'needs_attention' : 'completed')
+  }
+})
+
 test('project commands are idempotent, detect manual changes and roll back batched writes without leaking events',async t => {
   const {workspace,repository,engine}=await fixture(t)
   const events=[];workspace.subscribeProject('project',event => events.push(event))

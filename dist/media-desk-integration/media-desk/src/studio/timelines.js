@@ -7,12 +7,14 @@ import { copyFile } from 'node:fs/promises'
 import { prepareProjectHandoff } from '../freecut-handoff.js'
 import { deliveryPackagePath } from '../creative-delivery-package.js'
 import { fingerprint,studioError } from './repository.js'
+import {StudioLocalDelivery} from './local-delivery.js'
 
 // FreeCut's own project.json is the timeline document. It is stored by the
 // same project file service used for manual saves, not a second timeline copy.
 export class StudioTimelines {
   constructor(studio) {
     this.studio=studio
+    this.local=new StudioLocalDelivery(studio)
     studio.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_timeline_previews(project_id TEXT NOT NULL,request_id TEXT NOT NULL,signature TEXT NOT NULL,result_json TEXT NOT NULL,PRIMARY KEY(project_id,request_id))')
   }
   async list(projectId) {
@@ -80,7 +82,7 @@ export class StudioTimelines {
     studio.repository.event(projectId,'asset.created',{asset});return result
   }
 
-  async create(projectId,{nodeIds=[],title='创作剪辑',canvasId,sourceAssets=[],requestId},signal) {
+  async create(projectId,{nodeIds=[],title='创作剪辑',canvasId,sourceAssets=[],requestId,open=false},signal) {
     const studio=this.studio,graph=await studio.readCanvas(projectId,canvasId,signal),sources=[]
     for(const id of nodeIds) {
       const node=graph.nodes.find(row => row.id === id)
@@ -97,11 +99,17 @@ export class StudioTimelines {
     }
     if(!sources.length)throw studioError('MISSING_ASSET','请选择已有视频的画布节点。',409)
     const hash=requestId && fingerprint([projectId,requestId]),uuid=hash ? [hash.slice(0,8),hash.slice(8,12),hash.slice(12,16),hash.slice(16,20),hash.slice(20,32)].join('-') : randomUUID()
-    return this.native(projectId,{action:'assemble',groupId:'creative-cut-'+uuid,title,sources,open:true},{canvasId:graph.canvasId},signal)
+    return this.native(projectId,{action:'assemble',groupId:'creative-cut-'+uuid,title,sources,open},{canvasId:graph.canvasId},signal)
   }
+  deliver(projectId,input,context,signal){return this.local.deliver(projectId,input,context,signal)}
+  stop(){return this.local.stop()}
   async native(projectId,args,context={},signal) {
     const target=await this.studio.desk.toonflow.canvasTarget(projectId,context.canvasId,signal,context.connectionId)
     const input={...(context.timeline || {}),...args}
+    if(context.assemblyOnly){
+      if(input.action==='assemble')input.open=false
+      else if(input.open===true||input.playback==='open'||/^open/.test(input.action||''))throw studioError('BACKGROUND_ONLY','后台成片交付不打开剪辑页面；请使用 deliver 本地导出。',409)
+    }
     const db=this.studio.workspace.db
     const signature=fingerprint({groupId:input.groupId,sessionId:input.sessionId,revision:input.revision,edits:input.edits})
     if(input.action === 'editTimeline') {

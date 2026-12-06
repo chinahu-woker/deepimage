@@ -205,7 +205,7 @@ export class StudioObjects {
       else return refs.map(({currentVersionId,createdAt,...ref})=>ref)
     }
     this.sync(projectId)
-    const selected=new Set(input.selectedNodeIds),existing=(graph.nodes || []).filter(node=>selected.has(node.id))
+    const selected=new Set(input.selectedNodeIds),nodesById=new Map((graph.nodes || []).map(node=>[node.id,node])),existing=[...selected].map(id=>nodesById.get(id)).filter(Boolean)
     if(existing.length<selected.size)this.studio.repository.event(projectId,'selection.warning',{message:'已剔除被删除的节点，消息将继续发送。'})
     refs.push(...this.graph(projectId,{...graph,nodes:existing}))
     for(const node of existing.filter(node=>node.type==='studio-composition'))refs.push(...this.composition(projectId,node.data?.studioCompositionId).members.map(member=>({...this.reference(projectId,member.resourceId,member.versionId),role:member.role})))
@@ -302,6 +302,7 @@ export class StudioObjects {
       return {body,mimeType:asset.mimeType || ({mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime',m4v:'video/x-m4v',mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[asset.filePath.split('.').pop().toLowerCase()] || 'application/octet-stream'}
     }
     if(snapshot.document)return {body:Buffer.from(JSON.stringify(snapshot.document,null,2)),mimeType:'application/json; charset=utf-8'}
+    if(snapshot.plan)return {body:Buffer.from(JSON.stringify(snapshot.plan,null,2)),mimeType:'application/json; charset=utf-8'}
     if(snapshot.textFile)return this.versionFile(projectId,snapshot.textFile)
     return this.versionFile(projectId,snapshot.media?.[index])
   }

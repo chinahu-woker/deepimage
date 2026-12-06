@@ -19,13 +19,22 @@ await rm(nodeDir,{recursive:true,force:true})
 await cp(resolve(canvas,'build/nodes'),nodeDir,{recursive:true})
 // History belongs to the embedded canvas. Rebuild its consumers with the same
 // host injection without changing the provisioned Toonflow source tree.
-for(const name of ['textNode','videoNode','videoGenerationNode','comfyuiWorkflowNode','imageGenerationNode','audioGenerationNode']) {
+for(const name of (await readdir(resolve(canvas,'packages/nodes'),{withFileTypes:true})).filter(row=>row.isDirectory()).map(row=>row.name)) {
   const loaded=await loadConfigFromFile({command:'build',mode:'production'},resolve(canvas,'packages/nodes',name,'vite.config.ts'))
   if(!loaded)throw new Error('无法读取节点构建配置：'+name)
   const config=loaded.config
   await build({...config,configFile:false,plugins:[{
     name:'studio-canvas-history',enforce:'pre',
     transform(code,id) {
+      if(id.endsWith('/nodeScaffold/src/nodeSkeleton.vue')){
+        const start=code.indexOf('    <div\n      v-if="!readOnly && (documentTarget'),end=code.indexOf('    <div v-show="!documentTarget" class="titleBar">',start)
+        if(start<0||end<0)throw new Error('节点浮层模板已变化，请更新画布覆盖层适配。')
+        code=code.slice(0,start)+'    <teleport :to="toolsTarget || \'body\'" :disabled="!toolsTarget || !!documentTarget">\n    <div ref="toolsElement" class="nodeToolsContainer" :class="{nodeSkeleton:!!toolsTarget && !documentTarget,nodeToolsOverlay:!!toolsTarget && !documentTarget}" :style="toolsTarget && !documentTarget ? toolsStyle : undefined">\n'+code.slice(start,end)+'    </div>\n    </teleport>\n'+code.slice(end)
+        return code.replace('onSelectionStart(() => {',`const studioPositionTools=inject<any>("studioPositionNodeTools",undefined);
+const studioTools=studioPositionTools?.(skeletonElement,computed(()=>!documentTarget.value && slotsVisible.value && (topVisible.value || bottomVisible.value)),viewport,computed(()=>[node.computedPosition,node.dimensions]));
+const toolsTarget=studioTools?.target,toolsElement=studioTools?.element,toolsStyle=studioTools?.style;
+onSelectionStart(() => {`)
+      }
       if(id.endsWith('/textNode/src/index.vue'))return code.replace(
         'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    if (!textReady.value) throw new Error("文本尚未加载");',
         'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    await textLoading;\n    if (!textReady.value) throw new Error("文本尚未加载");'
@@ -123,7 +132,7 @@ async function groupFlowNodes() {
         .replace('!workbenchEmbedded && node.data?.deskHidden','node.data?.deskHidden')
       if (id.endsWith('/canvas/index.vue')) return code
         .replace('nodeId: node.id,','nodeId: node.id,label: node.data?.label || node.id,type: node.type,')
-        .replace('<script setup lang="ts">','<script setup lang="ts">\nimport StudioDocumentNode from "@studio/DocumentNode.vue";\nimport StudioCompositionNode from "@studio/CompositionNode.vue";\nimport StudioWebNode from "@studio/WebNode.vue";\nimport {applyProjectOperations} from "@studio/project-operations";\nimport {canvasRevision,canvasRevisionMatches} from "@studio/../src/studio/canvas-revision.js";\nimport {keepToolsInView} from "@studio/node-tools";')
+        .replace('<script setup lang="ts">','<script setup lang="ts">\nimport StudioDocumentNode from "@studio/DocumentNode.vue";\nimport StudioCompositionNode from "@studio/CompositionNode.vue";\nimport StudioWebNode from "@studio/WebNode.vue";\nimport {applyProjectOperations} from "@studio/project-operations";\nimport {canvasRevision,canvasRevisionMatches} from "@studio/../src/studio/canvas-revision.js";')
         .replace('provide("canvas", getCanvasContext);','provide("canvas", getCanvasContext);provide("studioFindNode",flow.findNode);')
         .replace('provide("batchCanvasHistory", canvasHistory.batch);',`provide("batchCanvasHistory", canvasHistory.batch);
 provide("studioGroupWorkflows",async () => {
@@ -150,7 +159,6 @@ provide("studioGroupWorkflows",async () => {
         .replace('{ canvasGroup: markRaw(groupNode) }','{ canvasGroup: markRaw(groupNode), "studio-document":markRaw(StudioDocumentNode), "studio-composition":markRaw(StudioCompositionNode), "studio-web":markRaw(StudioWebNode) }')
         .replace('!!type?.startsWith("remote-")','(["studio-document","studio-composition","studio-web"].includes(type || "") || !!type?.startsWith("remote-"))')
         .replace('nodeOptions.value.filter(node =>','[{type:"studio-document",label:"海报 / PPT"},{type:"studio-composition",label:"创作作品"},{type:"studio-web",label:"网页 / UI"},...nodeOptions.value].filter(node =>')
-        .replace('const editableGroup =', 'keepToolsInView(canvasElement,() => selectedNode.value?.id,viewport);\nconst editableGroup =')
         .replace('provide("workbenchMediaOnly", workbenchEmbedded);','provide("workbenchMediaOnly", workbenchEmbedded);\nprovide("workbenchFrameAnalysis", true);')
         .replace('nodeTypes.value[node.type] && !nodeErrors.value[node.type]', '!nodeErrors.value[node.type]')
         .replace('if (!nodeTypes.value[type]) throw', 'if (!availableNodes.value.some(entry => entry.type === type)) throw')

@@ -21,7 +21,7 @@ export function replayMessage(studio,item,question) {
     if(value!==undefined)source[key]=value
   }
   if(input?.selection?.provider && input.selection.model && !source.turn?.models?.text) {
-    source.turn={...source.turn,models:{...input.mediaSelection,...source.turn?.models,text:input.selection}}
+    source.turn={...source.turn,models:{...input.mediaSelection,...source.turn?.models,text:input.selection},...((source.turn?.modelCandidates || input.mediaCandidates) && {modelCandidates:source.turn?.modelCandidates || input.mediaCandidates})}
   }
   const tags=question.turnTags || []
   const rows=new Map([...(item.creativeReferences || []),...(input?.materials || [])].map(row=>[row.id,row]))

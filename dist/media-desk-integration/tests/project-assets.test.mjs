@@ -393,15 +393,16 @@ test('asset planning works without a live canvas, stores designs first and reuse
   }
 })
 
-test('canvas node commands can reconnect to the original board without picking another canvas',async ()=>{
-  const bridge = new Toonflow('/tmp')
-  let calls = 0
-  bridge.ready = {}
-  bridge.call = async () => ({
-    workspaceRoot:'/tmp/projects',
-    connections:++calls===1 ? [] : [{id:'new-connection',state:{directory:'/tmp/projects/it',canvasId:'expected'}}],
-  })
-  assert.deepEqual(await bridge.canvasTarget('it','expected'),{connectionId:'new-connection',directory:'/tmp/projects/it',canvasId:'expected'})
+test('canvas node commands reconnect only to the pinned project and canvas',async ()=>{
+  const bridge=new Toonflow('/tmp')
+  bridge.files={migrate:async()=>{},directory:id=>'/tmp/projects/'+id}
+  let calls=0
+  bridge.channel={client(projectId,connectionId,canvasId){
+    if(++calls===1)throw Object.assign(new Error('画布未连接'),{code:'CANVAS_UNAVAILABLE'})
+    if(projectId!=='it' || canvasId!=='expected')throw Object.assign(new Error('画布已切换'),{code:'CANVAS_CHANGED'})
+    return {id:'new-connection',state:{canvasId:'expected'}}
+  }}
+  assert.deepEqual(await bridge.canvasTarget('it','expected',AbortSignal.timeout(2000)),{projectId:'it',connectionId:'new-connection',directory:'/tmp/projects/it',canvasId:'expected'})
   await assert.rejects(bridge.canvasTarget('it','another'),/画布已切换/)
 })
 
@@ -595,6 +596,7 @@ test('saving a storyboard wires its per-shot media and replaces only the links o
     video:{adapter:{estimate:async()=>({price:'¥1'})}}})
   const item = await readItem()
   const updated = item.creativeRuns.find(row=>row.id===draft.id)
+  bridge.canvasTarget=async()=>({projectId:id,directory,canvasId,connectionId:'tab'})
   const preview = await tools.preview(item,updated)
   assert.deepEqual(preview.steps[0].recipe.manifest.map(row=>row.path || row.src),['deepoperation/manual.png',gold.src])
   const automaticallyLinked = edges.find(edge=>/^[a-f0-9-]{36}$/.test(edge.id))

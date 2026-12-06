@@ -1,10 +1,13 @@
+import { runRelayModel } from '../relay-models.js'
+import { registerDirectorTools } from './director-tools.js'
+import { assertModelCandidate } from './model-alternatives.js'
 import { importReferenceVideo } from './reference-video.js'
 import { promptPage } from '../prompt-document.js'
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { studioExecutionContext,bindStudioExecution } from './agent-context.js'
-import { studioError } from './repository.js'
+import { studioError,fingerprint } from './repository.js'
 import { CREATIVE_METHODS,creativeMethod } from './skills.js'
 import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
 import { activeGenerationNodeIds, partitionGenerationShots } from './generation-dependencies.js'
@@ -28,6 +31,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     service.creativeTools.set(tool.name,tool)
     if (publish) ctx.tools.register(tool)
   }
+  registerDirectorTools(register,service)
   register('project','读取当前创作项目、作品、素材、任务、收费确认与模型清单。',{},async (id,_args,_run,scope) => {
     const project=await service.project(id)
     const thread=scope.input?.threadId || 'main'
@@ -36,9 +40,9 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     for(const [kind,adapter] of Object.entries({image:service.desk.imageAdapter,video:service.desk.video?.adapter,audio:service.desk.audioAdapter})) {
       models[kind]=(await (adapter?.listCanvas?.() || adapter?.list?.()) || []).map(({id,label,unavailableReason,mode,videoRatios,durationResolutionMap,audio})=>({id,label,unavailableReason,mode,videoRatios,durationResolutionMap,audio}))
     }
-    return {canvasId:scope.input?.canvasId,selectedModels:scope.input?.mediaSelection || {},models,
+    return {canvasId:scope.input?.canvasId,selectedModels:scope.input?.mediaSelection || {},modelCandidates:scope.input?.mediaCandidates || {},models,analysisModels:Object.entries(service.desk.activeCatalog?.()?.modelDetails || {}).filter(([,row])=>['embedding','rerank','ocr','asr'].includes(row.category)).map(([id,row])=>({id,category:row.category,inputs:row.inputs})),
       selection:scope.input?.selectedNodeIds || [],selectedNodes:scope.input?.canvasSelection || [],resourceReferences:scope.input?.resourceReferences || [],
-      ...projectData,runs:(project.runs || []).filter(row=>row.threadId === thread).map(({id,status,createdAt})=>({id,status,createdAt})),
+      ...projectData,creativePlans:service.director?.context(id,thread) || [],runs:(project.runs || []).filter(row=>row.threadId === thread).map(({id,status,createdAt})=>({id,status,createdAt})),
       approvals:(project.approvals || []).filter(row=>!row.runId || row.threadId === thread),
       delegations:(project.delegations || []).filter(row=>repository.ownsThreadRun(id,thread,row.runId)),
     }
@@ -46,6 +50,17 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
   register('request_document','分页读取本轮用户消息原文。offset 从 0 开始，使用返回的 nextOffset 读取下一页，null 表示全文结束。',{
     offset:{type:'integer'},
   },async (_id,args,_run,scope) => promptPage(scope.input?.message || '',args.offset))
+  register('analysis','调用当前账号的 Embedding/Rerank/OCR/ASR 模型。model 必须来自本轮该类别候选；失败后可选择另一候选申请新的费用确认。素材 materialId 来自本轮引用或项目素材。',{
+    category:{type:'string',enum:['embedding','rerank','ocr','asr'],required:true},model:{...text('目录中的实际模型 ID'),required:true},args:{...object,required:true},
+  },async(id,args,run,scope)=>{
+    assertModelCandidate(service,scope.runId,args.category,args.model)
+    const account=service.desk.activeCatalog?.()
+    if(account?.modelDetails?.[args.model]?.category !== args.category)throw studioError('MODEL_UNAVAILABLE','请重新选择当前账号中的分析模型。',409)
+    const item=(await service.project(id)).item
+    const rows=[...new Map([...(item?.materials || []),...(scope.input.materials || [])].map(row=>[row.id,row])).values()]
+    return runRelayModel({store:service.legacy,account,category:args.category,model:args.model,args:args.args,rows,signal:run.signal,
+      request:input=>service.desk.relayRequest({...input,beforeRequest:()=>scope.runtime.beforeChargedDispatch(scope,run.callId)})})
+  })
   register('reference_video','下载一条公开参考视频，用本地 FFmpeg 截取指定秒段并存入当前项目素材库。返回经 FFprobe 核对的原片和片段信息，以及供剪辑或画面分析使用的资源版本。', {
     url:{type:'string',required:true,description:'B 站、抖音的作品链接或短链，或 HTTPS MP4/MOV/WebM 文件直链'},
     startSeconds:{type:'number',description:'起点，默认 0 秒'},endSeconds:{type:'number',description:'终点，默认原片结束'},
@@ -251,12 +266,19 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     action:{type:'string',enum:['check','repair']},documentId:text('作品 ID'),webDocumentId:text('网页作品 ID；检查脚本语法和固定素材，不替代实际交互/视觉核验'),nodeIds:{type:'array',items:{type:'string'}},timelineId:text('剪辑工程 ID'),
     repair:{type:'string',enum:['layout','recover_jobs','restart_renderer','reindex_assets','transcode_media','clear_render_cache']},baseRevision:{type:'integer'},assetId:text('当前项目素材编号'),jobId:text('当前项目本地渲染任务 UUID'),
   },async (id,args,run) => args.action === 'repair' ? service.repair(id,{...args,action:args.repair},run.signal) : service.inspect(id,args,run.signal))
-  register('timeline','操作当前项目的 FreeCut 时间线。list/read 返回工程；create 从节点装配工程；native 使用现有剪辑原语 inspectTimeline/previewTimeline/editTimeline 等，保留原生片段和效果结构。export 默认导出 MP4，args={groupId,revision?,requestId?,exportOptions?}，完成后返回实际视频；工程包指定 format=freecut/otioz。',{
-    action:{type:'string',enum:['list','read','create','native','export'],required:true},timelineId:text('工程 ID'),nodeIds:{type:'array',items:{type:'string'}},title:text('工程标题'),args:object,
+  register('timeline','后台组接并导出成片。deliver 不依赖浏览器编辑器，按 shots 顺序本地合成 MP4 和可编辑 OTIO 时间线，保留原素材；audio 可添加音乐或配音。不自动进入剪辑页面。native/export 失败时先读取实际素材，再用 deliver 切换本地方法，不重复生成镜头。所有时间必须是 JSON 数字，0 和小数均有效。list/read 返回 FreeCut 工程；create 默认后台装配；native 使用 inspectTimeline/previewTimeline/editTimeline 原语；export 的 args={groupId,revision?,requestId?,exportOptions?}，工程包 format=freecut/otioz。',{
+    action:{type:'string',enum:['list','read','create','native','export','deliver'],required:true},timelineId:text('工程 ID'),nodeIds:{type:'array',items:{type:'string'}},title:text('工程标题'),args:object,
+    shots:{type:'array',description:'按成片顺序排列；assetId 指向已完成的本地视频；可用本轮 completedGenerations 的 nodeId',items:{type:'object',additionalProperties:false,properties:{assetId:text('视频素材 ID'),nodeId:text('生成节点 ID'),sourceStart:{type:'number'},duration:{type:'number'}}}},
+    audio:{type:'array',description:'音乐或配音；不指定时保留镜头原声。添加音轨时默认静音镜头原声，可显式 includeClipAudio',items:{type:'object',additionalProperties:false,properties:{assetId:{...text('项目音频素材 ID'),required:true},sourceStart:{type:'number'},at:{type:'number'},duration:{type:'number'},gain:{type:'number'}}}},
+    duration:{type:'number',description:'可选成片目标秒数，仅裁切，不虚构画面'},fps:{type:'number'},width:{type:'integer'},height:{type:'integer'},includeClipAudio:{type:'boolean'},requestId:text('导出幂等编号；重试沿用此编号，改变剪辑方案需新编号'),open:{type:'boolean',description:'仅用户明确要求打开剪辑时为 true'},
   },async (id,args,run,scope) => {
     if (args.action === 'list') return {timelines:await service.timelines.list(id)}
     if (args.action === 'read') return {timeline:await service.timelines.read(id,args.timelineId)}
-    if (args.action === 'create') return service.timelines.create(id,{...args,canvasId:scope.input?.canvasId,sourceAssets:scope.input?.completedGenerations || [],requestId:run.callId},run.signal)
+    if (args.action === 'create') return service.timelines.create(id,{...args,open:scope.input?.assemblyOnly?false:args.open,canvasId:scope.input?.canvasId,sourceAssets:scope.input?.completedGenerations || [],requestId:run.callId},run.signal)
+    if(args.action === 'deliver'){
+      const plan={...args.args,...args},requestId=plan.requestId || 'delivery-'+fingerprint([scope.runId,plan])
+      return service.timelines.deliver(id,{...plan,requestId},scope.input || {},run.signal)
+    }
     if(args.action === 'export')return service.timelines.export(id,{...args.args,requestId:args.args?.requestId || run.callId},scope.input || {},run.signal)
     return service.timelines.native(id,args.args || {},scope.input || {},run.signal)
   })

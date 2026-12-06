@@ -10,6 +10,7 @@ import MediaDesk from '../media-desk/src/host.js'
 import { currentTopicRecommendation } from '../media-desk/src/editorial-profile.js'
 import { importPosts } from '../media-desk/src/monid.js'
 import { PublishingInsights } from '../media-desk/src/publishing-insights.js'
+import { WorkspaceStore } from '../media-desk/src/db/workspace-store.js'
 import { Store } from '../media-desk/src/store.js'
 
 test('planning routes reuse the selected account and keep generated candidates separate from saved ideas', async t => {
@@ -22,7 +23,9 @@ test('planning routes reuse the selected account and keep generated candidates s
     await rm(home, { recursive: true, force: true })
   })
 
-  const store = new Store()
+  const store = new Store(),workspace=new WorkspaceStore(store.root)
+  store.useWorkspace(workspace)
+  t.after(()=>workspace.close())
   await store.mutate('existing account', state => {
     state.accounts.push({ id: 'linked', handle: '周末手作', platform: '小红书', description: '零基础纸艺教程' },
       { id: 'posts-only', handle: '周末手作', platform: '小红书' })
@@ -126,7 +129,7 @@ test('planning routes reuse the selected account and keep generated candidates s
   const profile = { ...drafted.body.profile, preferences: '避免使用美工刀' }
   assert.equal((await post('planning/profile/save', { accountId: 'linked', profile })).status, 200)
   assert.equal((await post('planning/profile/save', input)).status, 409)
-  assert.equal((await new Store().read()).accounts.find(row => row.id === 'linked').planningProfile.preferences, '避免使用美工刀')
+  assert.equal((await new Store().useWorkspace(workspace).read()).accounts.find(row => row.id === 'linked').planningProfile.preferences, '避免使用美工刀')
   const newAccount = { handle: '咖啡时间', platform: '抖音', profile: { identity: '家庭咖啡' }, creationRequestId: 'c'.repeat(32) }
   const created = await post('planning/profile/save', newAccount)
   assert.equal(created.status, 200)
@@ -156,14 +159,14 @@ test('planning routes reuse the selected account and keep generated candidates s
   assert.equal(prompts.at(-1).account.platform, '小红书')
   assert.deepEqual(prompts.at(-1).trend, trend)
   assert.equal((await store.read()).items.length, before)
-  const accounts = (await new Store().read()).accounts
+  const accounts = (await new Store().useWorkspace(workspace).read()).accounts
   assert.deepEqual(accounts.find(row => row.id === 'linked').planningRecommendation.topics, planned.body.topics)
   const stored = accounts.find(row => row.id === 'linked')
   assert.equal(currentTopicRecommendation(stored), stored.planningRecommendation)
   assert.equal(currentTopicRecommendation({ ...stored, planningRevision: 'a-different-profile-revision' }), null)
   assert.equal(accounts.find(row => row.id === 'posts-only').planningRecommendation, undefined)
   assert.equal((await post('planning/profile/save', { accountId: 'linked', profile: { ...profile, identity: '新定位' }, expectedProfile: profile })).status, 200)
-  assert.equal((await new Store().read()).accounts.find(row => row.id === 'linked').planningRecommendation, undefined)
+  assert.equal((await new Store().useWorkspace(workspace).read()).accounts.find(row => row.id === 'linked').planningRecommendation, undefined)
 
   assert.equal((await post('planning/publishing-accounts', undefined, 'guest')).status, 403)
   const entries = (await post('planning/publishing-accounts')).body.accounts

@@ -49,51 +49,51 @@ function c(e, n, r = !1) {
 	let l = (async () => {
 		let i = r ? `${n}${n.includes("?") ? "&" : "?"}reload=${crypto.randomUUID()}` : n, a = {
 			audioGenerationNode: {
-				version: "67f13d90758b71a5",
+				version: "1ebf93495555a123",
 				richText: !1
 			},
 			audioNode: {
-				version: "1764a1ecf728f375",
+				version: "caa4a1e127657c09",
 				richText: !1
 			},
 			comfyuiWorkflowNode: {
-				version: "e127087eba45c7e1",
+				version: "0d1f1b5def9160b9",
 				richText: !1
 			},
 			director3dNode: {
-				version: "44fb6d7d5839f7fc",
+				version: "49451312d2770396",
 				richText: !1
 			},
 			frameAnalysisNode: {
-				version: "3a0071aab2c32784",
+				version: "d21c34df530126d9",
 				richText: !1
 			},
 			htmlArtifactNode: {
-				version: "7b7d1db9117a8063",
+				version: "05f02bb3aa4136e5",
 				richText: !1
 			},
 			imageGenerationNode: {
-				version: "fb75ef2fe6576ac6",
+				version: "c21a77a15521b649",
 				richText: !1
 			},
 			imageNode: {
-				version: "781479fa399ed910",
+				version: "41e5697ae2d89b9f",
 				richText: !1
 			},
 			svgPosterNode: {
-				version: "ef9c31f7e3f422b0",
+				version: "51d224f6b3e408f0",
 				richText: !1
 			},
 			textNode: {
-				version: "4b9b46a2652a1249",
+				version: "f2b4670baa905b19",
 				richText: !0
 			},
 			videoGenerationNode: {
-				version: "424f075760432e79",
+				version: "6dbecb76e382fed0",
 				richText: !1
 			},
 			videoNode: {
-				version: "19719f61828d3315",
+				version: "4d1efc4725a3eb5c",
 				richText: !1
 			}
 		}[e];

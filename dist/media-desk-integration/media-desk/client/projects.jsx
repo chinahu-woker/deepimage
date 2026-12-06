@@ -216,6 +216,7 @@ export function MaterialInput({ materials, onChange, busy, setBusy, disabled, fo
 
 export function ProjectHome() {
   const skillCatalogRevision = useDesk(s => s.skillCatalogRevision)
+  const currentModel = useDesk(s => s.model)
   const [brief, setBrief] = React.useState('')
   const [briefDocumentLength,setBriefDocumentLength]=React.useState()
   const [error, setError] = React.useState('')
@@ -309,7 +310,7 @@ export function ProjectHome() {
           : mode === 'inspiration' ? '写下一个视频灵感，可加上目标时长和风格…'
             : mode === 'brief' ? '输入创作简报…' : '描述想在新画布中创作的内容…')} />}>
         <TurnChoices choices={choices} onChange={updateChoices} disabled={locked || busy} inputRef={input}
-          skillCatalog={skillCatalog}
+          skillCatalog={skillCatalog} defaultModel={currentModel}
           loadModels={fetchModels} showAnalysis={intent.mode === 'assistant'} />
         <button type="submit" className="md-send md-project-send" disabled={!canStart}
           aria-label={t('发送')} title={t('发送')}>

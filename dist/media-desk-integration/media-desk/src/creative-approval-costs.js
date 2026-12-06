@@ -5,7 +5,7 @@ export function workflowCost(quote,outputDuration) {
   if (!quote ||
       ![quote.peak,quote.offPeak,quote.minimum].every(validAmount)) return
   if (quote.kind === 'local_comfyui') return {unit:'cny',low:0,high:0}
-  if (quote.kind === 'video_sec_cost' && (!Number.isSafeInteger(seconds) || seconds < 1)) return
+  if (['video_sec_cost','audio_sec_cost'].includes(quote.kind) && (!Number.isSafeInteger(seconds) || seconds < 1)) return
   const duration = seconds == null ? 1 : seconds
   if (!Number.isSafeInteger(duration) || duration < 1) return
   const [low,high] = [quote.peak,quote.offPeak].sort((a,b)=>a - b)

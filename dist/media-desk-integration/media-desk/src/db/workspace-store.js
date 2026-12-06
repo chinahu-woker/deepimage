@@ -625,6 +625,10 @@ export class WorkspaceStore extends EventEmitter {
     return this.db.prepare('SELECT * FROM generation_jobs WHERE project_id = ? ORDER BY created_at DESC LIMIT 100').all(projectId).map(r => this._hydrateJob(r))
   }
 
+  generationJobsForRun(projectId,runId) {
+    return this.db.prepare("SELECT * FROM generation_jobs WHERE project_id=? AND json_extract(request_json,'$.runId')=? ORDER BY rowid").all(projectId,runId).map(row=>this._hydrateJob(row))
+  }
+
   getJob(id) {return this._hydrateJob(this.db.prepare('SELECT * FROM generation_jobs WHERE id=?').get(id))}
 
   createJob(projectId, { id, nodeId, kind, providerId = '', modelId = '', status = 'queued', request = {}, cost = {} }) {
@@ -637,6 +641,11 @@ export class WorkspaceStore extends EventEmitter {
     const job = this._hydrateJob(this.db.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(jobId))
     this.emitProjectEvent(projectId, 'job.updated', { job })
     return job
+  }
+
+  generationJobsForNode(projectId,nodeId) {
+    return this.db.prepare("SELECT * FROM generation_jobs WHERE project_id=? AND (node_id=? OR json_extract(request_json,'$.nativeInput.nodeId')=?) ORDER BY created_at DESC")
+      .all(projectId,nodeId,nodeId).map(row=>this._hydrateJob(row))
   }
 
   updateJob(jobId, patch = {}) {

@@ -9,6 +9,7 @@ import { registerStudioTools } from '../media-desk/src/studio/tools.js'
 import { ProjectTurnQueue } from '../media-desk/src/project-turn-queue.js'
 import { resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { CINEMATIC_DIRECTION_GUIDE } from '../media-desk/src/cinematic-direction.js'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 
 function fixture(t, modelStream) {
   const db = new DatabaseSync(':memory:')
@@ -65,6 +66,93 @@ function fixture(t, modelStream) {
 }
 
 const done = { type: 'finish', reason: { kind: 'stop' } }
+
+function canvasWork(f,writes) {
+  f.studio.creativeTools.set('studio_canvas',defineTool({name:'studio_canvas',description:'更新镜头配置',
+    parameters:{action:{type:'string'},index:{type:'integer'}},output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+    execute:async args=>{writes.push(args.index);return {revision:'revision-'+args.index,createdNodeIds:['node-'+args.index]}}
+  }))
+}
+
+test('a long productive creation reaches fee confirmation after forty model rounds without replaying work',async t=>{
+  let requests=0;const writes=[]
+  const f=fixture(t,async function*(){
+    requests++
+    yield* requests<=40 ? call('studio_canvas',{action:'apply',index:requests})
+      : call('studio_generate',{shots:[{nodeId:'镜头1',modelId:'video-model'},{nodeId:'镜头2',modelId:'video-model'}]})
+  })
+  canvasWork(f,writes)
+  const result=await f.run('long-creation','制作一个多镜头视频')
+  assert.equal(result.status,'awaiting_approval')
+  assert.equal(requests,41);assert.equal(new Set(writes).size,40)
+  assert.equal(f.repository.approvals('P').length,2)
+  const saved=JSON.parse(f.db.prepare("SELECT state_json FROM studio_agent_loops WHERE run_id='long-creation' AND lane='main'").get().state_json)
+  assert.equal(saved.round,41)
+  assert.equal(f.repository.getRun('long-creation').checkpoint.executionSegments.main.segment,1)
+  assert.equal(f.db.prepare("SELECT count(DISTINCT id) AS n FROM studio_steps WHERE run_id='long-creation'").get().n,41)
+  await f.run('long-creation','制作一个多镜头视频')
+  assert.equal(requests,41);assert.equal(writes.length,40)
+})
+
+test('repeated reads receive evidence feedback and can continue past former limits to confirmation',async t=>{
+  let requests=0,feedbackSeen=false
+  const f=fixture(t,async function*(request){
+    requests++
+    if(requests>2)feedbackSeen ||= JSON.stringify(request.messages.at(-1)).includes('unchanged_read')
+    if(requests<=45)yield* call('studio_project',{})
+    else yield* call('studio_generate',{nodeId:'镜头1',modelId:'video-model'})
+  })
+  const result=await f.run('repeated-reads','制作一个视频')
+  assert.equal(result.status,'awaiting_approval')
+  assert.equal(requests,46);assert.equal(feedbackSeen,true)
+  assert.equal(f.repository.approvals('P').length,1)
+})
+
+test('stable tool descriptions are reused while the agent remains able to continue',async t=>{
+  let requests=0,reads=0
+  const f=fixture(t,async function*(){
+    if(++requests<=40)yield* call('studio_canvas',{action:'describe'})
+    else yield* call('studio_generate',{nodeId:'镜头1',modelId:'video-model'})
+  })
+  f.studio.creativeTools.set('studio_canvas',defineTool({name:'studio_canvas',description:'查看节点工具说明',parameters:{action:{type:'string'}},
+    output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+    execute:async()=>{reads++;return {tools:[{name:'node:setConfig',description:'已加载的节点函数'}]}}
+  }))
+  assert.equal((await f.run('reuse-schema','制作视频')).status,'awaiting_approval')
+  assert.equal(requests,41);assert.equal(reads,1)
+})
+
+test('repeated tool errors guide replanning without a repair-round cutoff',async t=>{
+  let requests=0,writes=0,feedbackSeen=false
+  const f=fixture(t,async function*(request){
+    requests++
+    feedbackSeen ||= JSON.stringify(request.messages.at(-1)).includes('repeated_error')
+    if(requests<=5)yield* call('studio_canvas',{action:'apply',index:0})
+    else if(requests===6)yield* call('studio_canvas',{action:'apply',index:1})
+    else yield* call('studio_generate',{nodeId:'镜头1',modelId:'video-model'})
+  })
+  f.studio.creativeTools.set('studio_canvas',defineTool({name:'studio_canvas',description:'配置目标节点',parameters:{action:{type:'string'},index:{type:'integer'}},
+    output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+    execute:async args=>{if(!args.index)throw Object.assign(new Error('目标无效，请重新定位节点。'),{code:'INVALID_ARGUMENT'});writes++;return {revision:'correct-target'}}
+  }))
+  assert.equal((await f.run('replan','制作视频')).status,'awaiting_approval')
+  assert.equal(requests,7);assert.equal(writes,1);assert.equal(feedbackSeen,true)
+})
+
+test('stopping at a segment checkpoint prevents another model call and retains executed work',async t=>{
+  let requests=0;const writes=[]
+  const f=fixture(t,async function*(){requests++;yield* call('studio_canvas',{action:'apply',index:requests})})
+  canvasWork(f,writes)
+  const record=f.queue.recordProgress.bind(f.queue)
+  f.queue.recordProgress=(projectId,runId,event)=>{
+    record(projectId,runId,event)
+    if(event.type === 'checkpoint')f.studio.runtime.cancel(projectId,runId)
+  }
+  await assert.rejects(f.run('stopped-at-checkpoint','制作一个视频'),{name:'AbortError'})
+  assert.equal(requests,32);assert.equal(writes.length,32)
+  assert.equal(f.repository.getRun('stopped-at-checkpoint').status,'cancelled')
+  assert.equal(f.repository.approvals('P').length,0)
+})
 
 test('a fixed-version review runs once after confirmation even as project metadata and unrelated files change',async t=>{
   let phase='prepare',step=0,approvalId,reviews=0,revision=0

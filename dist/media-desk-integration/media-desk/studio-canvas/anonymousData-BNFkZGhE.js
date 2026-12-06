@@ -40,7 +40,7 @@ c({
 				path: "/home",
 				replace: !0
 			} : !0,
-			component: () => import("./hello-nJui8JRr.js")
+			component: () => import("./hello-CFsdGlQN.js")
 		},
 		{
 			path: "/home",
@@ -61,7 +61,7 @@ c({
 				path: "/home",
 				replace: !0
 			} : !0,
-			component: () => import("./workspace-DLqAeUv1.js").then((e) => e.t)
+			component: () => import("./workspace-Dr2j4a4b.js").then((e) => e.t)
 		},
 		{
 			path: "/multiTenant",

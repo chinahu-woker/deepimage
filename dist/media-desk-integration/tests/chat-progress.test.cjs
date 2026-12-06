@@ -38,6 +38,7 @@ test('chat keeps reporting background production after its reply, and stops on t
     return output.exports
   }
   imports['./project-feedback.jsx'] = load('project-feedback.jsx')
+  imports['./agent-activity.jsx'] = load('agent-activity.jsx')
   imports['./chat-execution.jsx'] = load('chat-execution.jsx')
   const { ChatPanel } = load('chat.jsx')
   const flatten = element => {
@@ -66,16 +67,16 @@ test('chat keeps reporting background production after its reply, and stops on t
   assert.equal(cancellations[1][0],'project');assert.equal(cancellations[1][1].turnId,'recovered');assert.equal(cancellations[1][1].threadId,'other')
   assert.ok(render(null,{activity:true,cancelling:true}).some(node=>node.type==='button' && node.props['aria-label']==='停止中…' && node.props.disabled))
   const scopedCanvas={itemId:'project',canvasId:'canvas',selectedNodeIds:['first','second']}
-  assert.ok(text(render(null,{canvasBound:true,activeProjectCanvas:scopedCanvas})).includes('已选中 2 个节点'))
+  assert.ok(!text(render(null,{canvasBound:true,activeProjectCanvas:scopedCanvas})).includes('已选中 2 个节点'),'selection stays implicit in the composer')
   assert.ok(!text(render(null,{canvasBound:true,activeProjectCanvas:{...scopedCanvas,itemId:'other'}})).includes('已选中 2 个节点'),'another project cannot become the agent target')
-  assert.ok(text(render(null,{canvasBound:true,activeProjectCanvas:{...scopedCanvas,editor:{revision:'one'}}})).includes('当前时间线'))
+  assert.ok(!text(render(null,{canvasBound:true,activeProjectCanvas:{...scopedCanvas,editor:{revision:'one'}}})).includes('当前创作范围'))
   const openedCanvas=[]
   const execution=render(null,{onReceipt:(target,receipt)=>openedCanvas.push([target,receipt.nodeId]),reply:{
     receipts:[{kind:'harness',text:'studio_canvas · 已执行',callId:'call'},{kind:'workspace',target:'canvas',nodeId:'output',text:'查看产物'}],
     errors:['studio_canvas：'+JSON.stringify({code:'INVALID_ARGUMENT',message:'missing nodeIds'})],
   }})
-  assert.ok(execution.some(node=>node.type==='details' && node.props['aria-label']==='执行记录' && !node.props.open),'execution records start collapsed')
-  assert.ok(text(execution).includes('部分操作参数不匹配，本轮未完成。'))
+  assert.ok(execution.some(node=>node.type==='button' && node.props['aria-expanded']===false && node.props.className==='md-thought-head'),'execution records start collapsed')
+  assert.ok(text(execution).includes('missing nodeIds'),'show the actual actionable failure reason')
   assert.ok(execution.some(node=>node.type==='pre' && node.props.children.join('').includes('missing nodeIds')),'technical details are preserved for inspection')
   execution.find(node=>node.type==='button' && node.props.className?.includes('md-receipt')).props.onClick()
   assert.deepEqual(openedCanvas,[['canvas','output']],'the output still opens the actual canvas node')

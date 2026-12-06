@@ -26,7 +26,7 @@ import { NewApiService, newApiCodec, newApiDescriptor } from './newapi-service.j
 import { readVideoMaterial } from '../media-desk/src/video-material.js'
 import { saveConversationIdea } from '../media-desk/src/idea-create.js'
 import { Store } from '../media-desk/src/store.js'
-import { studioAgentContext, studioExecutionContext, studioMediaSelection, isStudioTurn } from '../media-desk/src/studio/agent-context.js'
+import { studioAgentContext, studioExecutionContext, studioMediaCandidates, studioMediaSelection, isStudioTurn } from '../media-desk/src/studio/agent-context.js'
 import { analyzeLocalVideo, conversationVideo,digestVideo } from '../media-desk/src/local-video.js'
 import { VIDEO_EVIDENCE_RULES } from '../media-desk/src/video-evidence.js'
 import { callModel, defaultSelection, modelInfo, withDeskModel } from '../media-desk/src/ai.js'
@@ -207,8 +207,9 @@ export function apply(ctx, config) {
     if (!isStudioTurn(exec?.agent)) return providers
     const id = activeCatalog()?.id
     const selected = kind && studioMediaSelection(exec.agent, kind)
+    const candidates = kind && studioMediaCandidates(exec.agent, kind)
     return new Map(id ? [...providers].filter(([, provider]) => provider.id.startsWith(`newapi:${id}:`) &&
-      provider.apiKeyEnv === `DEEPIMAGE_NEWAPI_${id}` && (!selected || provider.id === selected)) : [])
+      provider.apiKeyEnv === `DEEPIMAGE_NEWAPI_${id}` && (!(candidates?.length || selected) || (candidates || [selected]).includes(provider.id))) : [])
   }
   const imageAccountGuard = provider => {
     const accountId = /^DEEPIMAGE_NEWAPI_(\d+)$/.exec(provider.apiKeyEnv)?.[1]
@@ -439,7 +440,7 @@ export function apply(ctx, config) {
     const invalid = message => Object.assign(new Error(message), { definiteRejection:true })
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 20000) throw invalid('请输入 1 至 20000 个字符的语音内容。')
     const available = providersForTurn(audioProviders(), exec, 'audio'), configured = config.defaultAudioProvider?.get?.() || ''
-    const selected = args.provider || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
+    const selected = args.provider || studioMediaSelection(exec?.agent,'audio') || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
     if (!selected || !available.has(selected)) throw invalid('请选择可用的音频服务商。')
     const provider = requireProvider(available, selected, 'audio')
     const credential = await ctx.credentials.resolve(credentialRef(provider.apiKeyEnv))
@@ -513,7 +514,7 @@ export function apply(ctx, config) {
     if(!kind)return args
     const available=providersForTurn(({image:imageProviders,video:videoProviders,audio:audioProviders}[kind])(),{agent},kind)
     const configured=(kind === 'image' ? config.defaultImageProvider?.get?.() : kind === 'audio' ? config.defaultAudioProvider?.get?.() : '') || ''
-    const selected=args.provider || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
+    const selected=args.provider || studioMediaSelection(agent,kind) || (available.has(configured) ? configured : '') || (available.size === 1 ? available.keys().next().value : '')
     if(!selected || !available.has(selected))throw Object.assign(new Error('请先从当前账号选择本次使用的模型。'),{code:'MODEL_REQUIRED',status:409})
     return {...args,provider:available.get(selected).id}
   }
