@@ -3,6 +3,8 @@ const kinds=new Set(['poster','presentation','web','image','video','audio'])
 export function localOutputIntent(message,history=[],projectBrief='') {
   const followup=/^(?:可以|好的|确认|请)?(?:继续(?:生成)?|开始生成|执行)[。！!\s]*$/i
   let text=String(message || '').trim()
+  const instruction=text.split(/固定作品：|\n/)[0]
+  if(/发布文案|发布标题|发布正文|内容库草稿/.test(instruction) && !/(?:生成|制作|创建|设计|剪辑).{0,12}(?:视频|图片|海报|成片|短片|动画|PPT|网页)/i.test(instruction))return null
   if(followup.test(text))text=history.findLast(row=>row.role==='user'&&!followup.test(row.text?.trim())&&!row.internal)?.text || projectBrief || text
   if(/先别生成|不要生成|(?:仅(?:需|要)|只(?:需要|要|做|写|输出)).{0,8}(?:方案|脚本|分镜|提示词)|为什么|怎么(?:做|才能)|进度如何|进度怎么样/.test(text))return null
   if(/(?:视频|短片|广告)(?:脚本|方案|分镜)[。.!！\s]*$/.test(text))return null

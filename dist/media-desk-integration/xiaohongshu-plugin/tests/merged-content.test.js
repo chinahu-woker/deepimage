@@ -25,7 +25,7 @@ test('工作台与平台记录合并且保留真实发布状态', () => {
   assert.equal(result[0].publications[0].id, 'x')
   assert.equal(result[0].status, 'ready')
   assert.equal(result[1].title, '独立草稿')
-  assert.equal(result[1].status, 'ready')
+  assert.equal(result[1].status, 'attention')
   assert.equal(publicationLabel(result[1].platformPost), '抖音 · 待确认')
   assert.equal(items[0].status, 'draft')
   const published = mergeContent(items, [{ ...tasks[0], status: 'published' }])

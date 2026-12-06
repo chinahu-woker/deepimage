@@ -9,14 +9,14 @@ import { activateProject } from './transport'
 import CanvasHost from '@canvas/pages/workspace/panels/canvas/canvasHost.vue'
 import { useWorkspaceStore } from '@canvas/stores/workspace'
 import { loadSettings } from '@canvas/stores/settings'
-import { canvasAppearance } from './appearance'
+import { applyCanvasAppearance } from './appearance'
 import { isReadOnlyCanvasTool } from '../src/studio/canvas-tool-policy.js'
 import { assertGenerationSource } from '../src/studio/generation-source.js'
 import { canvasOperations } from '@toonflow/tool-canvas/runtime'
 import { z } from '@toonflow/nodes-scaffold/runtime'
 import 'element-plus/theme-chalk/base.css'
 
-type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onVisible?:()=>void;onState?:(state:unknown)=>void}
+type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onVisible?:()=>void;onState?:(state:unknown)=>void;onAddToContent?:(source:{canvasId:string;nodeId:string})=>Promise<void>}
 let current:MountOptions | undefined
 
 export async function mountCanvas(element:HTMLElement,options:MountOptions) {
@@ -27,6 +27,11 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   const app=createApp({render:() => h(CanvasHost,{ref:panel,initialCanvasId:options.canvasId,active:active.value,settingsVisible:false})})
   app.provide('canvasOverlayTarget',element)
   app.provide('studioPositionNodeTools',positionNodeTools.bind(undefined,element))
+  app.provide('studioAddToContent',async (nodeId:string)=>{
+    if(!panel.value?.canvasId || !options.onAddToContent)throw new Error('画布尚未连接，请稍后再试。')
+    await panel.value.flushSave()
+    await options.onAddToContent({canvasId:panel.value.canvasId,nodeId})
+  })
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
     const {webViewport}=await import('../src/studio/web-viewport.js')
     return webViewport({html},fallback)
@@ -79,21 +84,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
     },
     setActive(value:boolean) {active.value=value;if(value){current=options;activateProject(options.projectId)}},
     appearance(value:any) {
-      canvasAppearance.value=value
-      const palette=value.palette || {}
-      const properties={'--el-bg-color':'background','--el-bg-color-page':'background','--el-bg-color-overlay':'surface','--el-fill-color-blank':'surface','--el-fill-color-light':'hover','--el-fill-color':'active','--el-text-color-primary':'text','--el-text-color-regular':'text','--el-text-color-secondary':'secondary','--el-text-color-placeholder':'muted','--el-border-color':'border','--el-border-color-light':'border','--el-border-color-lighter':'border','--el-color-primary':'accent','--el-color-danger':'danger'}
-      element.dataset.theme=value.theme
-      for (const [property,key] of Object.entries(properties)) if(palette[key]) {
-        for(const target of [element,document.documentElement])if(target.style.getPropertyValue(property) !== palette[key])target.style.setProperty(property,palette[key])
-      }
-      element.style.setProperty('--el-border-radius-base',`${value.radius || 8}px`)
-      for(const target of [element,document.documentElement]) {
-        const fill=palette.active || palette.hover,mask=value.theme === 'dark' ? '#151517aa' : '#ffffffaa'
-        if(target.style.getPropertyValue('--el-fill-color-dark') !== fill)target.style.setProperty('--el-fill-color-dark',fill)
-        if(target.style.getPropertyValue('--el-mask-color-extra-light') !== mask)target.style.setProperty('--el-mask-color-extra-light',mask)
-      }
-      element.style.fontFamily=value.fontFamily || 'inherit'
-      element.style.colorScheme=value.theme
+      applyCanvasAppearance(element,value)
     },
     async call(name:string,args:Record<string,unknown> = {},canvasId?:string,signal:AbortSignal = new AbortController().signal) {
       signal.throwIfAborted()

@@ -1,4 +1,5 @@
 import { mergeProjectActivity } from './project-activity.js'
+import { contentEntriesVersion,projectContentEntries,mergeContentEntries } from '../src/content-library-state.js'
 import { librarySaveIntent } from '../src/asset-library-intent.js'
 import { rememberProjectOpen } from './project-open-time.js'
 import { workflowTemplateIntent } from '../src/workflow-template-intent.js'
@@ -334,6 +335,7 @@ function pollProjectChat(id, threadId, key, observers) {
       const pinned = before.projectChatPin
       const relevantPin = pinned && inConversation(pinned,id,threadId)
       const params = new URLSearchParams({id,threadId:threadId || 'main',after,count,runsVersion,
+        contentVersion:contentEntriesVersion(projectContentEntries(before.state?.items || [],id)),
         ...(relevantPin && pinned.runId && {runId:pinned.runId})})
       if (relevantPin && !before.state?.chat.some(row=>inConversation(row,id,threadId) && matchesTaskDestination(row,pinned))) {
         params.set('loadTaskRecord','1')
@@ -355,6 +357,10 @@ function pollProjectChat(id, threadId, key, observers) {
         if ((data.chat || data.item) && current.state && item(current.state) === item(before.state)) {
           patch.state = { ...current.state, chat: data.chat ? [...current.state.chat.filter(row => !inConversation(row, id, threadId)), ...data.chat] : current.state.chat,
             items: data.item ? current.state.items.map(row => row.id === id ? data.item : row) : current.state.items }
+        }
+        if(Array.isArray(data.contentEntries) && current.state) {
+          const state=patch.state || current.state
+          patch.state={...state,items:mergeContentEntries(state.items,before.state?.items || [],id,data.contentEntries)}
         }
         if (Object.keys(patch).length) setDesk(patch)
       }

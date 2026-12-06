@@ -1,4 +1,5 @@
 import { resolveMediaChoices } from '../../shared/model-candidates.js'
+import { contentEntriesVersion,projectContentEntries } from './content-library-state.js'
 import { fingerprint } from './studio/repository.js'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
 import {canvasTaskRows,abandonCanvasTask,abandonFailedCanvasTasks} from './studio/canvas-task-queue.js'
@@ -2174,7 +2175,9 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
       const pending = !activity.active && item && failedVideoRequest(chat.filter(row=>!row.taskRecord), item, item.videoProject?.toonflow?.canvasId, '继续', true)
       if (pending?.origin) activity.resumeVideo = { origin: pending.origin, canvasId: pending.canvasId, shots: pending.shots.map(s => s.number) }
       const runsVersion = [...(activity.runs || []),...mediaDraftVersions].map(run => run.id + '/' + run.version).join(',')
-      return reply(200, { activity, ...(changed && {chat}), ...((changed || (runsVersion && runsVersion !== url.searchParams.get('runsVersion'))) && {item}) })
+      const contentEntries=projectContentEntries(state.items,id)
+      return reply(200, { activity, ...(changed && {chat}), ...((changed || (runsVersion && runsVersion !== url.searchParams.get('runsVersion'))) && {item}),
+        ...(contentEntriesVersion(contentEntries) !== url.searchParams.get('contentVersion') && {contentEntries}) })
     }
     if (path === 'toonflow/status') {
       if (!localCanvas) return reply(403, { error:'视频画布仅支持本机访问。' })
@@ -2782,6 +2785,7 @@ export default {
     const toonflow = new StudioCanvasRuntime(store.root, { store, video, ctx, settings, activeCatalog: config.activeCatalog, imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, relayRequest: config.relayRequest, workflowKey:config.workflowKey })
     const workspaceStore = new WorkspaceStore(store.root, { filesDir: store.filesDir })
     store.useWorkspace(workspaceStore)
+    ctx.reflect?.provide('deepOperationContent',{store})
     const desk = { activeCatalog: config.activeCatalog, settings, producer, monid, toonflow, workspaceStore, video, styleSamples, planning: new Map(), chatTurns: new Map(), projectTurns: new ProjectTurnQueue(), videoRecovered: new Set(), imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, vocalAdapter:config.vocalAdapter }
     desk.canvasEngine = new CanvasEngine(workspaceStore, desk, store)
     desk.studio = new StudioService(ctx,store,desk)

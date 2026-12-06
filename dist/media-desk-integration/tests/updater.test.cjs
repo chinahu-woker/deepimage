@@ -37,7 +37,7 @@ const context = {
   releaseVerification: { async verifyReleaseArchive(bytes, options) { assert.deepEqual(bytes, archive); assert.equal(options.currentVersion, '0.1.1'); if (context.rejectSignature) throw new Error('发布签名验证失败'); context.verifiedVersion = options.expectedVersion } },
   Service, createHash, homedir: () => temporary, join: path.join,
   mkdir: fsp.mkdir, rename: fsp.rename, writeFile: fsp.writeFile,
-  readFile: async () => JSON.stringify({ version: '0.1.1', deepImageEdition: edition }),
+  readFile: async file => file === 'manifest' ? JSON.stringify({ version: '0.1.1', deepImageEdition: edition }) : fsp.readFile(file),
   Buffer, URL, Set, Map, Number, Object, Array, String, JSON, Error, AbortSignal, AbortController, Math, setTimeout, clearTimeout,
   process: { env: { DSH_HOME: temporary }, pid: 123, kill: process.kill },
   fetch: async (url, options) => {
@@ -185,6 +185,67 @@ vm.runInNewContext(source, context)
   wrongEdition = true
   await assert.rejects(() => updater.request({ action: 'check' }), /不完整/)
   wrongEdition = false
+  let installedCount = 0, queuedCount = 0
+  pluginManager.installBundle = async () => { installedCount++; return { application: 'applied' } }
+  const scheduleUpdate = context.scheduleDesktopUpdate
+  context.scheduleDesktopUpdate = async (_profile, prepared, options) => { assert.equal(options.restart, true); queuedCount++; return { ...prepared, scheduled: true, restarting: true, id: 'approved-helper' } }
+  context.process.platform = 'win32'
+  context.process.versions = { electron: 'test' }
+  const automatic = new context.DeepImageUpdater(ctx)
+  const ready = await automatic.request({ action: 'autoUpdate', version: '0.1.2' })
+  assert.equal(ready.awaitingApproval, true)
+  assert.equal(queuedCount, 0, 'automatic downloading must not schedule an exit-time installation before approval')
+  assert.equal(installedCount, 0)
+  assert.equal((await automatic.request({ action: 'claimRestart', version: ready.version })).claimed, true)
+  assert.equal((await automatic.request({ action: 'claimRestart', version: ready.version })).claimed, false, 'only one window automatically opens the restart prompt')
+  const afterDownload = requests.length
+  await automatic.request({ action: 'autoUpdate', version: ready.version })
+  assert.equal(requests.length, afterDownload, 'postponing an update preserves the verified download')
+  assert.equal(queuedCount, 0, 'retrying the automatic check does not imply restart approval')
+  const approved = await automatic.request({ action: 'approveUpdate', version: ready.version })
+  assert.equal(approved.awaitingApproval, false)
+  assert.equal(approved.scheduled, true)
+  assert.equal(queuedCount, 1)
+  await automatic.request({ action: 'approveUpdate', version: ready.version })
+  assert.equal(queuedCount, 1, 'repeated clicks cannot queue a second helper')
+  const tampered = new context.DeepImageUpdater(ctx)
+  await tampered.request({ action: 'autoUpdate', version: ready.version })
+  const cachedArchive = tampered.readyUpdate.path
+  await fsp.writeFile(cachedArchive, 'tampered archive')
+  await assert.rejects(() => tampered.request({ action: 'approveUpdate', version: ready.version }), /缓存更新包校验失败/)
+  assert.equal(queuedCount, 1, 'a modified cache cannot be installed after approval')
+  assert.equal(tampered.readyUpdate, null, 'an invalid archive must be discarded so a later check can download it again')
+  await fsp.writeFile(cachedArchive, archive)
+  context.process.platform = 'darwin'
+  const startupOnly = new context.DeepImageUpdater(ctx)
+  assert.equal((await startupOnly.request({ action: 'autoUpdate', version: ready.version })).awaitingApproval, true)
+  assert.equal(installedCount, 0, 'a host without hot reload also waits for approval')
+  await startupOnly.request({ action: 'approveUpdate', version: ready.version })
+  assert.equal(installedCount, 0, 'desktop updates finish in the helper after the authorized exit')
+  assert.equal(queuedCount, 2, 'macOS also starts the automatic restart helper')
+  let pendingInstall
+  pluginManager.installBundle = async () => { installedCount++; return new Promise(resolve => { pendingInstall = resolve }) }
+  const live = new context.DeepImageUpdater({ ...ctx, get: name => name === 'hmr' ? {} : ctx.get(name) })
+  const installs = [live.request({ action: 'autoUpdate', version: ready.version }), live.request({ action: 'autoUpdate', version: ready.version })]
+  while (!pendingInstall) await new Promise(resolve => setImmediate(resolve))
+  const installing = await live.request({ action: 'status' })
+  assert.equal(installing.progress.stage, 'installing')
+  assert.equal(installing.readyUpdate, null, 'another window must not ask for restart authorization during a live installation')
+  assert.equal((await live.request({ action: 'claimRestart', version: ready.version })).claimed, false)
+  pendingInstall({ application: 'applied' })
+  const concurrent = await Promise.all(installs)
+  assert.equal(concurrent[0].application, 'applied')
+  assert.equal(installedCount, 1, 'two windows share one automatic installation')
+  let restartInstalls = 0
+  const restartHost = new context.DeepImageUpdater({ ...ctx, get: name => name === 'hmr' ? {} : ctx.get(name), pluginManager: { ...pluginManager, installBundle: async () => { restartInstalls++; return { application: 'restart-required' } } } })
+  await restartHost.request({ action: 'autoUpdate', version: ready.version })
+  assert.equal((await restartHost.request({ action: 'approveUpdate', version: ready.version })).awaitingApproval, false)
+  await restartHost.request({ action: 'autoUpdate', version: ready.version })
+  await restartHost.request({ action: 'approveUpdate', version: ready.version })
+  assert.equal(restartInstalls, 1, 'waiting for a restart never installs the same archive again')
+  context.scheduleDesktopUpdate = scheduleUpdate
+  delete context.process.platform
+  delete context.process.versions
   const profile = ctx.get('profileContext')
   await context.updateState.writeUpdateState({ ...profile, version: '0.1.2', id: 'existing-helper' }, 'waiting-exit', '等待 Harness 退出。')
   context.process.platform = 'win32'
@@ -205,6 +266,7 @@ vm.runInNewContext(source, context)
   await assert.rejects(() => updater.request({ action: 'status' }), /本机用户/)
   await assert.rejects(() => updater.request({ action: 'progress' }), /本机用户/)
   await assert.rejects(() => claim(updater, website.latest), /本机用户/)
+  for (const action of ['autoUpdate', 'approveUpdate', 'claimRestart']) await assert.rejects(() => updater.request({ action, version: ready.version }), /本机用户/)
   console.log('Updater checks passed: anonymous API, public-page fallback, version, integrity and access.')
 })().catch(error => { console.error(error); process.exitCode = 1 })
   .finally(() => fs.rmSync(temporary, { recursive: true, force: true }))

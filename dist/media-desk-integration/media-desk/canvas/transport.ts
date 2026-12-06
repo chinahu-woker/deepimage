@@ -5,7 +5,7 @@ export const projects=new Map<string,string>()
 export const projectForDirectory=(directory:string) => projects.get(directory)
 export const editorHost=(directory:string) => [...document.querySelectorAll<HTMLElement>('[data-native-canvas]')].find(element => element.dataset.directory === directory)?.closest('.md-workspace-canvas') || document.body
 const revisions=new Map<string,string>()
-const apiUrl=(path:string,projectId=currentProject!) => `/media-desk/v2/projects/${encodeURIComponent(projectId)}/canvas-api${path.replace(/^\/api/,'')}`
+export const apiUrl=(path:string,projectId=currentProject!) => `/media-desk/v2/projects/${encodeURIComponent(projectId)}/canvas-api${path.replace(/^\/api/,'')}`
 ;(window as any).__deepOperationCanvasApi=apiUrl
 
 // This axios runtime belongs to the canvas library, not the host application.

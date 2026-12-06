@@ -5,7 +5,8 @@ const os = require('node:os')
 const path = require('node:path')
 const vm = require('node:vm')
 const Module = require('node:module')
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
+const { promisify } = require('node:util')
 const { createHash, generateKeyPairSync, sign } = require('node:crypto')
 const { gzipSync } = require('node:zlib')
 const tar = require('tar-stream')
@@ -50,8 +51,100 @@ async function fixture(t) {
     for (const [name, bytes] of files) { await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true }); await fs.writeFile(path.join(root, name), bytes) }
     return { stdout: '' }
   }
-  return { plan, profile, root, old, install: runtime.exports.install, installFiles }
+  return { plan, profile, root, old, install: runtime.exports.install, afterExit: runtime.exports.afterExit, installFiles }
 }
+
+function restarting(plan) {
+  return { ...plan, pids: [2147483646, 2147483645], restart: {
+    platform: 'darwin', executable: '/Applications/Test Harness.app/Contents/MacOS/Harness', desktopPid: 2147483646, args: [],
+  } }
+}
+
+test('authorized restart quits first, installs a verified update, then reopens the application', async t => {
+  const f = await fixture(t), order = [], plan = restarting(f.plan)
+  let running = true
+  const result = await f.afterExit(plan, {
+    delay: async () => {}, isAlive: () => running,
+    requestQuit: async () => { order.push('quit'); running = false },
+    run: async () => { assert.equal(running, false); order.push('install'); return f.installFiles() },
+    relaunch: async () => {
+      assert.equal(JSON.parse(await fs.readFile(path.join(f.root, 'package.json'))).version, plan.version)
+      order.push('relaunch')
+    },
+  })
+  assert.deepEqual(order, ['quit', 'install', 'relaunch'])
+  assert.equal(result.restarted, true)
+  assert.equal((await readUpdateState(plan)).stage, 'succeeded')
+})
+
+test('an install failure restores the old version and automatically reopens it', async t => {
+  const f = await fixture(t), plan = restarting(f.plan)
+  let reopened = 0
+  await assert.rejects(f.afterExit(plan, {
+    delay: async () => {}, isAlive: () => false, requestQuit: async () => {},
+    run: async () => { await fs.rm(f.root, { recursive: true, force: true }); throw Error('simulated install failure') },
+    relaunch: async () => { assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old); reopened++ },
+  }), /已恢复/)
+  assert.equal(reopened, 1)
+  assert.equal((await readUpdateState(plan)).stage, 'failed')
+})
+
+test('a refused graceful exit leaves the current version running and never installs or relaunches', async t => {
+  const f = await fixture(t), plan = restarting(f.plan)
+  let time = 0
+  await assert.rejects(f.afterExit(plan, {
+    now: () => time, delay: async ms => { time += ms }, waitTimeoutMs: 1000,
+    isAlive: () => true, requestQuit: async () => {},
+    run: async () => assert.fail('must not install while the app is running'),
+    relaunch: async () => assert.fail('must not start a second app'),
+  }), /应用尚未安全退出/)
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+  assert.equal((await readUpdateState(plan)).stage, 'failed')
+})
+
+test('a native shutdown error after the desktop exits still waits for the Host and completes the update', async t => {
+  const f = await fixture(t), plan = restarting(f.plan), order = []
+  let requested = false, hostRunning = true
+  await f.afterExit(plan, {
+    delay: async () => { if (requested) { hostRunning = false; order.push('host-exited') } },
+    isAlive: pid => !requested || (pid === plan.pids[1] && hostRunning),
+    requestQuit: async () => { requested = true; order.push('desktop-exited'); throw Error('native API returned after exit') },
+    run: async () => { assert.equal(hostRunning, false); order.push('install'); return f.installFiles() },
+    relaunch: async () => { order.push('relaunch') },
+  })
+  assert.deepEqual(order, ['desktop-exited', 'host-exited', 'install', 'relaunch'])
+})
+
+test('a partial shutdown that leaves the Host running cannot replace locked files or launch a second app', async t => {
+  const f = await fixture(t), plan = restarting(f.plan)
+  let requested = false, time = 0
+  await assert.rejects(f.afterExit(plan, {
+    now: () => time, delay: async ms => { time += ms }, waitTimeoutMs: 1000,
+    isAlive: pid => !requested || pid === plan.pids[1],
+    requestQuit: async () => { requested = true; throw Error('partial native shutdown') },
+    run: async () => assert.fail('the Host still holds the installation open'),
+    relaunch: async () => assert.fail('a second app would race the old Host'),
+  }), /现有版本未改动/)
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+})
+
+test('an invalid downloaded archive cannot close the current application', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.plan.archive, 'invalid archive')
+  await assert.rejects(f.afterExit(restarting(f.plan), { requestQuit: async () => assert.fail('must validate before quitting') }))
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+})
+
+test('an already installed update only verifies and restarts without reinstalling', async t => {
+  const f = await fixture(t)
+  await f.install(f.plan, { run: f.installFiles })
+  let reopened = 0
+  await f.afterExit({ ...restarting(f.plan), installed: true }, {
+    delay: async () => {}, isAlive: () => false, requestQuit: async () => {},
+    run: async () => assert.fail('must not install a second time'), relaunch: async () => { reopened++ },
+  })
+  assert.equal(reopened, 1)
+})
 
 test('a signed update installs, preserves the disabled state and persists success', async t => {
   const f = await fixture(t)
@@ -111,4 +204,105 @@ test('the shipped helper runs outside node_modules and reports preflight failure
   assert.doesNotMatch(output, /MODULE_NOT_FOUND/)
   assert.equal((await readUpdateState(plan)).stage, 'failed')
   assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+})
+
+// These cases execute the real Windows PowerShell/C# Restart Manager bridge.
+// Run on Windows: node --test tests/update-runtime.test.cjs tests/update-ui.test.cjs
+async function windowsFixture(t, policy = 'accept') {
+  const cleanup = [], children = []
+  const f = await fixture({ after: fn => cleanup.push(fn) })
+  const trackedSpawn = (...args) => { const child = spawn(...args); children.push(child); return child }
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode !== null || child.signalCode !== null) continue
+      const ended = new Promise(resolve => child.once('close', resolve))
+      child.kill() // Only disposable fixture processes; never the installed Harness.
+      await ended
+    }
+    for (const dispose of cleanup) await dispose()
+  })
+  const executable = path.join(f.plan.home, 'Harness test & 中文.exe')
+  const desktopLog = path.join(f.plan.home, 'desktop-events.txt')
+  const hostLog = path.join(f.plan.home, 'host-events.txt')
+  const source = `using System;
+using System.IO;
+using System.Diagnostics;
+using System.Windows.Forms;
+public class RestartTestForm : Form {
+  FileStream held; string log; bool refuse; int parent;
+  System.Windows.Forms.Timer timer;
+  public RestartTestForm(string[] args) {
+    held = new FileStream(args[0], FileMode.Open, FileAccess.Read, FileShare.Read);
+    log = args[1]; refuse = args[2] == "refuse";
+    Text = "deepOperation isolated restart test";
+    if (args.Length > 3) {
+      parent = Int32.Parse(args[3]); ShowInTaskbar = false; Opacity = 0;
+      timer = new System.Windows.Forms.Timer(); timer.Interval = 100;
+      timer.Tick += delegate { try { using (var p = Process.GetProcessById(parent)) { if (p.HasExited) Close(); } } catch (ArgumentException) { Close(); } };
+      timer.Start();
+    }
+  }
+  protected override void OnShown(EventArgs e) { base.OnShown(e); File.AppendAllText(log, "started " + Process.GetCurrentProcess().Id + "\\n"); }
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x0011) { m.Result = refuse ? IntPtr.Zero : new IntPtr(1); return; }
+    if (m.Msg == 0x0016 && m.WParam != IntPtr.Zero) BeginInvoke((Action)delegate { Close(); });
+    base.WndProc(ref m);
+  }
+  protected override void OnFormClosed(FormClosedEventArgs e) {
+    if (timer != null) timer.Stop(); held.Dispose();
+    File.AppendAllText(log, "exited " + Process.GetCurrentProcess().Id + "\\n"); base.OnFormClosed(e);
+  }
+  [STAThread] public static void Main(string[] args) { Application.EnableVisualStyles(); Application.Run(new RestartTestForm(args)); }
+}`
+  const target = Buffer.from(JSON.stringify({ executable })).toString('base64')
+  const script = `$ErrorActionPreference = 'Stop'
+$target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${target}')) | ConvertFrom-Json
+Add-Type -TypeDefinition @'
+${source}
+'@ -OutputAssembly $target.executable -OutputType WindowsApplication -ReferencedAssemblies 'System.dll','System.Core.dll','System.Windows.Forms.dll','System.Drawing.dll'`
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 30000 })
+  const readEvents = file => fs.readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error })
+  const waitFor = async (check, label) => {
+    const end = Date.now() + 10000
+    while (Date.now() < end) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 50)) }
+    throw Error(label + ' timed out')
+  }
+  const file = path.join(f.root, 'package.json')
+  const desktopArgs = [file, desktopLog, policy]
+  const desktop = trackedSpawn(executable, desktopArgs, { windowsHide: false, stdio: 'ignore' })
+  await waitFor(async () => (await readEvents(desktopLog)).includes('started ' + desktop.pid), 'desktop startup')
+  // The Host holds a Windows file lock and exits only after its parent closes.
+  const host = trackedSpawn(executable, [file, hostLog, 'accept', String(desktop.pid)], { windowsHide: true, stdio: 'ignore' })
+  await waitFor(async () => (await readEvents(hostLog)).includes('started ' + host.pid), 'Host startup')
+  const plan = { ...f.plan, pids: [desktop.pid, host.pid], restart: { platform: 'win32', desktopPid: desktop.pid, executable, args: desktopArgs } }
+  return { ...f, plan, desktop, host, trackedSpawn, readEvents, waitFor, desktopLog, hostLog }
+}
+
+test('Windows native authorization exits the desktop and Host, updates locked files and automatically reopens', { skip: process.platform !== 'win32' }, async t => {
+  const f = await windowsFixture(t)
+  const result = await f.afterExit(f.plan, {
+    // Only the package-manager CLI is substituted; native shutdown, file locking,
+    // signature checks, installation transaction and relaunch execute for real.
+    run: async (_command, args) => {
+      if (args.includes('-EncodedCommand')) return promisify(execFile)(_command, args, { windowsHide: true, timeout: 60000 })
+      assert.ok(args.includes('--ignore-scripts'))
+      assert.ok((await f.readEvents(f.desktopLog)).includes('exited ' + f.desktop.pid))
+      assert.ok((await f.readEvents(f.hostLog)).includes('exited ' + f.host.pid))
+      return f.installFiles()
+    }, spawn: f.trackedSpawn,
+  })
+  assert.equal(result.restarted, true)
+  await f.waitFor(async () => (await f.readEvents(f.desktopLog)).split('\n').filter(line => line.startsWith('started ')).length === 2, 'automatic relaunch')
+  assert.equal(JSON.parse(await fs.readFile(path.join(f.root, 'package.json'))).version, f.plan.version)
+  assert.equal((await readUpdateState(f.plan)).stage, 'succeeded')
+})
+
+test('Windows native shutdown refusal keeps the old version and both original processes alive', { skip: process.platform !== 'win32' }, async t => {
+  const f = await windowsFixture(t, 'refuse')
+  await assert.rejects(f.afterExit(f.plan), /安全退出/)
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
+  assert.equal(f.desktop.exitCode, null)
+  assert.equal(f.host.exitCode, null)
+  assert.equal((await readUpdateState(f.plan)).stage, 'failed')
 })

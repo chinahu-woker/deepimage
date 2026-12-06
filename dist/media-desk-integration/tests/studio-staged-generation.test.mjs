@@ -448,3 +448,67 @@ test('three-stage chain (A -> B -> C), canvas disconnect recovery, and upstream 
   assert.deepEqual(rejectedRun.checkpoint.deferredGenerations, [])
   assert.ok(!f.prepareCalls.includes('sequel-video'))
 })
+
+test('separate studio_generate tool calls in one model response defer downstream shot without errors', async (t) => {
+  let f
+  f = await createStagedFixture(t, async function* () {
+    yield {
+      type: 'block-end',
+      index: 0,
+      block: {
+        type: 'tool-call',
+        id: 'gen-kf',
+        name: 'studio_generate',
+        arguments: JSON.stringify({ nodeId: 'keyframe', modelId: f.imageProvider.id })
+      }
+    }
+    yield {
+      type: 'block-end',
+      index: 1,
+      block: {
+        type: 'tool-call',
+        id: 'gen-mv',
+        name: 'studio_generate',
+        arguments: JSON.stringify({ nodeId: 'mv-video', modelId: f.videoProvider.id })
+      }
+    }
+    yield { type: 'finish', reason: { kind: 'tool-calls' } }
+  })
+
+  const turn = await f.runTurn('split-calls', '制作 15 秒复古拼贴 MV')
+  assert.equal(turn.status, 'awaiting_approval')
+  assert.deepEqual(turn.errors, [])
+  assert.deepEqual(f.prepareCalls, ['keyframe'])
+  assert.equal(f.service.repository.approvals('P').length, 1)
+  assert.deepEqual(
+    f.service.repository.getRun('split-calls').checkpoint.deferredGenerations.map((d) => d.nodeId),
+    ['mv-video']
+  )
+})
+
+test('a newer user message in the same thread supersedes deferred downstream approvals while keeping upstream output', async (t) => {
+  let f
+  f = await createStagedFixture(t, async function* () {
+    yield* toolCall('studio_generate', {
+      shots: [
+        { nodeId: 'keyframe', modelId: f.imageProvider.id },
+        { nodeId: 'mv-video', modelId: f.videoProvider.id }
+      ]
+    })
+  })
+
+  await f.runTurn('superseded-root', '制作 15 秒复古拼贴 MV')
+  const stage1Approval = f.service.repository.approvals('P')[0]
+
+  // User queues a new turn in the same thread before Stage 1 finishes
+  f.service.repository.enqueueOpening('P', { turnId: 'new-direction', message: '换个赛博朋克方向' })
+
+  f.service.repository.decideApproval('P', stage1Approval.id, true)
+  await f.service.executeApproval('P', stage1Approval.id)
+  await Promise.allSettled([...f.service.generations.values()])
+
+  const settled = f.service.repository.getRun('superseded-root')
+  assert.equal(settled.status, 'completed')
+  assert.deepEqual(settled.checkpoint.deferredGenerations, [])
+  assert.deepEqual(f.prepareCalls, ['keyframe'])
+})

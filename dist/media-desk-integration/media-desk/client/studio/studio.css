@@ -1,6 +1,8 @@
 .md-native-canvas-shell,.md-native-canvas,.md-native-canvas>.canvasHost{position:relative;width:100%;height:100%;min-height:0;min-width:0}
 .md-project-graph.is-connecting .canvasOverlay{display:none}
-.md-native-canvas{--el-font-size-base:14px;--el-border-radius-base:8px;background:var(--bg);color:var(--ink)}
+.md-native-canvas{--el-font-size-base:14px;--el-border-radius-base:8px;background:var(--bg);color:var(--ink);container:studio-canvas / inline-size}
+/* Vue Flow pans by coordinates; native focus scrolling would offset every anchor. */
+.md-native-canvas .canvasFlow{overflow:clip}
 .md-canvas-stage:has(.md-project-graph.is-editing-video){display:flex;flex-direction:column}
 .md-canvas-stage:has(.md-project-graph.is-editing-video)>.md-canvas-project-bar{position:relative;inset:auto;transform:none;flex:none;max-width:none;justify-content:flex-end;border-width:0 0 1px;border-radius:0;box-shadow:none}
 .md-canvas-stage:has(.md-project-graph.is-editing-video)>.md-project-graph{flex:1;height:auto;min-height:0}
@@ -151,6 +153,9 @@
 .md-native-canvas .nodeSkeleton.nodeToolsOverlay {
   display:block;position:absolute;min-width:0;min-height:0;pointer-events:none;visibility:hidden;z-index:6;
 }
+.md-native-canvas .nodeToolsOverlay > .el-popper { pointer-events:auto;max-width:var(--studio-canvas-width);max-height:var(--studio-canvas-height);box-sizing:border-box; }
+.md-native-canvas .nodeToolsOverlay[data-tools-visible="false"] > .el-popper { visibility:hidden!important;pointer-events:none; }
+.md-native-canvas .nodeToolsOverlay > .el-popper > .generationSettings { max-height:min(490px,var(--studio-canvas-height));max-width:100%;box-sizing:border-box; }
 .md-native-canvas .nodeSkeleton.nodeToolsContainer.nodeToolsOverlay > .floatingSlot:is(.topSlot,.bottomSlot) {
   box-sizing: border-box;
   position:absolute;left:0;top:0;bottom:auto;transform:none;translate:none;pointer-events:auto;
@@ -158,13 +163,20 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-.md-native-canvas .nodeToolsOverlay > .floatingSlot:has(> .promptCard) { overflow:visible; }
-.md-native-canvas .nodeToolsOverlay .promptCard { overflow:hidden; }
+.md-native-canvas .nodeSkeleton.nodeToolsContainer.nodeToolsOverlay > .floatingSlot:has(> .promptCard) { overflow:visible; }
+.md-native-canvas .nodeToolsOverlay > .floatingSlot > .promptCard { overflow:hidden; }
 .md-native-canvas .nodeToolsOverlay .promptCard > .el-card__body { max-height:calc(var(--tools-height) - 2px);overflow:auto;box-sizing:border-box;overscroll-behavior:contain; }
+.md-native-canvas .nodeToolsOverlay .promptInputWrap { isolation:isolate; }
 .md-native-canvas .nodeToolsOverlay .promptFooter { position:sticky;bottom:0;background:var(--el-bg-color-overlay);z-index:1; }
 .md-native-canvas .floatingSlot .mediaToolbar > .el-card__body,
 .md-native-canvas .floatingSlot .promptFooter { display:flex; flex-wrap:wrap; align-items:center; }
 .md-native-canvas .floatingSlot .promptCard { overflow: visible; }
+
+@container studio-canvas (max-width:500px) {
+  .md-native-canvas .vue-flow__panel.canvasControlsPanel { top:52px; }
+  .md-native-canvas .vue-flow__panel.vue-flow__minimap.canvasMiniMap { top:104px;width:146px;height:110px; }
+  .md-native-canvas .canvasMiniMap > svg { width:100%;height:100%; }
+}
 
 /* MiniMax Design 1:1 Nodes, Groups & Floating Toolbars */
 .md-native-canvas .nodeSkeleton .titleBar {

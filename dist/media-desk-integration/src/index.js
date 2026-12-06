@@ -1,4 +1,5 @@
 import { registerManagedChatCompaction } from './managed-chat-compaction.js'
+import { installResponsesDefaults } from './text-provider-protocol.js'
 import { registerToolSkills } from './tool-skills.js'
 import { openVocalMusic, singingModel, vocalMusicRoute } from './vocal-music.js'
 import desktopRuntime from './desktop-runtime.cjs'
@@ -123,6 +124,7 @@ const toolOutputSchema = {
 
 export function apply(ctx, config) {
   installLoadingBrand(ctx)
+  ctx.inject(['settings'],child=>installResponsesDefaults(child))
   ctx.inject(['tokenMeter'], child => registerManagedChatCompaction(child, () => config.newApiAccount.get()))
   ctx.inject(['profileContext'], child => {
     const profile=child.get('profileContext')

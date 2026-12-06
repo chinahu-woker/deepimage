@@ -1,11 +1,14 @@
 // 内容管理：看板和表格是同一份数据的两种看法。
 import React from 'react'
-import { dispatchOps, openItem, setDesk, toast, useDesk } from './desk.js'
+import { dispatchOps, openItem, setDesk, toast, useDesk, getDesk, request } from './desk.js'
+import { mergeContentEntries } from '../src/content-library-state.js'
 import { CoverMedia, Dialog, Empty, Icon, IconButton, Segmented } from './ui.jsx'
 import { plural, t, useLang } from './i18n.js'
-import { KIND_LABEL, STATUSES, STATUS_LABEL, displayItem, fmtWhen, posterOf, relativeDay } from './util.js'
+import { KIND_LABEL, displayItem, fmtWhen, posterOf, relativeDay } from './util.js'
 import { usePublicationTasks } from './publish.jsx'
-import { mergeContent, publicationLabel } from './content-data.js'
+import { ContentEditor } from './content-editor.jsx'
+import { ScheduleView } from './schedule.jsx'
+import { mergeContent, publicationLabel, CONTENT_STATUSES as STATUSES, CONTENT_STATUS_LABEL as STATUS_LABEL } from './content-data.js'
 
 function itemMediaKind(item) {
   if (item.videoProject?.shots?.length || item.kind === 'video' || item.materials?.some(m => m?.kind === 'video') || item.creativeRuns?.some(r => r?.exports?.length || r?.steps?.some(s => s?.src))) return 'video'
@@ -22,7 +25,7 @@ function useContentItems(items, mediaFilter = 'all') {
   }), [items, query, mediaFilter])
 }
 
-function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable }) {
+function BoardCard({ item: raw, onOpen, onPost, onRemove, removing, removeUnavailable }) {
   // 有成稿时显示成稿的标题和封面
   const item = displayItem(raw)
   const removeLabel = t('删除《{title}》', { title: item.title })
@@ -43,6 +46,7 @@ function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable })
           }}
           onClick={(event) => {
             if (raw.platformPost) { onPost(raw.platformPost); return }
+            if (raw.contentEntry) { onOpen(raw); return }
             const rect = event.currentTarget.getBoundingClientRect()
             openItem(item.id, { x: rect.left, y: rect.top, w: rect.width, h: rect.height })
           }}
@@ -69,8 +73,7 @@ function BoardCard({ item: raw, onPost, onRemove, removing, removeUnavailable })
   )
 }
 
-function Board({ items, onPost, publishing, publicationWritable }) {
-  const [over, setOver] = React.useState(null)
+function Board({ items, onOpen, onPost, publishing, publicationWritable }) {
   const [removing, setRemoving] = React.useState(false)
   const [confirmTarget, setConfirmTarget] = React.useState(null)
   const removeUnavailable = item => {
@@ -86,10 +89,13 @@ function Board({ items, onPost, publishing, publicationWritable }) {
         await publishing.removePlatformPost(publishing.form, post.platform, post.id)
         toast(post.status === 'published' ? t('本地发布记录已删除。') : t('草稿已删除。'))
       } else {
-        await dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title }) })
+        const result=await dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title }) })
+        if(!result || result.errors?.length)return false
       }
+      return true
     } catch (error) {
       toast(error.message || t('删除失败，请重试。'), { error: true })
+      return false
     } finally {
       setRemoving(false)
     }
@@ -114,26 +120,13 @@ function Board({ items, onPost, publishing, publicationWritable }) {
     <>
     <div className="md-board">
       {STATUSES.map((status) => {
-        // 还停留在灵感状态的分支只是发散草图，不占看板的位置
-        const rows = items.filter(i => i.status === status && !(i.parentId && i.status === 'idea'))
+        const rows = items.filter(i => i.status === status)
         return (
           <section
             key={status}
-            className={`md-board-col ${over === status ? 'is-over' : ''}`}
+            className="md-board-col"
             aria-label={t(STATUS_LABEL[status])}
-            onDragOver={(event) => {
-              event.preventDefault()
-              setOver(status)
-            }}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget)) setOver(null)
-            }}
-            onDrop={(event) => {
-              event.preventDefault()
-              setOver(null)
-              const id = event.dataTransfer.getData('text/media-desk-item')
-              if (id) dispatchOps([{ op: 'set_status', id, status }], { label: t('修改状态') })
-            }}
+
           >
             <header>
               <span className={`md-dot status-${status}`} />
@@ -141,7 +134,7 @@ function Board({ items, onPost, publishing, publicationWritable }) {
               <span className="md-muted">{rows.length}</span>
             </header>
             <div className="md-board-list">
-              {rows.map(item => <BoardCard key={item.id} item={item} onPost={onPost}
+              {rows.map(item => <BoardCard key={item.id} item={item} onOpen={onOpen} onPost={onPost}
                 onRemove={removeCard} removing={removing} removeUnavailable={removeUnavailable(item)} />)}
             </div>
           </section>
@@ -152,11 +145,10 @@ function Board({ items, onPost, publishing, publicationWritable }) {
       <div className="md-form">
         <p style={{ whiteSpace: 'pre-line' }}>{confirmTarget.message}</p>
         <div className="md-form-foot">
-          <button type="button" className="md-btn" onClick={() => setConfirmTarget(null)}>{t('取消')}</button>
-          <button type="button" className="md-btn is-danger" disabled={removing} onClick={() => {
+          <button type="button" className="md-btn" disabled={removing} onClick={() => setConfirmTarget(null)}>{t('取消')}</button>
+          <button type="button" className="md-btn is-danger" disabled={removing} onClick={async () => {
             const target = confirmTarget
-            setConfirmTarget(null)
-            void executeRemove(target.item, target.title)
+            if(await executeRemove(target.item, target.title))setConfirmTarget(null)
           }}>{t('确认删除')}</button>
         </div>
       </div>
@@ -174,7 +166,7 @@ const COLUMNS = [
   { key: 'createdAt', label: '记录于', get: i => i.createdAt },
 ]
 
-function Table({ items, onPost }) {
+function Table({ items, onOpen, onPost }) {
   const [sort, setSort] = React.useState({ key: 'createdAt', dir: -1 })
   const sorted = React.useMemo(() => {
     const column = COLUMNS.find(c => c.key === sort.key)
@@ -203,7 +195,7 @@ function Table({ items, onPost }) {
           {sorted.map((item) => {
             const poster = posterOf(item)
             return (
-              <tr key={item.id} onClick={() => item.platformPost ? onPost(item.platformPost) : openItem(item.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') item.platformPost ? onPost(item.platformPost) : openItem(item.id) }}>
+              <tr key={item.id} onClick={() => item.platformPost ? onPost(item.platformPost) : item.contentEntry ? onOpen(item) : openItem(item.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') item.platformPost ? onPost(item.platformPost) : item.contentEntry ? onOpen(item) : openItem(item.id) }}>
                 <td className="md-table-title">
                   <span className="md-thumb">{poster ? <img src={poster} alt="" loading="lazy" /> : <span>{item.title.slice(0, 1)}</span>}</span>
                   <span><strong>{item.title}</strong><small>{[item.sample && t('示例数据'), item.parentId && t('分支'), t(KIND_LABEL[item.kind]), item.source].filter(Boolean).join(' · ')}</small></span>
@@ -221,17 +213,22 @@ function Table({ items, onPost }) {
   )
 }
 
-function ContentBody({ records, PlatformPost, publishing, publicationWritable = false }) {
-  const [mode, setMode] = React.useState('board')
+function ContentBody({ records, PlatformPost, publishing, publicationWritable = false, publicationData }) {
+  const mode=useDesk(s=>s.contentMode || 'board')
+  const setMode=contentMode=>setDesk({contentMode})
+  const [entryId,setEntryId]=React.useState(null)
+  const entry=records.find(row=>row.id === entryId && row.contentEntry)
   const [mediaFilter, setMediaFilter] = React.useState('all')
   const [selection, setSelection] = React.useState(null)
   const [pending, setPending] = React.useState({ dirty: false, busy: false })
   const [creating, setCreating] = React.useState(false)
   const requestedPost = useDesk(s => s.contentPost)
+  const requestedEntry=useDesk(s=>s.contentEntry)
+  React.useEffect(()=>{if(requestedEntry){setEntryId(requestedEntry);setSelection(null);setDesk({contentEntry:null})}},[requestedEntry])
   const items = useContentItems(records, mediaFilter)
   const query = useDesk(s => s.query)
   const counts = STATUSES.map(s => items.filter(i => i.status === s && !(i.parentId && s === 'idea')).length)
-  const drafts = items.filter(i => i.platformPost || i.production?.status === 'done' || i.drafts?.article || i.drafts?.script).length
+  const drafts=items.filter(i=>i.status === 'draft').length
   const openPost = post => { setPending({ dirty: false, busy: false }); setSelection({ platform: post.platform, id: post.id, create: false }) }
   React.useEffect(() => {
     if (!requestedPost) return
@@ -249,20 +246,19 @@ function ContentBody({ records, PlatformPost, publishing, publicationWritable = 
       {selection && PlatformPost ? <div className="md-content-detail">
         <button type="button" className="md-btn" disabled={pending.busy} onClick={closePost}>{t('返回内容')}</button>
         <PlatformPost key={`${selection.platform}:${selection.id}:${selection.create}`} initialPlatform={selection.platform} targetId={selection.id} initialCreate={selection.create} onPendingChange={setPending} />
-      </div> : <>
+      </div> : entry ? <ContentEditor key={entry.id} item={entry} publishing={publishing} data={publicationData} onClose={()=>setEntryId(null)} onPost={openPost} /> : <>
       <header className="md-page-head">
-        <div><h1>{t('内容')}</h1><p className="md-page-sub">{[
+        <div><h1>{t('内容发布')}</h1><p className="md-page-sub">{[
           t(plural(items.length, '共 1 条', '共 {n} 条'), { n: items.length }),
-          t(plural(counts[0], '1 个灵感待推进', '{n} 个灵感待推进'), { n: counts[0] }),
-          t('{n} 篇已成稿', { n: drafts }), t('{n} 篇已发布', { n: counts[4] }),
+          `${drafts} 条草稿`, `${counts[1]} 条已排期`, `${counts[3]} 条已发布`,
         ].join(' · ')}</p></div>
         <span style={{ flex: 1 }} />
         <label className="md-search"><Icon name="search" size={15} /><input value={query} onChange={e => setDesk({ query: e.target.value })} placeholder={t('搜索标题、标签、平台')} aria-label={t('搜索内容')} /></label>
         <Segmented label={t('内容形态')} value={mediaFilter} onChange={setMediaFilter} options={[{ value: 'all', label: t('全部') }, { value: 'video', label: t('视频') }, { value: 'image', label: t('图文') }, { value: 'audio', label: t('音频') }]} />
-        <Segmented label={t('显示方式')} value={mode} onChange={setMode} options={[{ value: 'board', label: t('看板') }, { value: 'table', label: t('表格') }]} />
+        <Segmented label={t('显示方式')} value={mode} onChange={setMode} options={[{ value: 'board', label: t('看板') }, { value: 'table', label: t('表格') }, {value:'calendar',label:'发布日历'}]} />
         {PlatformPost ? <button type="button" className="md-btn is-primary" onClick={() => setCreating(true)}>{t('新建发布草稿')}</button> : null}
       </header>
-      {items.length === 0 ? <Empty title={query ? t('没有匹配的内容') : t('还没有内容')} hint={query ? t('换个关键词试试。') : t('到灵感页记下第一条。')} /> : mode === 'board' ? <Board items={items} onPost={openPost} publishing={publishing} publicationWritable={publicationWritable} /> : <Table items={items} onPost={openPost} />}
+      {mode === 'calendar' ? <ScheduleView visibleContent={items} publishing={publishing} embedded /> : items.length === 0 ? <Empty title={query ? t('没有匹配的内容') : t('还没有内容')} hint={query ? t('换个关键词试试。') : t('在画布选择成品，点击“添加到内容库”，AI 会写好发布文案并保存。')} /> : mode === 'board' ? <Board items={items} onOpen={item=>setEntryId(item.id)} onPost={openPost} publishing={publishing} publicationWritable={publicationWritable} /> : <Table items={items} onOpen={item=>setEntryId(item.id)} onPost={openPost} />}
       {creating ? <Dialog title={t('选择草稿平台')} onClose={() => setCreating(false)} width={420}>
         <div className="md-form"><p>{t('选择要创建草稿的平台。')}</p><div className="md-form-foot"><button type="button" className="md-btn" onClick={() => { setCreating(false); setSelection({ platform: 'xiaohongshu', id: '', create: true }) }}>小红书</button><button type="button" className="md-btn" onClick={() => { setCreating(false); setSelection({ platform: 'douyin', id: '', create: true }) }}>抖音</button></div></div>
       </Dialog> : null}
@@ -272,13 +268,33 @@ function ContentBody({ records, PlatformPost, publishing, publicationWritable = 
 }
 
 function ConnectedContent({ publishing, items, PlatformPost }) {
-  const { tasks, snapshot } = usePublicationTasks(publishing)
+  const data=usePublicationTasks(publishing)
+  const {tasks,snapshot}=data
   const records = React.useMemo(() => mergeContent(items, tasks), [items, tasks])
-  return <ContentBody records={records} PlatformPost={PlatformPost} publishing={publishing} publicationWritable={snapshot.writable} />
+  return <ContentBody records={records} PlatformPost={PlatformPost} publishing={publishing} publicationWritable={snapshot.writable} publicationData={data} />
 }
 
 export function ContentView({ publishing, PlatformPost }) {
   useLang()
+  const active=useDesk(s=>s.view === 'content' && !s.focusId)
+  const [syncError,setSyncError]=React.useState('')
+  React.useEffect(()=>{
+    if(!active)return
+    let stopped=false,timer
+    const controller=new AbortController()
+    const sync=async()=>{
+      const before=getDesk().state?.items || []
+      try {
+        const {entries}=await request('v2/content',undefined,{signal:controller.signal})
+        if(stopped)return
+        setDesk(current=>({state:{...current.state,items:mergeContentEntries(current.state.items,before,null,entries)}}))
+        setSyncError('')
+      } catch(error) {if(!stopped)setSyncError(error.message)}
+      if(!stopped)timer=setTimeout(sync,3000)
+    }
+    void sync()
+    return()=>{stopped=true;controller.abort();clearTimeout(timer)}
+  },[active])
   const items = useDesk(s => s.state.items)
-  return publishing ? <ConnectedContent publishing={publishing} items={items} PlatformPost={PlatformPost} /> : <ContentBody records={mergeContent(items, [])} PlatformPost={PlatformPost} />
+  return <>{syncError ? <p className="md-library-sync-error" role="status">内容库同步失败：{syncError}，正在重试。</p> : null}{publishing ? <ConnectedContent publishing={publishing} items={items} PlatformPost={PlatformPost} /> : <ContentBody records={mergeContent(items, [])} PlatformPost={PlatformPost} />}</>
 }

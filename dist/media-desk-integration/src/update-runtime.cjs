@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 const { withRuntimeLock } = require('./runtime-lock.cjs')
 const { verifyReleaseArchive, verifyEnvelope } = require('./release-verifier.cjs')
 const { writeUpdateState } = require('./update-state.cjs')
+const desktopRestart = require('./update-restart.cjs')
 const run = promisify(execFile)
 const packageName = 'dsh-media-generation'
 const profileFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.yml', 'cordis.patch.yml', '.npmrc']
@@ -132,7 +133,9 @@ async function installTransaction(plan, options) {
     } catch (error) {
       try { await restore(profile, backup, saved) }
       catch (failure) {
-        throw new Error('更新失败，自动恢复未完成。安装备份保存在 ' + backup + '。请运行最新安装器重试。', { cause: failure })
+        const error = new Error('更新失败，自动恢复未完成。安装备份保存在 ' + backup + '。请运行最新安装器重试。', { cause: failure })
+        error.recoveryFailed = true
+        throw error
       }
       await atomicJson(journal, { state: 'restored', files: saved })
       throw new Error('更新未完成，已恢复更新前的插件安装。' + (error.message || ''), { cause: error })
@@ -146,17 +149,62 @@ async function installTransaction(plan, options) {
   })
 }
 
-async function afterExit(plan) {
+async function afterExit(plan, options = {}) {
+  try { return await updateAfterExit(plan, options) }
+  catch (error) {
+    await writeUpdateState(plan, 'failed', error.message || '自动更新未完成，当前安装已保留。').catch(() => {})
+    throw error
+  }
+}
+
+async function updateAfterExit(plan, options) {
   if (!Array.isArray(plan.pids) || !plan.pids.length || !plan.pids.every(pid => Number.isSafeInteger(pid) && pid > 1)) throw new Error('更新等待进程无效。')
-  const end = Date.now() + 24 * 60 * 60 * 1000
-  await writeUpdateState(plan, 'waiting-exit', '更新包已就绪，请从系统托盘完全退出 Harness；关闭窗口不会退出后台进程。')
+  if (plan.pids.includes(process.pid)) throw new Error('更新助手不能退出自身。')
+  const profile = path.join(path.resolve(plan.home), 'profiles', plan.name)
+  if (plan.restart) {
+    desktopRestart.validateRestart(plan)
+    // An invalid archive must never close the user's application.
+    if (plan.installed) await verifyInstalled(profile, plan.version)
+    else await verifyReleaseArchive(await fs.readFile(plan.archive), { expectedVersion: plan.version })
+  }
+  const clock = options.now || Date.now, wait = options.delay || delay
+  const alive = options.isAlive || (pid => { try { process.kill(pid, 0); return true } catch (error) { if (error.code !== 'ESRCH') throw error; return false } })
+  await writeUpdateState(plan, 'waiting-exit', plan.restart ? '已获授权，正在安全退出 Harness，更新完成后将自动重新打开。' : '更新包已就绪，请从系统托盘完全退出 Harness；关闭窗口不会退出后台进程。')
+  if (plan.restart) {
+    // Let the originating authorization RPC acknowledge before its Host shuts down.
+    await wait(750)
+    try { await (options.requestQuit || desktopRestart.requestQuit)(plan, options) }
+    catch (error) {
+      // A native API can report an error after the desktop has already exited.
+      // In that case finish waiting for its Host rather than strand the app closed.
+      if (plan.pids.every(alive)) throw error
+    }
+  }
+  const end = clock() + (options.waitTimeoutMs ?? (plan.restart ? 60000 : 24 * 60 * 60 * 1000))
   let waiting = [...plan.pids]
   while (waiting.length) {
-    waiting = waiting.filter(pid => { try { process.kill(pid, 0); return true } catch (error) { if (error.code !== 'ESRCH') throw error; return false } })
-    if (Date.now() > end) throw new Error('等待 Harness 退出超时。')
-    if (waiting.length) await delay(500)
+    waiting = waiting.filter(alive)
+    if (clock() > end) throw new Error('应用尚未安全退出，更新已取消，现有版本未改动。')
+    if (waiting.length) await wait(500)
   }
-  return install(plan)
+  let result
+  try {
+    if (plan.installed) { await verifyInstalled(profile, plan.version); result = { version: plan.version } }
+    else result = await install(plan, options)
+  } catch (error) {
+    if (plan.restart && !error.recoveryFailed) {
+      await (options.relaunch || desktopRestart.relaunch)(plan, options)
+      error.reopened = true
+    }
+    throw error
+  }
+  if (plan.restart) {
+    await writeUpdateState(plan, 'relaunching', '更新已校验，正在自动重新打开 Harness。')
+    await (options.relaunch || desktopRestart.relaunch)(plan, options)
+    await writeUpdateState(plan, 'succeeded', '已更新到 ' + result.version + ' 并自动重新打开 Harness。')
+    return { ...result, restarted: true }
+  }
+  return result
 }
 
 exports.install = install
@@ -183,10 +231,10 @@ if (require.main === module) {
     const encoded = Buffer.from('Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show(' + "'" + message.replace(/'/g, "''") + "', 'deepOperation 更新结果')", 'utf16le').toString('base64')
     await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 120000 }).catch(() => {})
   }
-  execute().then(async result => { if (plan) await notify('deepOperation ' + result.version + ' 更新成功，可以重新打开 Harness。') }).catch(async error => {
+  execute().then(async result => { if (plan && !result.restarted) await notify('deepOperation ' + result.version + ' 更新成功，可以重新打开 Harness。') }).catch(async error => {
     if (plan) await writeUpdateState(plan, 'failed', error.message).catch(() => {})
     console.error(error.message)
-    await notify(error.message + (plan?.logPath ? '\n更新日志：' + plan.logPath : ''))
+    if (!error.reopened) await notify(error.message + (plan?.logPath ? '\n更新日志：' + plan.logPath : ''))
     process.exitCode = 1
   })
 }

@@ -33,6 +33,7 @@ function readOnlyTool(name, args) {
 }
 
 function delivered(kind, name, args, value, intent) {
+  if(name === 'studio_content' && ['save','update'].includes(args.action))return Boolean(value.item?.contentEntry)
   if (name === 'studio_motion' && kind === 'video' && args.action === 'render') return Boolean(value.job?.id)
   if (name === 'studio_timeline' && kind === 'video' && ['export','deliver'].includes(args.action))
     return Boolean(value.asset?.kind === 'video' && value.asset.filePath)
@@ -108,7 +109,7 @@ function progressLabel(name,args={}) {
   if(name==='studio_plan')return args.action==='compile'?'正在编写镜头摄影提示词':args.action==='validate'?'正在检查分镜与模型参数':'正在整理创作方案与分镜'
   if(name==='studio_music')return '正在分析实际音乐与时间点'
   if(name==='studio_review')return args.action==='record'?'正在保存画面问题与修复建议':'正在查看本轮实际作品'
-  const labels={studio_project:'读取项目与素材',studio_skill:'读取创作技能',studio_generate:'准备生成费用',studio_execute_approved:'执行已确认操作',studio_document:'编辑海报与幻灯片',studio_web:'制作网页与交互',studio_timeline:'编辑与导出时间线',studio_inspect:'检查本轮作品',studio_delegate:'执行专业创作阶段',studio_reference_video:'下载与截取参考视频',studio_canvas:'更新画布',studio_analysis:'执行内容分析'}
+  const labels={studio_content:'整理发布文案与内容库',studio_project:'读取项目与素材',studio_skill:'读取创作技能',studio_generate:'准备生成费用',studio_execute_approved:'执行已确认操作',studio_document:'编辑海报与幻灯片',studio_web:'制作网页与交互',studio_timeline:'编辑与导出时间线',studio_inspect:'检查本轮作品',studio_delegate:'执行专业创作阶段',studio_reference_video:'下载与截取参考视频',studio_canvas:'更新画布',studio_analysis:'执行内容分析'}
   if(name==='studio_canvas'&&args.ops?.length)return '正在修改 '+args.ops.length+' 处画布内容'
   if(name==='studio_generate'&&args.shots?.length)return '准备 '+args.shots.length+' 个镜头'
   return labels[name] || '处理创作内容'

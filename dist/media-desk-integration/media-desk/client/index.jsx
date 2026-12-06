@@ -42,8 +42,7 @@ export function finishLogin() {
 
 const NAV = [
   { id: 'home', label: '创作' },
-  { id: 'content', label: '内容' },
-  { id: 'schedule', label: '排期' },
+  { id: 'content', label: '内容发布' },
   { id: 'insights', label: '复盘' },
   { id: 'style', label: '技能与风格' },
   { id: 'publish', label: '账号' },
@@ -176,6 +175,7 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [hasVideoDrafts])
+  React.useEffect(()=>{if(view === 'schedule')setDesk({view:'content',contentMode:'calendar'})},[view])
   React.useEffect(() => { if (view === 'content') setVisitedPanels(old => old.includes('content') ? old : [...old, 'content']) }, [view])
   React.useEffect(() => {
     if (!settingsOpen) return

@@ -81,7 +81,7 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
   vm.runInNewContext('hostDefaultForm = selectionForm', scope)
   const result = await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
   assert.deepEqual([result.images, result.videos, result.chats, result.audios, result.chatError], [2, 1, 2, 2, ''])
-  assert.deepEqual(selection, { provider: 'deepimage-newapi-42-chat', model: 'chat-kept' })
+  assert.deepEqual(selection, { provider: 'deepimage-newapi-42-responses', model: 'chat-kept' })
   assert.deepEqual(Array.from(state.audioProviders, item => item.model), ['narrator', 'second-narrator'])
   assert.equal(state.defaultAudioProvider, state.audioProviders[0].id)
   const manual = { id: 'manual-voice', model: 'custom', apiKeyEnv: 'CUSTOM' }
@@ -106,10 +106,10 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
   assert.deepEqual(Array.from(billing.ratios), [1.2])
   assert.equal(billing.rules[0].plugin, 'alibaba')
   assert.deepEqual(Array.from(billing.rules[0].resolutions), ['720P'])
-  assert.equal(models.providers['deepimage-newapi-42-chat'].defaultContextWindow, 32768)
-  assert.equal(models.providers['deepimage-newapi-42-chat'].models[0].maxTokens, undefined)
-  assert.deepEqual(Array.from(models.providers['deepimage-newapi-42-chat'].models, x => x.id), ['chat-kept', 'chat-new'])
-  assert.deepEqual(Array.from(models.providers['deepimage-newapi-42-chat'].models[1].input), ['text', 'image'])
+  assert.equal(models.providers['deepimage-newapi-42-responses'].defaultContextWindow, 32768)
+  assert.equal(models.providers['deepimage-newapi-42-responses'].models[0].maxTokens, undefined)
+  assert.deepEqual(Array.from(models.providers['deepimage-newapi-42-responses'].models, x => x.id), ['chat-kept', 'chat-new'])
+  assert.deepEqual(Array.from(models.providers['deepimage-newapi-42-responses'].models[1].input), ['text', 'image'])
   assert.equal(state.newApiAccount.modelDetails['video-worker'].category, 'video')
   assert.equal(state.newApiAccount.modelDetails['scoring-worker'].category, 'other')
   assert.equal(models.providers.manual, undefined)
@@ -121,27 +121,28 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
   assert.equal(early.auto, true)
   assert.equal(early.modelPolicies.length, 2, 'only synced chat models receive policies')
   const policy = early.modelPolicies.find(row => row.model === 'chat-kept')
-  assert.equal(policy.provider, 'deepimage-newapi-42-chat')
+  assert.equal(policy.provider, 'deepimage-newapi-42-responses')
   assert.equal(policy.contextWindow, 1000000)
   assert.equal(Math.floor(policy.contextWindow * policy.thresholdRatio), 65536)
   assert.equal(policy.retainTokens, 16384)
   assert.equal(policy.maxTokens, 4096)
-  assert.equal(models.providers['deepimage-newapi-42-chat'].models[0].contextWindow, 1000000)
-  assert.equal(models.providers['deepimage-newapi-42-chat'].models[0].maxTokens, 65536, 'normal output capacity stays intact')
+  assert.equal(models.providers['deepimage-newapi-42-responses'].models[0].contextWindow, 1000000)
+  assert.equal(models.providers['deepimage-newapi-42-responses'].models[0].maxTokens, 65536, 'normal output capacity stays intact')
   delete chatRow.max_output_tokens
   Object.assign(chatRow, { icon: 'Qwen.Color', description: '视觉对话', context_window: 65536 })
   catalog.push({ ...chatRow, supported_endpoint_types: ['openai-response'] })
   await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
   assert.equal(state.newApiAccount.modelDetails['chat-kept'].description, '视觉对话')
   assert.equal(state.newApiAccount.modelDetails['chat-kept'].iconUrl, '/media-desk/assets/model-icon-qwen.svg')
-  assert.equal(models.providers['deepimage-newapi-42-responses'], undefined)
+  assert.equal(models.providers['deepimage-newapi-42-chat'], undefined)
+  assert.equal(models.providers['deepimage-newapi-42-responses'].api,'openai-responses')
   catalog.pop()
   delete chatRow.context_window
   delete chatRow.description
   state.imageProviders.push({ id: 'independent', model: 'manual-model', endpoint: 'https://manual.example', apiKeyEnv: 'DEEPIMAGE_NEWAPI_42' })
   await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
   assert.equal(state.newApiAccount.modelDetails['chat-kept'].description, '')
-  assert.equal(models.providers['deepimage-newapi-42-chat'].models[0].contextWindow, undefined)
+  assert.equal(models.providers['deepimage-newapi-42-responses'].models[0].contextWindow, undefined)
   const snapshotData = () => JSON.stringify({ state, models }, (key, value) => key === 'modelSyncId' ? undefined : value)
   const snapshotOfModels = snapshotData()
   await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
@@ -164,14 +165,14 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
     if (accepted && !editedModel) {
       editedModel = true
       const latest = modelForm.getSnapshot()
-      const id = 'deepimage-newapi-42-chat'
+      const id = 'deepimage-newapi-42-responses'
       await modelForm.mutate([{ op: 'set', path: ['providers', id], value: { ...latest.value.providers[id], timeoutMs: 777777 } }], latest.revision)
     }
     return accepted
   } }
   await assert.rejects(() => scope.configureNewApi(bundle, form, { set: async () => ({ ok: false }) }, interleavedModels, 42), /密钥保存失败/)
   assert.equal(editedModel, true)
-  assert.equal(models.providers['deepimage-newapi-42-chat'].timeoutMs, 777777, 'preserve a route edited before mutate settles')
+  assert.equal(models.providers['deepimage-newapi-42-responses'].timeoutMs, 777777, 'preserve a route edited before mutate settles')
   delete chatRow.context_window
   await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
   let editedMedia = false
@@ -210,7 +211,7 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
   assert.deepEqual(Array.from(state.imageProviders, x => x.id), [])
   assert.equal(state.videoProviders.length, 0)
   assert.equal(state.defaultImageProvider, '')
-  assert.equal(models.providers['deepimage-newapi-42-chat'], undefined)
+  assert.equal(models.providers['deepimage-newapi-42-responses'], undefined)
   assert.equal(models.providers.manual, undefined)
   assert.equal(models.providers.renamed, undefined)
   assert.deepEqual(selection, { provider: '', model: '' })

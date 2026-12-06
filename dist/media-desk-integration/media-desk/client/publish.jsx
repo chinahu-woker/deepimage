@@ -1,6 +1,6 @@
 import React from 'react'
 import { Dialog } from './ui.jsx'
-import { dispatchOps, toast } from './desk.js'
+import { dispatchOps, toast, setDesk } from './desk.js'
 import { dayKey, displayItem } from './util.js'
 import { t } from './i18n.js'
 
@@ -40,8 +40,8 @@ export function ScheduleDialog({ item, date, publishing, data, onClose, onCancel
   const existingTime = item.scheduledAt ? new Date(item.scheduledAt) : null
   const [day, setDay] = React.useState(() => dayKey(date))
   const [time, setTime] = React.useState(() => existingTime && Number.isFinite(existingTime.valueOf()) ? `${String(existingTime.getHours()).padStart(2, '0')}:${String(existingTime.getMinutes()).padStart(2, '0')}` : '')
-  const [mode, setMode] = React.useState(item.publication || item.publicationDraft ? 'auto' : 'plan')
-  const [platform, setPlatform] = React.useState(item.taskPlatform || 'xiaohongshu')
+  const [mode, setMode] = React.useState(item.publication || item.publicationDraft || item.contentEntry ? 'auto' : 'plan')
+  const [platform, setPlatform] = React.useState(item.taskPlatform || (item.kind === 'video' ? 'douyin' : 'xiaohongshu'))
   const [accountId, setAccountId] = React.useState(item.accountId || '')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -104,6 +104,7 @@ export function ScheduleDialog({ item, date, publishing, data, onClose, onCancel
   return <Dialog title={t('设置发布时间')} onClose={close} width={480}>
     <form className="md-form" onSubmit={submit}>
       <p className="md-schedule-subject"><strong>{displayItem(item).title}</strong></p>
+      {item.contentEntry || fixedPlatform ? <button type="button" className="md-link-btn" disabled={busy} onClick={()=>{setDesk({view:'content',...(fixedPlatform ? {contentPost:{platform:item.taskPlatform,id:item.taskId}} : {contentEntry:item.id})});onClose()}}>编辑标题与文案</button> : null}
       <div className="md-field-row">
         <label className="md-field"><span>{t('日期')}</span><input type="date" required value={day} onChange={event => setDay(event.target.value)} /></label>
         <label className="md-field"><span>{t('时间')}</span><input type="time" required value={time} onChange={event => setTime(event.target.value)} /></label>

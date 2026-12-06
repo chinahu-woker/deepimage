@@ -465,12 +465,15 @@ export class XiaohongshuService extends Service {
         const result = immediate ? await this.publishNow({ platform, postId: existing.id, accountId }) : platform === 'douyin' ? await this.scheduleDouyin(existing.id, scheduledAt, accountId) : await this.schedule(existing.id, scheduledAt, accountId)
         return { ...result, postId: existing.id }
       }
-      const store = new Store()
+      const store = this.ctx.get('deepOperationContent')?.store || new Store()
       const item = (await store.read()).items.find(row => row.id === itemId)
       if (!item || item.sample) throw new Error('请选择真实内容，示例内容不能发布。')
       const title = (item.production?.title || item.title || '').trim()
-      const body = (item.production?.article || item.drafts?.article?.text || item.body || '').trim()
-      if (!title || !body) throw new Error('请先填写标题和正文。')
+      const article = (item.production?.article || item.drafts?.article?.text || item.body || '').trim()
+      const tags=(item.tags || []).filter(tag=>typeof tag === 'string').map(tag=>tag.trim().replace(/^#+/,'')).filter(tag=>tag && !article.includes('#'+tag))
+      const body = article + (tags.length ? '\n\n'+tags.map(tag=>'#'+tag).join(' ') : '')
+      if (!title || !article) throw new Error('请先填写标题和正文。')
+      if(item.contentEntry && !['image','video'].includes(item.contentEntry.kind)) throw new Error('当前发布平台支持图文和视频，请先为文字或音频内容添加图片或导出视频。')
       const kind = item.kind === 'video' ? 'video' : 'image'
       if (platform === 'xiaohongshu' && kind === 'video') throw new Error('小红书自动发布目前支持图文，请选择图文内容。')
       const src = kind === 'video' ? item.media?.src : (item.production?.cover?.src || item.media?.src || item.production?.images?.find(image => image.src)?.src)

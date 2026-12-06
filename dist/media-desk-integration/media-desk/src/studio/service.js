@@ -1,4 +1,5 @@
 import { studioAgentContext } from './agent-context.js'
+import { StudioContentLibrary } from './content-library.js'
 import { StudioCreativeDirector } from './creative-director.js'
 import { prepareModelAlternative, assertModelCandidate, assertNoUnresolvedGeneration, analysisRequestIdentity } from './model-alternatives.js'
 import { continuationAllowed,queueVideoAssembly } from './auto-continuation.js'
@@ -61,6 +62,7 @@ export class StudioService {
     this.web=new StudioWebDocuments(this)
     this.team=new StudioCreativeTeam(this)
     this.director=new StudioCreativeDirector(this)
+    this.content=new StudioContentLibrary(this)
   }
 
   async project(projectId) {

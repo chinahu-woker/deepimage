@@ -59,7 +59,7 @@ async function protect(name, browser = false, obfuscate = true, output = name) {
 }
 for (const item of await readdir(path.join(root, 'src'))) if (item.endsWith('.js')) await protect(`src/${item}`,false,true,item === 'index.js' ? 'src/protected-entry.js' : `src/${item}`)
 await emit('src/index.js',Buffer.from(protectReleaseCode(protectedEntrySource('./release-integrity.cjs','../',['name','inject','Config','apply','waitForVideoTask']),{name:'src/index.js',version:pkg.version,profile:'creative-core'})))
-await protect('shared/chat-compaction-policy.js')
+for (const item of await readdir(path.join(root, 'shared'))) if (item.endsWith('.js')) await protect(`shared/${item}`)
 for (const item of await readdir(path.join(root, 'xiaohongshu-plugin/src'))) if (item.endsWith('.js')) await protect(`xiaohongshu-plugin/src/${item}`, false, item !== 'douyin-browser.js',item === 'index.js' ? 'xiaohongshu-plugin/src/protected-entry.js' : `xiaohongshu-plugin/src/${item}`)
 await emit('xiaohongshu-plugin/src/index.js',Buffer.from(protectReleaseCode(protectedEntrySource('../../src/release-integrity.cjs','../../',['name','Config','apply']),{name:'xiaohongshu-plugin/src/index.js',version:pkg.version,profile:'creative-core'})))
 // Playwright serializes these functions into a separate browser context.

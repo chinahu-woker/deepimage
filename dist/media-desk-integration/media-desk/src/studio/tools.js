@@ -32,6 +32,16 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     if (publish) ctx.tools.register(tool)
   }
   registerDirectorTools(register,service)
+  register('content','为用户把已完成作品写成可编辑的发布草稿并直接入库。inspect 读取作品事实；save 保存你写好的标题、正文、标签及固定成品版本，重复入库保留人工修改；list/read/update 管理本项目草稿，update 必须带 baseRevision。仅保存内容，不提交社交平台。',{
+    action:{type:'string',enum:['inspect','save','list','read','update'],required:true},
+    canvasId:text('来源画布'),nodeId:text('已完成作品节点'),resourceId:text('固定作品资源'),versionId:text('固定版本'),
+    itemId:text('内容库条目 ID'),title:text('自然、准确的发布标题'),body:text('完整发布正文'),tags:{type:'array',items:{type:'string'}},baseRevision:{type:'integer'},
+  },async(id,args)=>{
+    if(args.action === 'list')return {items:await service.content.list(id)}
+    if(args.action === 'read')return {item:await service.content.read(id,args.itemId)}
+    if(args.action === 'inspect')return service.content.inspect(id,args)
+    return args.action === 'update' ? service.content.update(id,args) : service.content.save(id,args)
+  })
   register('project','读取当前创作项目、作品、素材、任务、收费确认与模型清单。',{},async (id,_args,_run,scope) => {
     const project=await service.project(id)
     const thread=scope.input?.threadId || 'main'

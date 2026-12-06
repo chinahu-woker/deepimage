@@ -125,7 +125,7 @@ export function unit(n, zh) {
 /** 连续记录天数：今天还没记时，从昨天往回算，不会让今天一早就断掉。 */
 /** 项目和邮票只放自己记下的灵感，从账号导入的已发内容不算。 */
 export function isIdea(item) {
-  return !item.parentId && !item.imported
+  return !item.parentId && !item.imported && !item.contentEntry
 }
 
 export function computeStreak(items, now = new Date()) {
@@ -191,7 +191,7 @@ export function coverCandidatesOf(item) {
 
   push('image', item.production?.cover?.src)
   push('image', item.media?.poster)
-  if (item.kind !== 'video') push('image', item.media?.src)
+  if (item.kind !== 'video' && !['audio','text'].includes(item.contentEntry?.kind)) push('image', item.media?.src)
   for (const img of item.production?.images || []) push('image', img?.src)
   for (const shot of item.production?.shots || []) push('image', shot?.src)
   for (const shot of item.videoProject?.shots || []) push('image', shot?.src)

@@ -18,7 +18,7 @@ const maxArchiveBytes = 40 * 1024 * 1024
 const maxNotesLength = 16_000
 
 export const updateCodec = { mode: 'strict', typeSymbol: 'deepimage#update-request', create: () => ({ parse(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'claimNotice', 'prepare', 'uninstall'].includes(value.action) || (['prepare', 'claimNotice'].includes(value.action) ? typeof value.version !== 'string' : value.version !== undefined)) throw new Error('Invalid update request.')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['action', 'version'].includes(key)) || !['status', 'progress', 'check', 'claimNotice', 'prepare', 'autoUpdate', 'approveUpdate', 'claimRestart', 'uninstall'].includes(value.action) || (['prepare', 'claimNotice', 'autoUpdate', 'approveUpdate', 'claimRestart'].includes(value.action) ? !stableVersion(value.version) : value.version !== undefined)) throw new Error('Invalid update request.')
   return value
 } }) }
 export const updateDescriptor = { id: 'deepimage/update-request', service: 'deepImageUpdate', namespace: 'deepImageUpdate', method: 'request', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: updateCodec }], result: { mode: 'strict', typeSymbol: 'deepimage#update-response', create: () => ({ parse: value => value }) } }
@@ -102,10 +102,11 @@ async function scheduleUninstall(profile, plan) {
   return { scheduled: true }
 }
 
-async function scheduleWindowsUpdate(profile, prepared) {
+async function scheduleDesktopUpdate(profile, prepared, { restart = false } = {}) {
   if (profile.name !== 'desktop' || resolve(profile.dir) !== join(resolve(profile.home), 'profiles', profile.name)) {
     throw new Error('当前更新配置无效，请使用官网下载的安装器。')
   }
+  if (restart && (!process.versions?.electron || !['darwin', 'win32'].includes(process.platform) || !Number.isSafeInteger(process.ppid) || process.ppid <= 1)) throw new Error('当前不是可自动重启的桌面进程，安装未改动。')
   const cli = join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
   await access(cli)
   const root = join(profile.home, 'deepoperation-updates')
@@ -120,6 +121,7 @@ async function scheduleWindowsUpdate(profile, prepared) {
     home: profile.home, name: profile.name, archive: prepared.path, version: prepared.version, enabled: prepared.enabled,
     id, logPath,
     cliArgs: ['--expose-internals', cli], pids: [process.pid, process.ppid].filter(pid => pid > 1),
+    ...(restart ? { restart: { platform: process.platform, executable: process.execPath, desktopPid: process.ppid, args: [] }, installed: Boolean(prepared.installed) } : {}),
   }), { mode: 0o600 })
   const log = await open(logPath, 'wx', 0o600)
   try {
@@ -143,7 +145,7 @@ async function scheduleWindowsUpdate(profile, prepared) {
       }
     } catch (error) { child.kill(); throw error }
   } finally { await log.close() }
-  return { ...prepared, scheduled: true, logPath, id }
+  return { ...prepared, scheduled: true, restarting: restart, logPath, id }
 }
 
 function releaseNotesFromHtml(html) {
@@ -370,6 +372,42 @@ export class DeepImageUpdater extends Service {
   }
   async request(input) {
     if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') throw new Error('插件管理仅对本机用户开放。')
+    if (input.action === 'claimRestart') {
+      if (this.autoUpdating || !this.readyUpdate || this.readyUpdate.version !== input.version || this.restartNoticeVersion === input.version) return { claimed: false }
+      this.restartNoticeVersion = input.version
+      return { claimed: true }
+    }
+    if (input.action === 'autoUpdate' || input.action === 'approveUpdate') {
+      if (this.uninstallTask) throw new Error('插件已安排卸载。')
+      if (this.autoUpdating) {
+        if (this.autoUpdateVersion !== input.version) throw new Error('正在准备另一个更新。')
+        if (input.action === 'approveUpdate' && this.autoUpdateAction === 'autoUpdate') {
+          await this.autoUpdating
+          return this.request(input)
+        }
+        return this.autoUpdating
+      }
+      if (this.preparing) throw new Error('正在准备另一个更新。')
+      this.autoUpdateVersion = input.version
+      this.autoUpdateAction = input.action
+      this.progress = { version: input.version, stage: 'starting' }
+      this.autoUpdating = (async () => {
+        if (input.action === 'autoUpdate') {
+          const state = await this.updateResult()
+          if (state && !['succeeded', 'failed'].includes(state.stage)) {
+            if (state.version !== input.version) throw new Error('已有退出后更新任务，请先完成该更新。')
+            return { version: state.version, restartRequired: true, awaitingApproval: false, scheduled: true, id: state.id }
+          }
+          if (this.readyUpdate?.version === input.version) return this.readyUpdateStatus()
+          this.readyUpdate = { ...await this.update({ action: 'download', version: input.version }), awaitingApproval: true }
+          if (this.needsOfflineUpdate()) return this.readyUpdateStatus()
+        } else if (!this.readyUpdate || this.readyUpdate.version !== input.version) {
+          throw new Error('更新包尚未准备好，请重新检查更新。')
+        }
+        return this.applyReadyUpdate(input.action === 'approveUpdate')
+      })().finally(() => { this.autoUpdating = null; this.progress = null })
+      return this.autoUpdating
+    }
     if (input.action === 'claimNotice') {
       const release = this.availableRelease
       if (!release || release.version !== input.version || this.preparing || this.scheduledUpdate || this.uninstallTask) return { claimed: false }
@@ -389,11 +427,12 @@ export class DeepImageUpdater extends Service {
       if (this.scheduledUpdate) throw new Error('已安排退出后更新，请先完成更新。')
       const state = await this.updateResult()
       if (state && !['succeeded', 'failed'].includes(state.stage)) throw new Error('已安排退出后更新，请先完成更新。')
-      if (this.preparing) throw new Error('正在准备更新，请等待下载结束后再卸载。')
+      if (this.preparing || this.autoUpdating) throw new Error('正在准备更新，请等待下载结束后再卸载。')
       this.uninstallTask ||= this.uninstall().catch(error => { this.uninstallTask = null; throw error })
       return this.uninstallTask
     }
     if (input.action === 'prepare') {
+      if (this.autoUpdating) throw new Error('正在准备另一个更新。')
       if (this.scheduledUpdate) return this.scheduledUpdate
       if (process.platform === 'win32') {
         const state = await this.updateResult()
@@ -410,9 +449,58 @@ export class DeepImageUpdater extends Service {
     }
     return this.update(input)
   }
+  needsOfflineUpdate() {
+    return (process.platform === 'win32' && Boolean(process.versions?.electron)) || !this.ctx.get('hmr')
+  }
+  readyUpdateStatus() {
+    const ready = this.readyUpdate
+    return ready ? { version: ready.version, restartRequired: true, awaitingApproval: ready.awaitingApproval, scheduled: Boolean(ready.scheduled), restarting: Boolean(ready.restarting), ...(ready.id ? { id: ready.id } : {}) } : null
+  }
+  async applyReadyUpdate(approved) {
+    const ready = this.readyUpdate
+    if (!ready) throw new Error('更新包尚未准备好。')
+    if (ready.restarting || !ready.awaitingApproval) return this.readyUpdateStatus()
+    if (!approved && this.needsOfflineUpdate()) return this.readyUpdateStatus()
+    const info = await this.installed()
+    if (info.linked || info.edition !== ready.edition) throw new Error('当前插件安装已变化，请重新检查更新。')
+    if (compareVersions(info.version, ready.version) >= 0 && !ready.installed) { this.readyUpdate = null; return { version: info.version, application: 'applied' } }
+    // Recheck the exact cached archive immediately before changing the installation.
+    let bytes
+    try { bytes = await readFile(ready.path) }
+    catch (error) { this.readyUpdate = null; throw new Error('缓存更新包已不可用，请重新检查更新。', { cause: error }) }
+    if (createHash('sha256').update(bytes).digest('hex') !== ready.digest) {
+      this.readyUpdate = null
+      throw new Error('缓存更新包校验失败，请重新下载。')
+    }
+    if (info.edition === 'integrated') {
+      try { await releaseVerification.verifyReleaseArchive(bytes, { expectedVersion: ready.version, ...(ready.installed && info.version === ready.version ? {} : { currentVersion: info.version, minimumSequence: info.releaseSequence }) }) }
+      catch (error) { this.readyUpdate = null; throw error }
+    }
+    this.progress = { version: ready.version, stage: 'installing' }
+    if (approved && info.edition === 'integrated') {
+      this.scheduledUpdate = await scheduleDesktopUpdate(this.ctx.get('profileContext'), ready, { restart: true })
+      this.readyUpdate = { ...ready, ...this.scheduledUpdate, awaitingApproval: false }
+      return this.readyUpdateStatus()
+    }
+    const result = await this.ctx.pluginManager.installBundle(ready.path, { enabled: ready.enabled })
+    if (result.error || !['applied', 'restart-required'].includes(result.application)) {
+      this.readyUpdate = null
+      throw new Error(result.error?.message || result.error?.diagnostic || '插件更新未完成，请稍后重试。')
+    }
+    if (result.application === 'applied') { this.readyUpdate = null; return { version: ready.version, application: 'applied' } }
+    this.readyUpdate = { ...ready, awaitingApproval: true, installed: true }
+    return this.readyUpdateStatus()
+  }
   async update(input) {
     const info = await this.installed()
-    if (input.action === 'status') return { ...info, updateState: await this.updateResult() }
+    if (input.action === 'status') {
+      const state = await this.updateResult()
+      if (state?.stage === 'failed' && state.id === this.readyUpdate?.id) {
+        this.readyUpdate = { ...this.readyUpdate, awaitingApproval: true, restarting: false, scheduled: false, id: undefined }
+        this.scheduledUpdate = null
+      }
+      return { ...info, updateState: state, readyUpdate: this.autoUpdating || state?.stage === 'failed' ? null : this.readyUpdateStatus(), progress: this.progress || null }
+    }
     const latest = info.edition === 'integrated' ? await this.latestIntegrated() : await this.latest(info)
     if (!latest) throw new Error('没有找到可验证的版本，请检查 Release 安装包。')
     const newer = compareVersions(latest.version, info.version) > 0
@@ -435,8 +523,16 @@ export class DeepImageUpdater extends Service {
       if ((latest.size !== null && bytes.length !== latest.size) || createHash('sha256').update(bytes).digest('hex') !== latest.digest) throw new Error('更新包校验失败，请稍后重试。')
       return bytes
     }
+    const directory = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')
+    const path = join(directory, `deepimage-${latest.digest}.tgz`)
     let bytes
-    try { bytes = await download(url, latest.origin) }
+    if (input.action === 'download') {
+      try {
+        const cached = await readFile(path)
+        if (createHash('sha256').update(cached).digest('hex') === latest.digest) bytes = cached
+      } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+    try { bytes ||= await download(url, latest.origin) }
     catch (error) {
       if (!latest.fallbackUrl) throw error
       try { bytes = await download(latest.fallbackUrl, latest.fallbackOrigin) }
@@ -445,15 +541,14 @@ export class DeepImageUpdater extends Service {
     this.progress = { version: latest.version, stage: 'verifying' }
     if (info.edition === 'integrated') await releaseVerification.verifyReleaseArchive(bytes, { expectedVersion: latest.version, currentVersion: info.version, minimumSequence: info.releaseSequence })
     this.progress = { version: latest.version, stage: 'preparing' }
-    const directory = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')
     await mkdir(directory, { recursive: true, mode: 0o700 })
-    const path = join(directory, `deepimage-${latest.digest}.tgz`)
     const temporary = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
     try { await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' }); await rename(temporary, path) }
     catch (error) { try { const { unlink } = await import('node:fs/promises'); await unlink(temporary) } catch {} throw error }
     const prepared = { path, version: latest.version, enabled: info.enabled }
+    if (input.action === 'download') return { ...prepared, edition: info.edition, digest: latest.digest }
     if (process.platform === 'win32' && process.versions?.electron && info.edition === 'integrated') {
-      this.scheduledUpdate = await scheduleWindowsUpdate(this.ctx.get('profileContext'), prepared)
+      this.scheduledUpdate = await scheduleDesktopUpdate(this.ctx.get('profileContext'), prepared)
       return this.scheduledUpdate
     }
     return prepared

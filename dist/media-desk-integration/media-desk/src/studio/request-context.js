@@ -3,7 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 const PRESSURE = 64 * 1024
 const TARGET = 48 * 1024
 const RECENT = 16 * 1024
-const CORE = new Set(['studio_project', 'studio_skill', 'studio_request_document', 'studio_plan'])
+const CORE = new Set(['studio_project', 'studio_skill', 'studio_request_document', 'studio_plan', 'studio_content'])
 const GROUPS = {
   canvas: { label: '画布、作品与资源', names: ['studio_canvas', 'studio_build_pipeline', 'studio_composition', 'studio_resource', 'studio_inspect'] },
   generation: { label: '生成模型、工作流与收费确认', names: ['studio_generate', 'studio_workflow', 'studio_wait_approval'] },

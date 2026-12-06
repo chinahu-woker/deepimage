@@ -6,6 +6,7 @@ const start = source.indexOf('    const updatePendingKey =')
 const end = source.indexOf('    function GeneratedImage(', start)
 assert.ok(start >= 0 && end > start)
 const notices = source.slice(source.indexOf('    const operationNoticeListeners'), source.indexOf('    async function ensureChatTimeouts'))
+const home = source.slice(source.indexOf('    function createIntegratedHome('), source.indexOf('    function help('))
 
 function createHarness(storage = new Map()) {
   let cursor = 0, state = [], effects = [], calls = [], mode = 'error'
@@ -28,10 +29,12 @@ function createHarness(storage = new Map()) {
       if (mode === 'offline') throw Error('离线')
       if (input.action === 'uninstall') { calls.push(input.action); return { scheduled: true } }
       if (mode === 'unconfigured') { if (input.action === 'check') throw Error('整合版更新源尚未配置'); return { version: '0.2.1', edition: 'integrated' } }
+      if (input.action === 'autoUpdate') return { version: input.version, application: 'applied' }
+      if (input.action === 'claimRestart') return { claimed: true }
       return { version: '1.0.0', latest: '1.1.0', edition: 'newapi', available: true, notes: '<img onerror=bad()>\n新版说明', releaseUrl: 'https://github.com/chinahu-woker/deepimage/releases/tag/newapi-v1.1.0' }
     },
   }
-  vm.runInNewContext(notices + source.slice(start, end) + '\nObject.assign(globalThis, { UninstallPanel, UpdatePanel, UpdateProgress, OperationNotices })', scope)
+  vm.runInNewContext(notices + source.slice(start, end) + home + '\nObject.assign(globalThis, { UninstallPanel, UpdatePanel, UpdateProgress, OperationNotices, UpdateRestartPrompt, IntegratedHome: createIntegratedHome({}), checkPluginRelease, getPluginRelease, recoverUpdateResult, runPluginUpdate, offerUpdateRestart })', scope)
   function render(component, props = {}) { cursor = 0; effects = []; return scope[component](props) }
   return { scope, render, get effects() { return effects }, get calls() { return calls }, setMode(value) { mode = value } }
 }
@@ -43,6 +46,8 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
   const shell = createHarness()
   let clock = 1, tick, latest = '1.1.0', offline = true
   const seen = new Set(), checked = []
+  const automaticVersions = []
+  shell.scope.runPluginUpdate = async version => { automaticVersions.push(version) }
   shell.scope.Date = { now: () => clock }
   shell.scope.setInterval = fn => { tick = fn; return 1 }
   shell.scope.clearInterval = () => { tick = null }
@@ -72,6 +77,7 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
   await tick()
   const first = shell.render('OperationNotices')
   assert.ok(element(first, 'strong', 'deepOperation 1.1.0 可更新'))
+  assert.deepEqual(automaticVersions, ['1.1.0'], 'a background check starts updating without an install click')
   element(first, 'button', '×').props.onClick()
   clock += 4 * 60 * 60_000
   await tick()
@@ -89,6 +95,25 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
   stopWatching()
   assert.equal(tick, null)
   assert.equal(shell.scope.updateRemoteListeners.size, 0)
+
+  const card = createHarness()
+  card.scope.updateRemote = { deepImageUpdate: {} }
+  const managementCard = () => nodes(card.render('IntegratedHome')).find(node => node.type === 'button' && node.props.className?.includes('operation-card-mgmt'))
+  assert.ok(!managementCard().props.className.includes('is-update-available'), 'no update claim before the release check completes')
+  await card.scope.checkPluginRelease()
+  assert.ok(managementCard().props.className.includes('is-update-available'))
+  assert.ok(element(managementCard(), 'span', '新版本 v1.1.0'))
+  card.scope.setOperationNotice('update', null)
+  assert.ok(managementCard().props.className.includes('is-update-available'), 'dismissing the toast does not clear the available update')
+  card.setMode('offline')
+  await assert.rejects(card.scope.checkPluginRelease(), /离线/)
+  assert.ok(managementCard().props.className.includes('is-update-available'), 'offline refresh preserves the last successful release check')
+  card.scope.recoverUpdateResult({ version: '1.1.0' })
+  assert.ok(!managementCard().props.className.includes('is-update-available'), 'a verified successful update clears the card, even if the toast was already dismissed')
+  assert.ok(element(managementCard(), 'span', '版本与扩展状态管理'))
+  card.scope.updateRequest = async () => ({ version: '1.1.0', latest: '1.2.0', available: false, linked: true })
+  await card.scope.checkPluginRelease()
+  assert.ok(!managementCard().props.className.includes('is-update-available'), 'local development links do not advertise an installable update')
 
   const h = createHarness()
   let tree = h.render('UninstallPanel', { locked: true })
@@ -134,14 +159,15 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
 
   const updating = createHarness()
   const checkRelease = updating.scope.updateRequest
-  let prepared, installed
+  let completed, poll, phase = 'downloading'
   updating.scope.updateRemote = { deepImageUpdate: {} }
   updating.scope.updateRequest = input => {
-    if (input.action === 'prepare') return new Promise(resolve => { prepared = resolve })
-    if (input.action === 'progress') return Promise.resolve({ progress: { version: '1.1.0', stage: 'downloading', received: 10_000_000, total: 40_000_000 } })
+    if (input.action === 'autoUpdate') return new Promise(resolve => { completed = resolve })
+    if (input.action === 'progress') return Promise.resolve({ progress: { version: '1.1.0', stage: phase, received: 10_000_000, total: 40_000_000 } })
     return checkRelease(input)
   }
-  updating.scope.updateManager.installBundle = () => new Promise(resolve => { installed = resolve })
+  updating.scope.setTimeout = (fn, ms) => { if (ms === 500) poll = fn; return 1 }
+  updating.scope.clearTimeout = () => {}
   updating.render('UpdatePanel'); updating.effects.forEach(fn => fn())
   await settle()
   const update = element(updating.render('UpdatePanel'), 'button', '更新到 1.1.0').props.onClick()
@@ -157,12 +183,12 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
   tree = updating.render('UpdateProgress', { progress: { stage: 'downloading', received: 10_000_000 } })
   assert.equal(element(tree, 'progress'), undefined)
   assert.ok(element(tree, 'span', ' · 已下载 10.0 MB'))
-  prepared({ version: '1.1.0', path: '/verified/update.tgz', enabled: true })
-  await settle()
+  phase = 'installing'
+  await poll()
   tree = panelProgress()
   assert.equal(element(tree, 'progress'), undefined)
   assert.ok(nodes(tree).some(node => node.props.label === '正在安装更新…'))
-  installed({ ok: true, value: { application: 'applied' } })
+  completed({ version: '1.1.0', application: 'applied' })
   await update
   tree = updating.render('UpdatePanel')
   assert.equal(element(tree, updating.scope.UpdateProgress), undefined)
@@ -201,12 +227,46 @@ async function settle() { for (let i = 0; i < 6; i++) await new Promise(resolve 
   const transport = createHarness()
   transport.scope.updateRemote = { deepImageUpdate: {} }
   const transportRequest = transport.scope.updateRequest
-  transport.scope.updateRequest = async input => input.action === 'prepare' ? { version: '1.1.0', path: '/verified/update.tgz' } : transportRequest(input)
-  transport.scope.updateManager.installBundle = async () => { throw new Error('connection closed during reload') }
+  transport.scope.updateRequest = async input => {
+    if (input.action === 'autoUpdate' || input.action === 'status') throw new Error('connection closed during reload')
+    return transportRequest(input)
+  }
   transport.render('UpdatePanel'); const transportCleanups = transport.effects.map(effect => effect())
   await settle()
   await element(transport.render('UpdatePanel'), 'button', '更新到 1.1.0').props.onClick()
   assert.ok(element(transport.render('OperationNotices'), 'strong', '更新结果待确认'), 'a reload disconnect must not lose the pending attempt or falsely claim failure')
   for (const cleanup of transportCleanups) cleanup?.()
+
+  const consentStorage = new Map(), consent = createHarness(consentStorage)
+  const approvals = [], ready = { version: '1.1.0', restartRequired: true, awaitingApproval: true }
+  let approvalDone
+  consent.scope.updateRequest = async input => {
+    if (input.action === 'autoUpdate') return ready
+    if (input.action === 'claimRestart') return { claimed: true }
+    if (input.action === 'approveUpdate') { approvals.push(input); return new Promise(resolve => { approvalDone = resolve }) }
+    if (input.action === 'status') return { version: '1.0.0', readyUpdate: ready }
+    return { progress: null }
+  }
+  await consent.scope.runPluginUpdate(ready.version)
+  assert.equal(approvals.length, 0)
+  assert.equal(consentStorage.has('deepimage-update-pending'), false, 'downloaded is distinct from authorized or installed')
+  let prompt = element(consent.render('OperationNotices'), consent.scope.UpdateRestartPrompt)
+  assert.ok(prompt, 'a restart-dependent update opens an authorization dialog')
+  tree = consent.render('UpdateRestartPrompt', prompt.props)
+  element(tree, 'button', '取消，稍后更新').props.onClick()
+  assert.equal(element(consent.render('OperationNotices'), consent.scope.UpdateRestartPrompt), undefined)
+  assert.equal(approvals.length, 0, 'cancel must not submit an install or queue a restart helper')
+  await consent.scope.offerUpdateRestart(ready, true)
+  prompt = element(consent.render('OperationNotices'), consent.scope.UpdateRestartPrompt)
+  const approve = element(consent.render('UpdateRestartPrompt', prompt.props), 'button', '授权并自动重启').props.onClick
+  const approval = approve()
+  await approve()
+  assert.equal(approvals.length, 1, 'double clicks share a single authorization request')
+  tree = consent.render('UpdateRestartPrompt', prompt.props)
+  assert.equal(element(tree, 'button', '取消，稍后更新').props.disabled, true)
+  approvalDone({ version: ready.version, restartRequired: true, awaitingApproval: false, scheduled: true, restarting: true, id: 'approved-task' })
+  await approval
+  assert.ok(element(consent.render('UpdateRestartPrompt', prompt.props), 'span', '正在自动重启…'))
+  assert.equal(JSON.parse(consentStorage.get('deepimage-update-pending')).id, 'approved-task')
   console.log('Update UI checks passed: uninstall, update notes, offline refresh and download-to-install progress.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

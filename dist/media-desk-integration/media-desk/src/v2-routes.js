@@ -43,6 +43,14 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       if (principal?.kind !== 'owner') throw studioError('OWNER_REQUIRED','只有工作区所有者可以执行这项操作。',403)
     }
     if(studio.runtime.closed)throw studioError('RUNTIME_CLOSING','工作台正在关闭，项目进度已保留。',503)
+    if(path === 'v2/content' && method === 'GET') {
+      if(ctx.get?.('connection')?.admit?.({headers:req.headers})?.peer?.principal?.kind !== 'owner')throw studioError('OWNER_REQUIRED','内容库仅对工作区所有者开放。',403)
+      json(res,200,{entries:await studio.content.list(null)});return true
+    }
+    if(path === 'v2/content/update' && method === 'POST') {
+      const result=await studio.content.update(null,await readBody(req))
+      json(res,200,{...result,state:await studio.legacy.read()});return true
+    }
     if (path === 'v2/projects' && method === 'GET') {json(res,200,{projects:workspace.listProjects()});return true}
     const match=/^v2\/projects\/([^/]+)(?:\/(.*))?$/.exec(path)
     if (!match) throw studioError('NOT_FOUND','找不到项目接口。',404)
@@ -69,6 +77,7 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
     }
     await studio.canvasFiles.migrate(id)
     if (method === 'GET' && !action) json(res,200,project)
+    else if (method === 'POST' && action === 'content/source') json(res,200,await studio.content.inspect(id,await readBody(req)))
     else if(action === 'freecut/audio/models' && method === 'GET')await serveFreeCutAudio(desk.toonflow,'/freecut-audio/models',req,res,(status,value)=>json(res,status,value))
     else if(method === 'POST' && /^freecut\/audio\/(?:speech|transcriptions)$/.test(action)) {
       const operationId=req.headers['x-studio-operation-id']

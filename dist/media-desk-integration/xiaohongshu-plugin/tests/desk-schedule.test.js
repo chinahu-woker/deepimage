@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Store } from '../../media-desk/src/store.js'
+import { WorkspaceStore } from '../../media-desk/src/db/workspace-store.js'
 import { XiaohongshuService } from '../src/publisher.js'
 
 test('删除发布账号会原子清理草稿和任务，定时执行跳过正在删除的账号', async t => {
@@ -133,4 +134,30 @@ test('工作台内容创建定时发布，取消和到期执行不会重复提�
   assert.equal(value.douyinPosts[0].status, 'unknown')
   await service.tick()
   assert.equal(submissions, 1)
+})
+
+test('发布读取工作区中的最新入库文案，定时草稿保留自己的快照和标签',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'content-publisher-')),workspace=new WorkspaceStore(root)
+  const store=new Store(root).useWorkspace(workspace)
+  t.after(async()=>{workspace.close();await rm(root,{recursive:true,force:true})})
+  await store.read();await writeFile(path.join(store.filesDir,'finished.mp4'),'local finished work')
+  await store.mutate('AI 入库',state=>{state.items=[{id:'library-entry',title:'AI 标题',body:'可编辑的发布正文',tags:['电影感'],kind:'video',status:'draft',media:{src:'media-desk/files/finished.mp4'},contentEntry:{kind:'video',revision:1}}]})
+  let revision=0,value={accounts:[],posts:[],douyinAccounts:[{id:'dy',name:'测试账号'}],douyinPosts:[]},cleanup
+  const settings={writable:true,describe:()=>[{ns:'xiaohongshu-workspace',value,revision}],async mutate(_ns,ops,expected){assert.equal(revision,expected);value={...value,...Object.fromEntries(ops.map(op=>[op.path[0],op.value]))};revision++}}
+  const service=new XiaohongshuService({settings,reflect:{provide(){}},effect(fn){cleanup=fn()},invocation:{peer:{principal:{kind:'owner'}}},get(name){return name === 'deepOperationContent' ? {store} : {dir:root}}})
+  t.after(()=>cleanup())
+  const scheduledAt=new Date(Date.now()+3600000).toISOString()
+  await service.request({action:'scheduleDesk',itemId:'library-entry',platform:'douyin',accountId:'dy',scheduledAt})
+  assert.equal(value.douyinPosts.length,1);assert.equal(value.douyinPosts[0].title,'AI 标题')
+  assert.equal(value.douyinPosts[0].body,'可编辑的发布正文\n\n#电影感')
+  assert.equal(value.douyinPosts[0].status,'scheduled')
+  await store.mutate('手动编辑',state=>{state.items[0].title='入库文案的新标题'})
+  assert.equal(value.douyinPosts[0].title,'AI 标题','排期文案不被来源修改悄悄替换')
+  await service.request({action:'scheduleDesk',itemId:'library-entry',platform:'douyin',accountId:'dy',scheduledAt})
+  assert.equal(value.douyinPosts.length,1)
+  let submissions=0
+  service.douyin.publish=async(_account,_post,_files,submit)=>{submissions++;await submit();return {message:'已提交，待核实'}}
+  value.douyinPosts[0].scheduledAt=new Date(Date.now()-1000).toISOString()
+  await service.tick();await service.tick()
+  assert.equal(submissions,1);assert.equal(value.douyinPosts[0].status,'unknown')
 })

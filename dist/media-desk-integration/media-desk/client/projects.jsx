@@ -3,7 +3,7 @@ import brand from '../../assets/icon.png'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from '../src/prompt-document.js'
 import { TopicRecommendations, useTopicRecommendationCards } from './planning.jsx'
 import { TurnChips, TurnChoices, turnPayload, rememberModels, useConversationChoices } from './turn-choices.jsx'
-import { dispatchOps, fetchModels, getDesk, openItem, openProjectChat, request, setDesk, uploadFile, useDesk } from './desk.js'
+import { dispatchOps, fetchModels, getDesk, openItem, openProjectChat, request, setDesk, toast, uploadFile, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { findReferenceLink, PROJECT_WORKFLOWS, resolveProjectInput, storyboardBriefDocument } from '../src/project-input.js'
 import { projectOriginalMedia } from '../src/project-board.js'
@@ -350,16 +350,28 @@ function FolderDocPlaceholder() {
   </span>
 }
 
+const canvasCoverCache = new Map()
+const normalizeCoverSrc = src => {
+  if (typeof src !== 'string') return ''
+  const trimmed = src.trim()
+  if (!trimmed) return ''
+  return trimmed.startsWith('media-desk/') ? '/' + trimmed : trimmed
+}
+
 function FolderSheet({ entry, slotClass, visible }) {
   const [failed, setFailed] = React.useState(false)
   React.useEffect(() => { setFailed(false) }, [entry?.src, entry?.kind])
   const showMedia = Boolean(entry?.src) && !failed
+  const videoSrc = showMedia && entry.kind === 'video' ? (entry.src.includes('#') ? entry.src : `${entry.src}#t=0.1`) : ''
   return <span className={`md-folder-card ${slotClass}`}>
     {showMedia && entry.kind === 'image' ? (
-      <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
+      <>
+        <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
+        {entry.isVideo ? <span className="md-folder-badge">VIDEO</span> : null}
+      </>
     ) : showMedia && entry.kind === 'video' ? (
       visible ? <>
-        <video src={entry.src} muted playsInline preload="metadata" onError={() => setFailed(true)} />
+        <video src={videoSrc} muted playsInline preload="metadata" onError={() => setFailed(true)} />
         <span className="md-folder-badge">VIDEO</span>
       </> : <FolderDocPlaceholder />
     ) : <FolderDocPlaceholder />}
@@ -368,12 +380,34 @@ function FolderSheet({ entry, slotClass, visible }) {
 
 function ProjectFolderCard({ item,now }) {
   const ref = React.useRef(null)
+  const renameInput = React.useRef(null)
   const [visible, setVisible] = React.useState(false)
-  const covers = React.useMemo(() => coverCandidatesOf(item).slice(0, 3), [item])
-  const hasVideo = covers.some(entry => entry.kind === 'video')
+  const [renaming, setRenaming] = React.useState(false)
+  const [titleDraft, setTitleDraft] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const cacheKey = `${item.id}:${item.updatedAt || ''}`
+  const [canvasMedia, setCanvasMedia] = React.useState(() => canvasCoverCache.get(cacheKey) || [])
+  const baseCovers = React.useMemo(() => coverCandidatesOf(item), [item])
+
+  const covers = React.useMemo(() => {
+    const seen = new Set()
+    const rows = []
+    const push = (kind, raw, isVideo = false) => {
+      const src = normalizeCoverSrc(raw)
+      if (!src || !['image', 'video'].includes(kind) || seen.has(src)) return
+      seen.add(src)
+      rows.push({ kind, src, isVideo: isVideo || kind === 'video' })
+    }
+    for (const row of baseCovers) push(row.kind, row.src, row.kind === 'video')
+    for (const row of canvasMedia) {
+      if (row.preview) push('image', row.preview, row.kind === 'video')
+      else if (row.src) push(row.kind, row.src, row.kind === 'video')
+    }
+    return rows.slice(0, 3)
+  }, [baseCovers, canvasMedia])
 
   React.useEffect(() => {
-    if (!hasVideo || visible) return
+    if (visible) return
     const node = ref.current
     if (!node || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
     const observer = new IntersectionObserver(entries => {
@@ -381,13 +415,62 @@ function ProjectFolderCard({ item,now }) {
     }, { rootMargin: '220px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [hasVideo, visible])
+  }, [visible])
+
+  React.useEffect(() => {
+    if (!visible || baseCovers.length >= 3) return
+    if (canvasCoverCache.has(cacheKey)) { setCanvasMedia(canvasCoverCache.get(cacheKey)); return }
+    let active = true
+    const id = encodeURIComponent(item.id)
+    Promise.allSettled([
+      request('project/materials?id=' + id),
+      request('project/library-assets?id=' + id),
+    ]).then(([matRes, libRes]) => {
+      const matList = (matRes.status === 'fulfilled' && Array.isArray(matRes.value?.materials) ? matRes.value.materials : [])
+        .filter(row => row && (row.itemId === item.id || (!row.itemId && row.canvas)))
+      const canvasFirst = [...matList.filter(row => row.canvas), ...matList.filter(row => !row.canvas)]
+      const libList = libRes.status === 'fulfilled' && Array.isArray(libRes.value?.materials) ? libRes.value.materials : []
+      const list = [...canvasFirst, ...libList].filter(row => row && ['image', 'video'].includes(row.kind) && (row.preview || row.src))
+      canvasCoverCache.set(cacheKey, list)
+      if (active) setCanvasMedia(list)
+    })
+    return () => { active = false }
+  }, [visible, item.id, cacheKey, baseCovers.length])
+
+  React.useEffect(() => {
+    if (renaming) renameInput.current?.select()
+  }, [renaming])
 
   const openedAt=projectOpenedAt(item)
 
-  return <button type="button" ref={ref} className="md-folder-item" onClick={() => openItem(item.id)}>
-    <span className="md-folder-stage" aria-hidden="true">
-      <span className="md-folder-rig">
+  async function saveTitle() {
+    if (!renaming || busy) return
+    const next = titleDraft.trim()
+    setRenaming(false)
+    if (!next || next === (item.title || '')) return
+    setBusy(true)
+    try {
+      await dispatchOps([{ op: 'update_item', id: item.id, title: next }], { label: t('重命名《{title}》', { title: next }), silent: true })
+    } finally { setBusy(false) }
+  }
+
+  async function removeProject(event) {
+    event.stopPropagation()
+    if (busy) return
+    setBusy(true)
+    try {
+      const title = item.title || t('未命名项目')
+      await dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title }), silent: true })
+      toast(t('已删除项目'), { undo: true })
+    } finally { setBusy(false) }
+  }
+
+  return <div ref={ref} className={`md-folder-item${renaming ? ' is-editing' : ''}`} role="button" tabIndex={0}
+    aria-label={item.title || t('未命名项目')}
+    onClick={() => { if (!renaming) openItem(item.id) }}
+    onKeyDown={event => { if (!renaming && event.target === ref.current && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openItem(item.id) } }}>
+    <span className="md-folder-stage">
+      <span className="md-folder-rig" aria-hidden="true">
         <span className="md-folder-back" />
         <span className="md-folder-cards">
           <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} />
@@ -401,12 +484,34 @@ function ProjectFolderCard({ item,now }) {
           </svg>
         </span>
       </span>
+      <span className="md-folder-actions" role="group" aria-label={t('项目操作')} onClick={event => event.stopPropagation()}>
+        <button type="button" className="md-folder-action" disabled={busy} title={t('编辑名称')} aria-label={t('编辑名称')}
+          onClick={() => { setTitleDraft(item.title || ''); setRenaming(true) }}>
+          <Icon name="pen" size={14} />
+        </button>
+        <button type="button" className="md-folder-action is-danger" disabled={busy} title={t('删除项目')} aria-label={t('删除项目')}
+          onClick={removeProject}>
+          <Icon name="trash" size={14} />
+        </button>
+      </span>
     </span>
     <span className="md-folder-label">
-      <strong>{item.title || t('未命名项目')}</strong>
+      {renaming ? (
+        <input ref={renameInput} className="md-folder-rename" value={titleDraft} maxLength={120} aria-label={t('项目名称')}
+          onClick={event => event.stopPropagation()}
+          onChange={event => setTitleDraft(event.target.value)}
+          onBlur={saveTitle}
+          onKeyDown={event => {
+            event.stopPropagation()
+            if (event.key === 'Enter') { event.preventDefault(); void saveTitle() }
+            else if (event.key === 'Escape') { event.preventDefault(); setRenaming(false) }
+          }} />
+      ) : (
+        <strong>{item.title || t('未命名项目')}</strong>
+      )}
       <small>{projectOpenLabel(openedAt,now)}</small>
     </span>
-  </button>
+  </div>
 }
 
 function ProjectLibrary({ onNewProject, disabled }) {

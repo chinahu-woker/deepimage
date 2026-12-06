@@ -275,38 +275,41 @@ function TopicCards({ recommendation, account }) {
     finally { setSaving(null) }
   }
 
-  return <div className="md-form">
-    <div>
+  return <div className="md-form md-planning-results">
+    <div className="md-planning-results-head">
       <h3>{t('上次推荐')}</h3>
-      <p className="md-muted">{t(reviewedPosts ? '基于账号画像及 {n} 篇已发布作品。' : '基于账号画像。', { n: reviewedPosts })}</p>
-      {brief ? <p className="md-muted">{t('参考主题：{theme}', { theme: brief })}</p> : null}
-      {trend ? <p className="md-muted">{t('参考热点：{title}', { title: trend.title })}</p> : null}
+      <p className="md-muted">{[t(reviewedPosts ? '基于账号画像及 {n} 篇已发布作品。' : '基于账号画像。', { n: reviewedPosts }), brief ? t('参考主题：{theme}', { theme: brief }) : '', trend ? t('参考热点：{title}', { title: trend.title }) : ''].filter(Boolean).join(' · ')}</p>
     </div>
-    {topics.map(topic => {
-      const saved = items.find(item => item.creationRequestId === topic.requestId)
-      const evidence = topic.evidence || []
-      return <article className="md-planning-topic" key={topic.requestId}>
-        <h4 id={topicHeadingId(topic.requestId)} tabIndex={-1}>{topic.title}</h4>
-        <dl>{Object.entries(topicFields).map(([key, label]) => <div key={key}><dt>{t(label)}</dt><dd>{topic[key]}</dd></div>)}</dl>
-        {evidence.length ? <ul className="md-planning-evidence" aria-label={t('参考作品')}>
-          {evidence.map(source => {
-            const item = items.find(row => row.id === source.id && row.reviewAccountId === account.id)
-            const label = t('参考作品：{title}', { title: item?.title || source.title })
-            return <li key={source.id}>{item ? <button type="button" className="md-btn is-small" onClick={() => openItem(item.id)}>{label}</button> : <span>{label}</span>}</li>
-          })}
-        </ul> : null}
-        <details><summary>{topic.score == null ? t('查看评分维度') : t('策划估分 {score}/100', { score: topic.score })}</summary>
-        <p className="md-muted">{t('分数为模型估计，综合分按已有维度计算。流量潜力待验证。')}</p>
-        <dl>{Object.entries(TOPIC_DIMENSIONS).map(([key, [label]]) => <div key={key}><dt>{t(label)}</dt><dd>{topic.scores[key] == null ? t('待验证') : `${topic.scores[key]}/10`}</dd></div>)}</dl>
-        </details>
-        {error?.requestId === topic.requestId ? <p role="alert" className="md-idea-hint is-error">{error.message}</p> : null}
-        <div className="md-form-foot md-planning-actions">
-          {saved ? <><span role="status" className="md-muted">{t('已存为灵感')}</span><button type="button" className="md-btn is-small" onClick={() => openItem(saved.id)}>{t('打开项目')}</button></>
-            : <button type="button" className="md-btn is-small" disabled={saving !== null} onClick={() => save(topic)}>{t(saving === topic.requestId ? '保存中…' : '存为灵感')}</button>}
-          <button type="button" className="md-btn is-small" disabled={saving !== null} onClick={() => save(topic, true)}>{t('策划视频分镜')}</button>
-        </div>
-      </article>
-    })}
+    <div className="md-planning-topics-grid">
+      {topics.map(topic => {
+        const saved = items.find(item => item.creationRequestId === topic.requestId)
+        const evidence = topic.evidence || []
+        return <article className="md-planning-topic md-planning-topic-card" key={topic.requestId}>
+          <div className="md-planning-topic-head">
+            <h4 id={topicHeadingId(topic.requestId)} tabIndex={-1}>{topic.title}</h4>
+            {topic.score != null ? <span className="md-planning-score-pill">{topic.score}/100</span> : null}
+          </div>
+          <dl>{Object.entries(topicFields).map(([key, label]) => <div key={key}><dt>{t(label)}</dt><dd>{topic[key]}</dd></div>)}</dl>
+          {evidence.length ? <ul className="md-planning-evidence" aria-label={t('参考作品')}>
+            {evidence.map(source => {
+              const item = items.find(row => row.id === source.id && row.reviewAccountId === account.id)
+              const label = t('参考作品：{title}', { title: item?.title || source.title })
+              return <li key={source.id}>{item ? <button type="button" className="md-btn is-small" onClick={() => openItem(item.id)}>{label}</button> : <span>{label}</span>}</li>
+            })}
+          </ul> : null}
+          <details className="md-planning-scores"><summary>{topic.score == null ? t('查看评分维度') : t('查看评分维度（{score}/100）', { score: topic.score })}</summary>
+          <p className="md-muted">{t('分数为模型估计，综合分按已有维度计算。流量潜力待验证。')}</p>
+          <dl>{Object.entries(TOPIC_DIMENSIONS).map(([key, [label]]) => <div key={key}><dt>{t(label)}</dt><dd>{topic.scores[key] == null ? t('待验证') : `${topic.scores[key]}/10`}</dd></div>)}</dl>
+          </details>
+          {error?.requestId === topic.requestId ? <p role="alert" className="md-idea-hint is-error">{error.message}</p> : null}
+          <div className="md-form-foot md-planning-actions">
+            {saved ? <><span role="status" className="md-muted">{t('已存为灵感')}</span><button type="button" className="md-btn is-small" onClick={() => openItem(saved.id)}>{t('打开项目')}</button></>
+              : <button type="button" className="md-btn is-small" disabled={saving !== null} onClick={() => save(topic)}>{t(saving === topic.requestId ? '保存中…' : '存为灵感')}</button>}
+            <button type="button" className="md-btn is-small is-primary" disabled={saving !== null} onClick={() => save(topic, true)}>{t('策划视频分镜')}</button>
+          </div>
+        </article>
+      })}
+    </div>
   </div>
 }
 

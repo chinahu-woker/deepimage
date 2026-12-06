@@ -1,8 +1,12 @@
 // Combine workspace items and platform records for display; each store remains authoritative.
-const STATUS = { scheduled: 'ready', preparing: 'ready', publishing: 'ready', unknown: 'ready', published: 'published', draft: 'draft', failed: 'draft' }
+const STATUS = { scheduled: 'ready', preparing: 'publishing', publishing: 'publishing', unknown: 'attention', published: 'published', draft: 'draft', failed: 'attention' }
+export const CONTENT_STATUSES = ['draft','ready','publishing','published','attention']
+export const CONTENT_STATUS_LABEL = {draft:'草稿',ready:'已排期',publishing:'发布中',published:'已发布',attention:'需要处理'}
+export const isLibraryContent = item => !item.imported && (Boolean(item.contentEntry) || !item.videoProject?.toonflow && ['draft','ready','published'].includes(item.status))
 
 export function mergeContent(items, tasks) {
-  items = items.filter(item => !item.imported)
+  const linkedIds=new Set(tasks.map(task=>task.deskItemId).filter(Boolean))
+  items = items.filter(item => !item.imported && (isLibraryContent(item) || linkedIds.has(item.id)))
   const byId = new Map(items.map(item => [item.id, []]))
   const standalone = []
   for (const task of tasks) {
@@ -18,10 +22,12 @@ export function mergeContent(items, tasks) {
   }
   const primary = items.map(item => {
     const publications = byId.get(item.id)
-    if (!publications.length) return item
-    const pending = publications.some(post => ['scheduled', 'preparing', 'publishing', 'unknown'].includes(post.status))
+    if (!publications.length) return {...item,status:CONTENT_STATUSES.includes(item.status) ? item.status : 'draft'}
+    const attention=publications.some(post=>['failed','unknown'].includes(post.status))
+    const working=publications.some(post=>['preparing','publishing'].includes(post.status))
+    const pending = publications.some(post => post.status === 'scheduled')
     const allPublished = publications.every(post => post.status === 'published')
-    return { ...item, publications, status: pending ? 'ready' : allPublished ? 'published' : item.status }
+    return { ...item, publications, status: attention ? 'attention' : working ? 'publishing' : pending ? 'ready' : allPublished ? 'published' : 'draft' }
   })
   return [...primary, ...standalone]
 }

@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createDoHandwriting } from '../shared/do-handwriting.js'
 import { chatCompactionPolicy } from '../shared/chat-compaction-policy.js'
+import { responsesProfile } from '../shared/responses-protocol.js'
 
 const canvasSource = process.env.DEEP_OPERATION_TOONFLOW_ROOT || fileURLToPath(new URL('../../toonflow-integration', import.meta.url))
 const deskBuild = await build({
@@ -17,6 +18,7 @@ const deskFactory = `function createMediaDeskClient(require) { const module = { 
 const media = (await readFile(new URL('../client.js', import.meta.url), 'utf8'))
   .replace('/* @do-handwriting-factory */', createDoHandwriting.toString())
   .replace('/* @chat-compaction-policy */', chatCompactionPolicy.toString())
+  .replace('/* @responses-protocol */',responsesProfile.toString())
 const social = await readFile(new URL('../xiaohongshu-plugin/client.js', import.meta.url), 'utf8')
 const start = "window.__ModuleLoader__.load({\n  id: 'dsh-xiaohongshu-workspace',\n  factory(require) {"
 const end = '\n  },\n})\n'

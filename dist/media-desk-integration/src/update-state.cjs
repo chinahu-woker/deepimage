@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
-const stages = new Set(['waiting-exit', 'verifying', 'backing-up', 'installing', 'succeeded', 'failed'])
+const stages = new Set(['waiting-exit', 'verifying', 'backing-up', 'installing', 'relaunching', 'succeeded', 'failed'])
 
 function stateFile(plan) {
   if (!plan.home || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(plan.name)) throw new Error('更新配置名称无效。')

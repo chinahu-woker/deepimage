@@ -1,11 +1,11 @@
 // 排期：发布排期和灵感日历是同一张日历。每天一张灵感邮票，发布的内容从右边拖上来。
 import React from 'react'
-import { dispatchOps, openItem, setDesk, useDesk } from './desk.js'
-import { lang, t, useLang } from './i18n.js'
-import { Stamp, useDayMap } from './stamps.jsx'
+import { setDesk, useDesk } from './desk.js'
+import { t, useLang } from './i18n.js'
+import { isLibraryContent } from './content-data.js'
 import { IconButton } from './ui.jsx'
 import { ScheduleDialog, unschedulePublication, usePublicationTasks } from './publish.jsx'
-import { STATUS_LABEL, computeStreak, dayKey, displayItem, fmtDate, fmtTime, posterOf, relativeDay, unit } from './util.js'
+import { STATUS_LABEL, dayKey, displayItem, fmtDate, fmtTime, posterOf, relativeDay } from './util.js'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 // 中文原文，显示时再翻译
@@ -37,7 +37,7 @@ function Chip({ item, onArrange }) {
 function Calendar({ items, onArrange }) {
   const [cursor, setCursor] = React.useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
   const [over, setOver] = React.useState(null)
-  const days = useDayMap()
+
   const y = cursor.getFullYear()
   const m = cursor.getMonth()
   const first = new Date(y, m, 1).getDay()
@@ -58,17 +58,15 @@ function Calendar({ items, onArrange }) {
   }, [items])
   const today = dayKey(new Date())
   const prefix = `${y}-${String(m + 1).padStart(2, '0')}`
-  const monthIdeas = [...days.entries()].filter(([key]) => key.startsWith(prefix)).reduce((sum, [, list]) => sum + list.length, 0)
+  const monthCompleted=items.filter(item=>item.status === 'published' && item.scheduledAt?.startsWith(prefix)).length
   const monthPosts = [...byDay.keys()].filter(key => key.startsWith(prefix)).reduce((sum, key) => sum + byDay.get(key).length, 0)
-  const streak = computeStreak(items)
   return (
     <section className="md-tile md-cal-tile">
       <header className="md-cal-head">
         <div className="md-cal-num">{String(m + 1).padStart(2, '0')}</div>
         <div className="md-cal-month"><span>{y}</span><em>{MONTHS[m]}</em></div>
         <dl className="md-cal-stats">
-          <div><dt>{t('连续记录')}</dt><dd>{streak}<small>{unit(streak, '天')}</small></dd></div>
-          <div><dt>{t('本月灵感')}</dt><dd>{monthIdeas}<small>{t('条')}</small></dd></div>
+          <div><dt>本月已发布</dt><dd>{monthCompleted}<small>条</small></dd></div>
           <div><dt>{t('本月发布')}</dt><dd>{monthPosts}<small>{t('条')}</small></dd></div>
         </dl>
         <span className="md-grow" />
@@ -81,7 +79,6 @@ function Calendar({ items, onArrange }) {
         {rows.map((date) => {
           const key = dayKey(date)
           const posts = byDay.get(key) ?? []
-          const ideas = days.get(key)
           const isToday = key === today
           return (
             <div
@@ -100,7 +97,7 @@ function Calendar({ items, onArrange }) {
             >
               <div className="md-cal-cell-top">
                 <span className="md-cal-date">{date.getDate()}</span>
-                {ideas?.length || isToday ? <div className="md-cal-stamp"><Stamp list={ideas} today={isToday} label={t('{date}的灵感', { date: fmtDate(date) })} onOpen={() => openItem(ideas[0].id)} /></div> : null}
+
               </div>
               <div className="md-cal-posts">
                 {posts.slice(0, 2).map(item => <Chip key={item.id} item={item} onArrange={onArrange} />)}
@@ -132,8 +129,8 @@ function Rail({ items, data, onArrange, onUnschedule }) {
   const upcoming = items.filter(i => i.scheduledAt && i.status !== 'published' && new Date(i.scheduledAt) >= new Date()).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))
   const next = upcoming[0]
   const waiting = items.filter(i => !i.scheduledAt && !i.parentId && !i.publicationAttached && i.status !== 'published')
-  const ready = waiting.filter(i => i.publicationDraft || i.production?.status === 'done').sort((a, b) => Date.parse(b.production?.finishedAt ?? b.createdAt ?? 0) - Date.parse(a.production?.finishedAt ?? a.createdAt ?? 0))
-  const ideas = waiting.filter(i => !i.publicationDraft && i.production?.status !== 'done')
+  const ready = waiting.filter(i => i.contentEntry || i.publicationDraft || i.production?.status === 'done').sort((a, b) => Date.parse(b.production?.finishedAt ?? b.createdAt ?? 0) - Date.parse(a.production?.finishedAt ?? a.createdAt ?? 0))
+  const ideas = waiting.filter(i => !i.contentEntry && !i.publicationDraft && i.production?.status !== 'done')
   const attention = data?.tasks?.filter(task => ['failed', 'unknown', 'preparing', 'publishing'].includes(task.status)) || []
   return (
     <aside className="md-rail-col">
@@ -167,8 +164,8 @@ function Rail({ items, data, onArrange, onUnschedule }) {
               <div className="md-tray-grid">{ready.map(item => <TrayCard key={item.id} item={item} onArrange={onArrange} />)}</div>
             </>
           ) : null}
-          <h3>{lang() === 'en' ? t('灵感（导航）') : '灵感'} <span>{ideas.length}</span></h3>
-          {!ready.length && !ideas.length ? <p className="md-tray-empty">{t('记下灵感或做好稿子后，从这里拖到日历上。')}</p> : null}
+          <h3>其他草稿 <span>{ideas.length}</span></h3>
+          {!ready.length && !ideas.length ? <p className="md-tray-empty">{t('将成品加入内容库后，从这里安排发布。')}</p> : null}
           <div className="md-tray-list">
             {ideas.map(item => (
               <button type="button" key={item.id} draggable className="md-tray-item" onDragStart={event => startDrag(event, item.id)} onClick={() => onArrange(item, new Date())}>
@@ -183,8 +180,9 @@ function Rail({ items, data, onArrange, onUnschedule }) {
   )
 }
 
-function ConnectedSchedule({ publishing, items }) {
-  const data = usePublicationTasks(publishing)
+function ConnectedSchedule({ publishing, items, embedded, visibleContent }) {
+  const all=usePublicationTasks(publishing)
+  const data={...all,tasks:visibleContent ? all.tasks.filter(task=>visibleContent.some(item=>item.id === task.deskItemId || item.platformPost?.platform === task.platform && item.platformPost.id === task.id)) : all.tasks}
   const tasks = data.tasks.filter(task => task.status === 'scheduled' && task.scheduledAt || ['published', 'unknown', 'preparing', 'publishing'].includes(task.status) && (task.publishedAt || task.submittedAt || task.updatedAt)).map(task => {
     const source = items.find(item => item.id === task.deskItemId)
     return { ...(source || { kind: task.kind || 'image' }), title: task.title || '无标题', production: null, id: `publication:${task.platform}:${task.id}`, taskId: task.id, taskPlatform: task.platform, taskState: task.status, accountId: task.accountId, sourceItemId: source?.id, publication: true, scheduledAt: task.status === 'scheduled' ? task.scheduledAt : task.publishedAt || task.submittedAt || task.updatedAt, platform: task.platform === 'douyin' ? '抖音' : '小红书', status: task.status === 'published' ? 'published' : 'ready', parentId: null }
@@ -194,20 +192,20 @@ function ConnectedSchedule({ publishing, items }) {
   }))
   const linked = new Set(tasks.filter(task => task.status !== 'published' || items.find(item => item.id === task.sourceItemId)?.status === 'published').map(task => task.sourceItemId).filter(Boolean))
   const plans = items.map(item => linked.has(item.id) ? { ...item, scheduledAt: null, publicationAttached: true } : item.status === 'published' && !item.scheduledAt && item.publishedAt ? { ...item, scheduledAt: item.publishedAt } : item)
-  return <ScheduleLayout items={[...plans, ...tasks, ...drafts]} sourceItems={items} publishing={publishing} data={data} />
+  return <ScheduleLayout embedded={embedded} items={[...plans, ...tasks, ...drafts]} sourceItems={items} publishing={publishing} data={data} />
 }
 
-function ScheduleLayout({ items, sourceItems, publishing, data }) {
+function ScheduleLayout({ items, sourceItems, publishing, data, embedded }) {
   const [pending, setPending] = React.useState(null)
   const onArrange = (item, date) => setPending({ item, date })
   const onUnschedule = item => unschedulePublication(item, publishing, sourceItems)
-  return <div className="md-board-page"><div className="md-schedule"><Calendar items={items} onArrange={onArrange} /><Rail items={items} data={data} onArrange={onArrange} onUnschedule={onUnschedule} /></div>{pending ? <ScheduleDialog key={`${pending.item.id}:${pending.date.toISOString()}`} item={pending.item} date={pending.date} publishing={publishing} data={data} onClose={() => setPending(null)} onCancelled={onUnschedule} /> : null}</div>
+  return <div className={embedded ? "md-publishing-calendar" : "md-board-page"}><div className="md-schedule"><Calendar items={items} onArrange={onArrange} /><Rail items={items} data={data} onArrange={onArrange} onUnschedule={onUnschedule} /></div>{pending ? <ScheduleDialog key={`${pending.item.id}:${pending.date.toISOString()}`} item={pending.item} date={pending.date} publishing={publishing} data={data} onClose={() => setPending(null)} onCancelled={onUnschedule} /> : null}</div>
 }
 
-export function ScheduleView({ publishing }) {
+export function ScheduleView({ publishing, embedded, visibleContent }) {
   useLang()
   const sourceItems = useDesk(s => s.state.items)
-  const items = React.useMemo(() => sourceItems.filter(item => !item.imported), [sourceItems])
-  return publishing ? <ConnectedSchedule publishing={publishing} items={items} /> : <ScheduleLayout items={items} sourceItems={items} />
+  const items = React.useMemo(() => sourceItems.filter(item=>isLibraryContent(item) && (!visibleContent || visibleContent.some(row=>row.id === item.id))), [sourceItems,visibleContent])
+  return publishing ? <ConnectedSchedule visibleContent={visibleContent} embedded={embedded} publishing={publishing} items={items} /> : <ScheduleLayout embedded={embedded} items={items} sourceItems={items} />
 }
 

@@ -1,97 +1,84 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-DhIbnIBd.js";
-import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-B_mzugyA.js";
-import { i as u } from "./runtime-dom.esm-bundler-1XdSNyTz.js";
-import { n as d, t as f } from "./workspace-D8Is8nOZ.js";
-import { N as p, Y as m, o as h } from "./settings-Ci12Jcpo.js";
-import "./css-CUtb0eh_.js";
-import { y as g } from "./schemas-CkbhCQ-T.js";
-import { t as _ } from "./appearance-Bl1pg8Gq.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-Qc3RJ26Q.js";
+import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { i as u } from "./runtime-dom.esm-bundler-DJlltg8e.js";
+import { n as d, t as f } from "./workspace-BfYeaTWO.js";
+import { N as p, Y as m, o as h } from "./settings-CwkADdcS.js";
+import "./css-D1xJ0yp_.js";
+import { y as g } from "./schemas-UNls66sV.js";
+import { t as _ } from "./appearance-CNsKHgvp.js";
 //#region media-desk/canvas/node-tools.ts
 function v(e, t, n, r, i) {
-	let a = l(), s = l(), c = l({});
-	return o([t, n], ([t, n], l, u) => {
+	let a = l(), s = l(), c = l(!1), u = l({});
+	return o([t, n], ([t, n], l, d) => {
 		if (!t || !n) {
 			a.value = void 0;
 			return;
 		}
-		a.value = e;
-		let d = 0, f = () => {
-			d ||= requestAnimationFrame(v);
-		}, p = new ResizeObserver(f);
-		p.observe(e), p.observe(t);
-		let m = e.closest(".md-workspace-canvas")?.querySelector(".md-canvas-project-bar");
-		m && p.observe(m);
-		let h = /* @__PURE__ */ new Set(), g = o([
+		let f = t.closest(".canvasRuntime") || e;
+		a.value = f;
+		let p = 0, m = () => {
+			p ||= requestAnimationFrame(y);
+		}, h = new ResizeObserver(m);
+		h.observe(f), h.observe(t);
+		let g = /* @__PURE__ */ new Set(), _ = o([
 			r,
 			i,
 			s
-		], f, {
+		], m, {
 			deep: !0,
 			flush: "post"
-		}), _ = new MutationObserver(f);
-		function v() {
-			d = 0;
-			let n = s.value;
-			if (!e.isConnected || !t.isConnected || !n) return;
-			let r = e.getBoundingClientRect(), i = t.getBoundingClientRect();
-			if (!r.width || !r.height) return;
-			c.value = {
-				left: i.left - r.left + "px",
-				top: i.top - r.top + "px",
-				width: i.width + "px",
-				height: i.height + "px"
-			};
-			let a = window.visualViewport, o = Math.max(r.left, a?.offsetLeft || 0) + 8, l = Math.min(r.right, (a?.offsetLeft || 0) + (a?.width || window.innerWidth)) - 8, u = Math.max(r.top, a?.offsetTop || 0) + 8, f = Math.min(r.bottom, (a?.offsetTop || 0) + (a?.height || window.innerHeight)) - 8, g = Array.from(e.querySelectorAll(".vue-flow__panel:is(.canvasMenuPanel,.canvasControlsPanel,.canvasMiniMap)"), (e) => ({
-				box: e.getBoundingClientRect(),
-				top: e.classList.contains("top"),
-				bottom: e.classList.contains("bottom")
-			}));
-			m && g.push({
-				box: m.getBoundingClientRect(),
-				top: !1,
-				bottom: !0
-			});
-			let _ = new Set(n.querySelectorAll(":scope > .floatingSlot"));
-			for (let e of h) _.has(e) || (p.unobserve(e), h.delete(e));
-			let v = [];
-			for (let e of _) {
-				h.has(e) || (h.add(e), p.observe(e)), e.style.maxWidth = Math.max(1, l - o) + "px";
-				let t = e.getBoundingClientRect().width, n = Math.max(o, Math.min(i.left + (i.width - t) / 2, l - t)), r = u, a = f;
-				for (let e of g) !e.box.height || e.box.right + 8 <= n || e.box.left - 8 >= n + t || (e.top && (r = Math.max(r, e.box.bottom + 8)), e.bottom && (a = Math.min(a, e.box.top - 8)));
-				let s = e.classList.contains("topSlot"), c = Math.max(1, a - r - 8), d = Math.max(1, c * (_.size === 1 ? 1 : s ? .32 : .68));
-				e.style.maxHeight = d + "px", e.style.setProperty("--tools-height", d + "px");
-				let m = e.getBoundingClientRect().height, y = s ? i.top - m - 8 : i.bottom + 8;
-				v.push({
-					slot: e,
-					upper: s,
-					x: n,
-					height: m,
-					ceiling: r,
-					floor: a,
-					y: Math.max(r, Math.min(y, a - m))
-				});
+		}), v = new MutationObserver(m);
+		function y() {
+			p = 0;
+			let e = s.value;
+			if (!f.isConnected || !t.isConnected || !e) return;
+			let n = f.getBoundingClientRect(), r = t.getBoundingClientRect();
+			if (!n.width || !n.height) return;
+			let i = window.visualViewport, a = Math.max(n.left, i?.offsetLeft || 0) + 8, o = Math.min(n.right, (i?.offsetLeft || 0) + (i?.width || window.innerWidth)) - 8, l = Math.max(n.top, i?.offsetTop || 0) + 8, d = Math.min(n.bottom, (i?.offsetTop || 0) + (i?.height || window.innerHeight)) - 8;
+			if (c.value = r.right > a && r.left < o && r.bottom > l && r.top < d, u.value = {
+				left: r.left - n.left + "px",
+				top: r.top - n.top + "px",
+				width: r.width + "px",
+				height: r.height + "px",
+				visibility: c.value ? "visible" : "hidden",
+				"--studio-canvas-width": Math.max(1, o - a) + "px",
+				"--studio-canvas-height": Math.max(1, d - l) + "px"
+			}, !c.value) return;
+			let m = new Set(e.querySelectorAll(":scope > .floatingSlot"));
+			for (let e of g) m.has(e) || (h.unobserve(e), g.delete(e));
+			for (let e of m) {
+				g.has(e) || (g.add(e), h.observe(e));
+				let t = e.classList.contains("topSlot"), n = Math.max(r.width, 360);
+				e.style.maxWidth = n + "px", t || (e.style.width = Math.min(660, n) + "px"), e.style.setProperty("--tools-height", "560px");
+				let i = e.getBoundingClientRect().width, a = e.getBoundingClientRect().height;
+				e.style.left = (r.width - i) / 2 + "px", e.style.top = (t ? -a - 8 : r.height + 8) + "px";
 			}
-			let y = v.find((e) => e.upper), b = v.find((e) => !e.upper);
-			y && b && (y.y = Math.max(y.ceiling, Math.min(y.y, b.floor - b.height - 8 - y.height)), b.y = Math.max(b.y, y.y + y.height + 8));
-			for (let e of v) e.slot.style.left = e.x - i.left + "px", e.slot.style.top = e.y - i.top + "px";
-			n.style.visibility = "visible";
 		}
-		let y = o(s, (e) => {
-			_.disconnect(), e && _.observe(e, {
+		let b = o(s, (e) => {
+			v.disconnect(), e && v.observe(e, {
 				childList: !0,
 				subtree: !0
-			}), f();
+			}), m();
 		}, {
 			flush: "post",
 			immediate: !0
-		}), b = window.visualViewport;
-		window.addEventListener("resize", f), window.addEventListener("scroll", f, !0), b?.addEventListener("resize", f), b?.addEventListener("scroll", f), f(), u(() => {
-			g(), y(), p.disconnect(), _.disconnect(), cancelAnimationFrame(d), window.removeEventListener("resize", f), window.removeEventListener("scroll", f, !0), b?.removeEventListener("resize", f), b?.removeEventListener("scroll", f), a.value = void 0;
+		}), x = window.visualViewport;
+		window.addEventListener("resize", m), window.addEventListener("scroll", m, !0), x?.addEventListener("resize", m), x?.addEventListener("scroll", m), m(), d(() => {
+			_(), b(), h.disconnect(), v.disconnect(), cancelAnimationFrame(p), window.removeEventListener("resize", m), window.removeEventListener("scroll", m, !0), x?.removeEventListener("resize", m), x?.removeEventListener("scroll", m);
+			for (let e of g) for (let t of [
+				"left",
+				"top",
+				"width",
+				"max-width",
+				"--tools-height"
+			]) e.style.removeProperty(t);
+			u.value = {}, c.value = !1, a.value = void 0;
 		});
 	}, { flush: "post" }), {
 		target: a,
 		element: s,
-		style: c
+		style: u,
+		visible: c
 	};
 }
 //#endregion
@@ -158,8 +145,14 @@ async function E(l, y) {
 		active: x.value,
 		settingsVisible: !1
 	}) });
-	C.provide("canvasOverlayTarget", l), C.provide("studioPositionNodeTools", v.bind(void 0, l)), C.provide("studioMeasureWeb", async (e, t) => {
-		let { webViewport: n } = await import("./web-viewport-DncnVB59.js");
+	C.provide("canvasOverlayTarget", l), C.provide("studioPositionNodeTools", v.bind(void 0, l)), C.provide("studioAddToContent", async (e) => {
+		if (!S.value?.canvasId || !y.onAddToContent) throw Error("画布尚未连接，请稍后再试。");
+		await S.value.flushSave(), await y.onAddToContent({
+			canvasId: S.value.canvasId,
+			nodeId: e
+		});
+	}), C.provide("studioMeasureWeb", async (e, t) => {
+		let { webViewport: n } = await import("./web-viewport-tryGH7ui.js");
 		return n({ html: e }, t);
 	}), C.provide("studioWebPreview", e), C.provide("studioWebViewportPicker", r), C.provide("studioArtworkToolbar", n), C.provide("studioArtworkContext", {
 		projectId: y.projectId,
@@ -213,32 +206,7 @@ async function E(l, y) {
 			x.value = e, e && (T = y, m(y.projectId));
 		},
 		appearance(e) {
-			_.value = e;
-			let t = e.palette || {}, n = {
-				"--el-bg-color": "background",
-				"--el-bg-color-page": "background",
-				"--el-bg-color-overlay": "surface",
-				"--el-fill-color-blank": "surface",
-				"--el-fill-color-light": "hover",
-				"--el-fill-color": "active",
-				"--el-text-color-primary": "text",
-				"--el-text-color-regular": "text",
-				"--el-text-color-secondary": "secondary",
-				"--el-text-color-placeholder": "muted",
-				"--el-border-color": "border",
-				"--el-border-color-light": "border",
-				"--el-border-color-lighter": "border",
-				"--el-color-primary": "accent",
-				"--el-color-danger": "danger"
-			};
-			l.dataset.theme = e.theme;
-			for (let [e, r] of Object.entries(n)) if (t[r]) for (let n of [l, document.documentElement]) n.style.getPropertyValue(e) !== t[r] && n.style.setProperty(e, t[r]);
-			l.style.setProperty("--el-border-radius-base", `${e.radius || 8}px`);
-			for (let n of [l, document.documentElement]) {
-				let r = t.active || t.hover, i = e.theme === "dark" ? "#151517aa" : "#ffffffaa";
-				n.style.getPropertyValue("--el-fill-color-dark") !== r && n.style.setProperty("--el-fill-color-dark", r), n.style.getPropertyValue("--el-mask-color-extra-light") !== i && n.style.setProperty("--el-mask-color-extra-light", i);
-			}
-			l.style.fontFamily = e.fontFamily || "inherit", l.style.colorScheme = e.theme;
+			_(l, e);
 		},
 		async call(e, n = {}, r, i = new AbortController().signal) {
 			if (i.throwIfAborted(), e === "studio:flush") return await S.value?.flushSave(), await S.value?.flushGroupEditor(), { saved: !0 };

@@ -1,5 +1,5 @@
 import React from 'react'
-import { request,toast } from '../desk.js'
+import { request,toast,sendChat,setDesk } from '../desk.js'
 
 const libraries=new Map()
 function loadLibrary(version) {
@@ -28,6 +28,13 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
     const reveal=()=>{if(!stopped && !revealed){revealed=true;loaded.current?.()}}
     const calls=new Map()
     const connectionId=crypto.randomUUID(),base=`v2/projects/${encodeURIComponent(projectId)}/`
+    const onAddToContent=async ({canvasId,nodeId})=>{
+      const source=await request(base+'content/source',{canvasId,nodeId})
+      setDesk({studioDock:true})
+      const ok=await sendChat(`请为这份成品撰写发布标题、正文和标签，并直接加入内容库草稿。固定作品：${JSON.stringify(source)}。先 studio_content.inspect 核实该 resourceId/versionId，再 studio_content.save 保存同一固定版本。保留已有同一成品的入库记录，不实际发布，不重新生成素材。`,{creative:true,projectId,delivery:true,source:{canvasId,selectedNodeIds:[nodeId]}})
+      if(!ok)throw new Error('入库请求未能发送，请重试。')
+      toast('AI 正在整理发布文案，完成后会保存到内容库。')
+    }
     const disconnect=()=>navigator.sendBeacon(new URL('media-desk/'+base+'canvas/disconnect',document.baseURI),JSON.stringify({connectionId}))
     window.addEventListener('pagehide',disconnect)
     const announce=state => {
@@ -151,7 +158,7 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
           let result,error
           try {
             result=await instance.call(call.name,call.args,call.canvasId,controller.signal)
-            if(call.name === 'studio:reload') {await instance.dispose(!result.discardPending);instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish});mounted.current=instance;instance.setActive(active.current);documentsKey='';lastDocumentsCanvas='';void publish(instance.state());void syncDocuments(true)}
+            if(call.name === 'studio:reload') {await instance.dispose(!result.discardPending);instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish,onAddToContent});mounted.current=instance;instance.setActive(active.current);documentsKey='';lastDocumentsCanvas='';void publish(instance.state());void syncDocuments(true)}
           } catch(cause) {
             const code=cause.code || /^([A-Z_]+):/.exec(cause.message)?.[1]
             error={message:cause.message,code,status:cause.status || (code === 'REVISION_CONFLICT' ? 409 : 422)}
@@ -160,7 +167,7 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
           await request(base+'canvas/reply',{connectionId,requestId:call.requestId,result,error,state:instance.state()})
         })().catch(error => {if(!stopped && !controller.signal.aborted)setError(error.message)}).finally(()=>calls.delete(call.requestId))
       })
-      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish})
+      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish,onAddToContent})
       if(stopped){await instance.dispose();return}
       mounted.current=instance
       instance.setActive(active.current)
