@@ -47,6 +47,19 @@ test('canvas language catalog uses configured model identities and limits, witho
   assert.equal(JSON.parse(res.output).data[0].modelId,'vision')
 })
 
+test('a manual node model request starts immediately, streams output and never creates an Agent confirmation',async t=>{
+  const f=await fixture(t),input=f.input(),res=response()
+  await f.service.canvasApi.route('P','ai/generate','POST',input,new URL('http://localhost/'),{},res)
+  assert.equal(f.calls(),1)
+  assert.match(res.output,/"type":"done"/)
+  const operation=f.service.canvasLanguage.get('P',input.requestId)
+  assert.equal(operation.status,'completed')
+  assert.equal(f.service.repository.approval('P',operation.approval_id).binding.origin,'canvas')
+  const replay=response()
+  await f.service.canvasApi.route('P','ai/generate','POST',input,new URL('http://localhost/'),{},replay)
+  assert.match(replay.output,/实际镜头描述/);assert.equal(f.calls(),1)
+})
+
 test('node vision request waits for one approval, streams the selected Harness model and replays the saved result',async t=>{
   const f=await fixture(t),input=f.input(),operation=await f.service.canvasLanguage.prepare('P',input)
   assert.equal(f.calls(),0)

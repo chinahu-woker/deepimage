@@ -105,6 +105,7 @@ export class StudioGenerationDelivery {
       })
       this.studio.repository.event(job.projectId,'generation.delivered',{jobId:job.id,nodeId:row.node_id,canvasId:row.canvas_id,status})
       if(job.request.runId)await this.studio.settleRun?.(job.projectId,job.request.runId)
+      await this.studio.resumeDeferredGenerations?.(job.projectId)
     }catch(error) {
       this.db.prepare("UPDATE studio_generation_deliveries SET status='pending',error=?,updated_at=? WHERE job_id=?").run(error.message,new Date().toISOString(),job.id)
       this.studio.repository.event(job.projectId,'generation.delivery-pending',{jobId:job.id,error:error.message})

@@ -1,0 +1,103 @@
+import { $ as e, D as t, E as n, Ft as r, Lt as i, On as a, _ as o, b as s, ct as c, g as l, k as u, mt as d, nr as f, o as p, qt as m, rr as h, u as g, v as _, vn as v, xt as y, y as b } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { t as x } from "./runtime-dom.esm-bundler-DJlltg8e.js";
+import { f as S, t as C } from "./dist-Btqa_QsI.js";
+import { $ as w, J as T, Y as E, it as D } from "./messageMarkdown-DKmEJrhR.js";
+//#region ../toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/modal-_s_8RqAI.js
+var O = ["aria-label", "aria-labelledby"], k = ["id"], A = {
+	"data-stream-markdown": "modal-body",
+	class: "flex-1 basis-0 overflow-auto"
+}, j = u({
+	__name: "modal",
+	props: e({
+		title: {
+			type: String,
+			required: !1
+		},
+		titleId: {
+			type: String,
+			required: !1
+		},
+		ariaLabel: {
+			type: String,
+			required: !1
+		},
+		zIndex: {
+			type: Number,
+			required: !1,
+			default: 9999
+		},
+		modalStyle: {
+			type: null,
+			required: !1
+		},
+		headerStyle: {
+			type: null,
+			required: !1
+		},
+		transition: {
+			type: String,
+			required: !1,
+			default: "stream-markdown-modal"
+		},
+		close: {
+			type: Function,
+			required: !1
+		},
+		open: {
+			type: Boolean,
+			required: !1
+		}
+	}, {
+		open: {
+			type: Boolean,
+			required: !1,
+			default: !1
+		},
+		openModifiers: {}
+	}),
+	emits: ["update:open"],
+	setup(e) {
+		let u = e, j = i(), M = r(e, "open"), N = v(), [P, F] = C(), I = l(() => ({
+			...u.modalStyle,
+			zIndex: u.zIndex
+		})), L = l(() => !!u.title || !!j.title || !!j.extra), R = l(() => u.ariaLabel || (u.titleId ? void 0 : u.title)), z = l(() => M.value ? T() : void 0);
+		return S(z, "keyup", (e) => {
+			D(e) && (u.close ? u.close() : M.value = !1);
+		}), c(() => {
+			N.value = w() || E() || void 0;
+		}), (r, i) => (d(), s(p, null, [t(a(P), null, {
+			default: m(() => [M.value ? (d(), s("div", {
+				key: 0,
+				"data-stream-markdown": "modal",
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": R.value,
+				"aria-labelledby": e.titleId,
+				class: "bg-background flex flex-col inset-0 fixed",
+				style: f(I.value)
+			}, [L.value ? (d(), s("header", {
+				key: 0,
+				"data-stream-markdown": "modal-header",
+				class: "px-4 py-2 flex shrink-0 items-center justify-between relative [&>*:last-child]:flex [&>*:first-child]:flex-1 [&>*:last-child]:flex-1 [&>*:nth-child(2)]:left-1/2 [&>*:last-child]:justify-end [&>*:nth-child(2)]:absolute [&>*:nth-child(2)]:-translate-x-1/2",
+				style: f(e.headerStyle)
+			}, [
+				o("div", { id: e.titleId }, [y(r.$slots, "title", {}, () => [n(h(e.title), 1)])], 8, k),
+				y(r.$slots, "header-center", {}, () => [i[0] ||= o("div", null, null, -1)]),
+				y(r.$slots, "actions")
+			], 4)) : b("v-if", !0), o("main", A, [y(r.$slots, "default")])], 12, O)) : b("v-if", !0)]),
+			_: 3
+		}), N.value ? (d(), _(g, {
+			key: 0,
+			to: N.value
+		}, [e.transition ? (d(), _(x, {
+			key: 0,
+			name: e.transition,
+			appear: ""
+		}, {
+			default: m(() => [t(a(F))]),
+			_: 1
+		}, 8, ["name"])) : (d(), _(a(F), { key: 1 }))], 8, ["to"])) : b("v-if", !0)], 64));
+	}
+});
+//#endregion
+export { j as default };

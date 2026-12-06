@@ -12,7 +12,7 @@ export function localOutputIntent(message,history=[],projectBrief='') {
   if(/网页|落地页|交互页面|web\s*page|HTML|(?:移动端|UI|交互).{0,10}动画/i.test(text)&&!/导出.{0,4}视频/.test(text))deliverable='web'
   else if(/PPT|幻灯片|演示文稿|presentation|slide deck/i.test(text))deliverable='presentation'
   else if(/海报|poster/i.test(text)&&!/视频|成片|短片|\bvideo\b/i.test(text))deliverable='poster'
-  else if(/视频|成片|短片|动画|片头|卡司PV|\b(?:video|PV|animation|opening title)\b/i.test(text))deliverable='video'
+  else if(/视频|成片|短片|动画|片头|卡司PV|\b(?:video|MV|PV|animation|opening title)\b/i.test(text))deliverable='video'
   else if(/音频|配音|旁白|配乐|音乐|\baudio\b/i.test(text))deliverable='audio'
   else if(/图片|产品图|插画|静物|街景|生成.{0,4}图|\bimage\b/i.test(text))deliverable='image'
   if(!deliverable)return undefined // ambiguous creation request: classify with the selected model

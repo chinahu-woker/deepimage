@@ -40,6 +40,7 @@ export const DocumentMentionEditor = React.forwardRef(function DocumentMentionEd
   const note = value.slice(end)
   React.useImperativeHandle(ref, () => ({
     get form() { return input.current.form },
+    get isComposing() { return input.current.isComposing },
     focus(options) { input.current.focus(options) },
     selection() { return input.current.selection().map(at => at + end) },
     setSelectionRange(from,to=from) { input.current.setSelectionRange(Math.max(0,from-end),Math.max(0,to-end)) },

@@ -1,18 +1,18 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-DXv_S0LZ.js";
-import { B as a, Ht as o, tt as s, vn as c } from "./runtime-core.esm-bundler-V7Jky3G7.js";
-import { i as l } from "./runtime-dom.esm-bundler-DDARCU8t.js";
-import { n as u, t as d } from "./workspace-CJzQOa3Q.js";
-import { N as f, Y as p, o as m } from "./settings-DeWPUFHW.js";
-import "./css-Coe0X4Ue.js";
-import { y as h } from "./schemas-BcHsNqWu.js";
-import { t as g } from "./appearance-BuUD5TXl.js";
-//#region dist/media-desk-integration/media-desk/src/studio/canvas-tool-policy.js
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-D87VqNAT.js";
+import { B as a, Ht as o, tt as s, vn as c } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { i as l } from "./runtime-dom.esm-bundler-DJlltg8e.js";
+import { n as u, t as d } from "./workspace-CbMALnqH.js";
+import { N as f, Y as p, o as m } from "./settings-e0IIFTyM.js";
+import "./css-D1xJ0yp_.js";
+import { y as h } from "./schemas-UNls66sV.js";
+import { t as g } from "./appearance-CgRX_aW9.js";
+//#region media-desk/src/studio/canvas-tool-policy.js
 var _ = /* @__PURE__ */ new Set(["node:getConfig", "node:getGenerationStatus"]);
 function v(e, t = {}) {
 	return /^(?:get|find)(?=[A-Z])|Snapshot$/.test(e || "") || ["fitCanvas", "switchCanvas"].includes(e) || e === "nodeTools" && _.has(t.name);
 }
 //#endregion
-//#region dist/media-desk-integration/media-desk/src/studio/generation-source.js
+//#region media-desk/src/studio/generation-source.js
 var y = (e) => Object.fromEntries([
 	"prompt",
 	"inpaintPrompt",
@@ -59,7 +59,7 @@ function S(e, t, n) {
 	if (i && !["failed", "cancelled"].includes(i.state) && (i.state !== "succeeded" || !i.applied)) throw Error("TASK_UNRESOLVED: 此镜头已有未决任务，请查询原任务，不重复提交。");
 }
 //#endregion
-//#region dist/media-desk-integration/media-desk/canvas/entry.ts
+//#region media-desk/canvas/entry.ts
 var C;
 async function w(_, y) {
 	C = y, p(y.projectId, y.directory);
@@ -69,7 +69,7 @@ async function w(_, y) {
 		settingsVisible: !1
 	}) });
 	w.provide("canvasOverlayTarget", _), w.provide("studioMeasureWeb", async (e, t) => {
-		let { webViewport: n } = await import("./web-viewport-Bh4Dbcj7.js");
+		let { webViewport: n } = await import("./web-viewport-tryGH7ui.js");
 		return n({ html: e }, t);
 	}), w.provide("studioWebPreview", e), w.provide("studioWebViewportPicker", r), w.provide("studioArtworkToolbar", n), w.provide("studioArtworkContext", {
 		projectId: y.projectId,
@@ -101,8 +101,14 @@ async function w(_, y) {
 		x.value?.canvasId,
 		x.value?.canvasReady,
 		b.value
-	], () => y.onState?.(D()), { flush: "post" }), k = window.setInterval(() => y.onState?.(D()), 9e4);
-	return {
+	], () => y.onState?.(D()), { flush: "post" }), k = window.setInterval(() => y.onState?.(D()), 9e4), A = (e) => {
+		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+		let t = e.target?.closest?.(".contentCard, .groupNode");
+		if (!t) return;
+		let n = t.getBoundingClientRect();
+		t.style.setProperty("--spot-x", `${e.clientX - n.left}px`), t.style.setProperty("--spot-y", `${e.clientY - n.top}px`);
+	};
+	return _.addEventListener("pointermove", A, { passive: !0 }), {
 		state: D,
 		async openTask(e, t, n) {
 			let r = x.value;
@@ -163,23 +169,24 @@ async function w(_, y) {
 				})
 			})) };
 			if (e === "studio:recover-generations") {
-				let e = x.value.studioRead(), t = [];
-				for (let n of e.nodes) {
-					let e = n.data?.mediaTask;
-					if (!(!e || e.nodeId !== n.id || e.directory !== y.directory || e.canvasPath !== o || ["failed", "cancelled"].includes(e.state) || e.state === "succeeded" && e.applied)) {
+				let e = Array.isArray(n.nodeIds) ? new Set(n.nodeIds.map(String)) : null, t = x.value.studioRead(), r = [];
+				for (let n of t.nodes) {
+					if (e && !e.has(n.id)) continue;
+					let t = n.data?.mediaTask;
+					if (!(!t || t.nodeId !== n.id || t.directory !== y.directory || t.canvasPath !== o || ["failed", "cancelled"].includes(t.state) || t.state === "succeeded" && t.applied)) {
 						s();
 						try {
-							let r = await a.call({
+							let e = await a.call({
 								name: "nodeTools",
 								args: {
 									nodeId: n.id,
 									name: "node:resumeGeneration",
-									args: { taskId: e.taskId }
+									args: { taskId: t.taskId }
 								}
 							}, i);
-							t.push(r);
+							r.push(e);
 						} catch (e) {
-							t.push({
+							r.push({
 								pendingRecovery: !0,
 								error: e instanceof Error ? e.message : String(e)
 							});
@@ -187,8 +194,8 @@ async function w(_, y) {
 					}
 				}
 				return s(), await x.value?.flushSave(), {
-					pending: t.some((e) => e.pendingRecovery || e.details?.pendingRecovery),
-					results: t
+					pending: r.some((e) => e.pendingRecovery || e.details?.pendingRecovery),
+					results: r
 				};
 			}
 			if (e === "studio:read") return await x.value?.flushSave(), s(), x.value.studioRead();
@@ -338,7 +345,7 @@ async function w(_, y) {
 			} : c;
 		},
 		async dispose(e = !0) {
-			window.clearInterval(k), O();
+			_.removeEventListener("pointermove", A), window.clearInterval(k), O();
 			try {
 				e ? await x.value?.flushSave() : x.value?.cancelSave();
 			} finally {

@@ -1,0 +1,66 @@
+import { _ as e, b as t, g as n, k as r, mt as i, rr as a } from "./runtime-core.esm-bundler-BCpYRq0v.js";
+import { St as o, Y as s, h as c, k as l } from "./messageMarkdown-DKmEJrhR.js";
+//#region ../toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/footnote-reference-Bzs0VYi-.js
+var u = ["id"], d = r({
+	__name: "footnote-reference",
+	props: {
+		markdownParser: {
+			type: Object,
+			required: !0
+		},
+		nodeRenderers: {
+			type: null,
+			required: !0
+		},
+		blockIndex: {
+			type: Number,
+			required: !1
+		},
+		node: {
+			type: null,
+			required: !0
+		},
+		parentNode: {
+			type: Object,
+			required: !1
+		},
+		prevNode: {
+			type: Object,
+			required: !1
+		},
+		nextNode: {
+			type: Object,
+			required: !1
+		},
+		nodeKey: {
+			type: String,
+			required: !0
+		},
+		deep: {
+			type: Number,
+			required: !0
+		},
+		hideCaret: {
+			type: Boolean,
+			required: !1
+		},
+		blocks: {
+			type: Array,
+			required: !1
+		}
+	},
+	setup(r) {
+		let d = r, { getContainer: f } = c(), p = n(() => l(d.node)), m = n(() => p.value.id), h = n(() => p.value.label);
+		function g() {
+			let e = f() || s();
+			e && o(e, `#footnote-definition-${m.value}`);
+		}
+		return (n, r) => (i(), t("sup", {
+			"data-stream-markdown": "footnote-reference",
+			class: "text-primary cursor-pointer",
+			onClick: g
+		}, [e("a", { id: `footnote-reference-${m.value}` }, "[" + a(h.value) + "]", 9, u)]));
+	}
+});
+//#endregion
+export { d as default };

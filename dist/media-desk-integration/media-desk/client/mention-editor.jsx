@@ -99,6 +99,7 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
   const last = React.useRef([0,0])
   const caret = React.useRef(null)
   const composing = React.useRef(false)
+  const [activeComposition, setActiveComposition] = React.useState(false)
   function remember() {
     const selection = rangeOffsets(root.current)
     if (selection) last.current = selection
@@ -106,6 +107,7 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
   }
   React.useImperativeHandle(ref, () => ({
     get form() { return root.current.closest('form') },
+    get isComposing() { return composing.current },
     focus(options) { root.current?.focus(options) },
     selection:remember,
     setSelectionRange(start,end=start) { select(root.current,start,end); last.current = [start,end] },
@@ -120,7 +122,10 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
   }
   React.useLayoutEffect(() => {
     const el = root.current
-    if (!composing.current && contents(el) !== value) {
+    // Replacing children or restoring selection cancels the native IME range.
+    // Defer both until the browser has committed its composition.
+    if (composing.current) return
+    if (contents(el) !== value) {
       const nodes = []
       let at = 0
       for (const match of value.matchAll(mentionPattern())) {
@@ -143,10 +148,18 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     if (!composing.current && /^[@＠]$/.test(data || '') && /^[@＠]$/.test(next[at-1]) && !/[a-z0-9._%+-]/i.test(next[at-2] || '')) onMention?.(at-1,next)
   }
   return <div className="md-mention-editor" ref={root} role="textbox" aria-multiline="true" aria-label={label || t('给助手发消息')} aria-disabled={disabled}
-    contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-empty={!value}
-    onBlur={remember} onKeyUp={remember} onPointerUp={remember}
-    onCompositionStart={() => {composing.current=true}} onCompositionEnd={event => {composing.current=false;sync(event,event.data)}}
-    onInput={event => { if (!composing.current) sync(event,event.nativeEvent.data) }}
+    contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-empty={!value && !activeComposition}
+    onBlur={() => {if(composing.current){composing.current=false;setActiveComposition(false);sync()}remember()}} onKeyUp={remember} onPointerUp={remember}
+    onCompositionStart={() => {composing.current=true;setActiveComposition(true)}}
+    onCompositionEnd={event => {
+      const el=root.current,data=event.data
+      // The final input and candidate-confirming Enter may follow compositionend.
+      queueMicrotask(()=>{if(root.current===el && el.isConnected){composing.current=false;setActiveComposition(false);sync(undefined,data)}})
+    }}
+    onInput={event => {
+      if(event.nativeEvent.isComposing){composing.current=true;setActiveComposition(true)}
+      if(!composing.current)sync(event,event.nativeEvent.data)
+    }}
     onPaste={event => {
       if(event.defaultPrevented)return
       event.preventDefault()
@@ -157,7 +170,9 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     onDrop={event => event.preventDefault()}
     onClick={event => { const button = event.target.closest('button'); if (button && !disabled) { const token = mentionToken(button.parentElement.dataset.mention); const at=contents(root.current).indexOf(token); if(at>=0) replace(at,at+token.length,''); root.current.focus() } }}
     onKeyDown={event => {
-      if (event.nativeEvent.isComposing || composing.current) return
+      // Editing keys belong to this editor, including IME candidate navigation.
+      event.stopPropagation()
+      if (event.nativeEvent.isComposing || composing.current || event.keyCode===229 || event.nativeEvent.keyCode===229 || event.key==='Process') return
       if (event.key === 'Backspace' || event.key === 'Delete') {
         const [a,b] = remember()
         const tokens = [...contents(root.current).matchAll(mentionPattern())]

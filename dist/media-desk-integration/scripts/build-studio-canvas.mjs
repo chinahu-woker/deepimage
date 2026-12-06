@@ -19,13 +19,17 @@ await rm(nodeDir,{recursive:true,force:true})
 await cp(resolve(canvas,'build/nodes'),nodeDir,{recursive:true})
 // History belongs to the embedded canvas. Rebuild its consumers with the same
 // host injection without changing the provisioned Toonflow source tree.
-for(const name of ['videoNode','videoGenerationNode','comfyuiWorkflowNode','imageGenerationNode','audioGenerationNode']) {
+for(const name of ['textNode','videoNode','videoGenerationNode','comfyuiWorkflowNode','imageGenerationNode','audioGenerationNode']) {
   const loaded=await loadConfigFromFile({command:'build',mode:'production'},resolve(canvas,'packages/nodes',name,'vite.config.ts'))
   if(!loaded)throw new Error('无法读取节点构建配置：'+name)
   const config=loaded.config
   await build({...config,configFile:false,plugins:[{
     name:'studio-canvas-history',enforce:'pre',
     transform(code,id) {
+      if(id.endsWith('/textNode/src/index.vue'))return code.replace(
+        'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    if (!textReady.value) throw new Error("文本尚未加载");',
+        'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    await textLoading;\n    if (!textReady.value) throw new Error("文本尚未加载");'
+      )
       if(id.endsWith('/useNodeGeneration.ts'))return code.replace('  function needsRecovery() {',`  nodeTools.register({
     name: "resumeGeneration",
     description: "只恢复指定的已有任务并回填结果，不创建或重新提交生成请求",
@@ -73,9 +77,35 @@ await build({configFile:false,root:resolve(canvas,'apps/web'),base:'./',
   plugins:[i18nPlugin(),vue(),components({dts:false,resolvers:[ElementPlusResolver(),name => name.startsWith('Icon') ? {name,from:'@tabler/icons-vue'} : undefined]}),{
     name:'studio-full-node-catalog',enforce:'pre',
     transform(code,id) {
+      // Native img/video/audio src attributes bypass the Axios/fetch adapter.
+      if(id.endsWith('/canvas/components/assetLibrary.vue') || id.endsWith('/components/agent/mentionThumbnail.vue'))return code.replaceAll('`/api/assets/read?path=${encodeURIComponent(path)}`','(window as any).__deepOperationCanvasApi(`/api/assets/read?path=${encodeURIComponent(path)}`)')
       if(id.endsWith('/canvas/components/nodeMenu.vue'))return code.replace('const mediaEntries = [','const mediaEntries = [{type:"studio-web",label:"网页 / UI"},')
+      if(id.endsWith('/canvas/arrangeCanvas.ts'))return code
+        .replace('Math.max(96, Math.min(160, heights[Math.floor(heights.length / 2)]! / 4))','40')
+        .replace('Math.max(160, Math.min(320, widths[Math.floor(widths.length / 2)]! / 2))','64')
+        .replace('Math.max(nodeGap, rankGap) * 1.5','72')
+        .replace('const widths = nodes.map(node => node.dimensions.width).sort((left, right) => left - right);','')
+        .replace('const heights = nodes.map(node => node.dimensions.height).sort((left, right) => left - right);','')
+        .replace('const { width, height } = flow.dimensions.value;','groups.sort((a,b) => b.height-a.height || b.width-a.width);\n  const { width, height } = flow.dimensions.value;')
       if(id.endsWith('/canvas/components/groupEditor.vue'))return code.replace('<script setup lang="ts">','<script setup lang="ts">\nimport {projectForDirectory,editorHost} from "@studio/transport";').replace('<teleport to="body">','<teleport :to="editorHost(directory)">').replace('  position: fixed;\n  inset: 0;\n  z-index: 2000;','  position: absolute;\n  inset: 0;\n  z-index: 40;').replace('src="/freeCut/"',':src="\'/media-desk/freeCut/?projectId=\'+encodeURIComponent(projectForDirectory(directory) || \'\')+\'&groupId=\'+encodeURIComponent(editorId)+\'&v=\'+encodeURIComponent(props.sessionId)"').replace('args.action === "captureProjectHandoff" ? 95000','args.action === "previewTimeline" ? 110000 : args.action === "captureProjectHandoff" ? 95000')
-      if(id.endsWith('/canvas/components/canvasControls.vue'))return code.replace('    nodeColor="var(--el-fill-color-dark)"','    bgColor="var(--el-bg-color-overlay)"\n    nodeColor="var(--el-fill-color-dark)"')
+      if(id.endsWith('/canvas/components/canvasControls.vue'))return code
+        .replace('    nodeColor="var(--el-fill-color-dark)"','    bgColor="var(--el-bg-color-overlay)"\n    nodeColor="var(--el-fill-color-dark)"')
+        .replace('import { computed,','import { inject, computed,')
+        .replace('import { arrangeCanvas } from "../arrangeCanvas";','import { arrangeCanvas } from "../arrangeCanvas";\nimport {workflowNodeGroups} from "@studio/flow-workflows";')
+        .replace('const arranging = ref(false);',`const arranging = ref(false);
+const groupWorkflows=inject<() => Promise<string[]>>("studioGroupWorkflows");
+const canGroupWorkflows=computed(() => canArrange.value && workflowNodeGroups(flow.getNodes.value,flow.getEdges.value).length>0);
+async function groupFlowNodes() {
+  if(!canGroupWorkflows.value || !groupWorkflows)return;
+  arranging.value=true;
+  try {await groupWorkflows();}
+  catch(error){ElMessage.error(error instanceof Error ? error.message : "按流程打组失败");}
+  finally{arranging.value=false;}
+}`)
+        .replace('        <!-- trigger 用 contextmenu',`        <el-tooltip :showArrow="false" content="按流程打组" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
+          <el-button class="toolButton" text :disabled="!canGroupWorkflows" aria-label="按流程打组" @click="groupFlowNodes"><icon-box-multiple :size="18" /></el-button>
+        </el-tooltip>
+        <!-- trigger 用 contextmenu`)
       if(id.endsWith('/canvas/canvasHost.vue'))return code.replace('defineExpose({ canvasId,','defineExpose({ studioRead:() => activeInstance.value?.studioRead(),studioChecked:(action:any,revision:string) => activeInstance.value?.studioChecked(action,revision),studioApply:(ops:any[],revision:string) => activeInstance.value?.studioApply(ops,revision),canvasId,')
       if(id.endsWith('/canvas/useCanvasTools.ts'))return ('import {emptyPosition,focusCreatedNodes} from "@studio/project-operations";\n'+code)
         .replace(/const right = flow.getNodes.value.filter\(node => !node.parentNode\)[\s\S]*?const position = args.position \?\? \{ x: Math.max\(100, ...right\), y: 100 \};/,'const position = args.position ?? emptyPosition(flow,flow.getNodes.value);')
@@ -95,6 +125,27 @@ await build({configFile:false,root:resolve(canvas,'apps/web'),base:'./',
         .replace('nodeId: node.id,','nodeId: node.id,label: node.data?.label || node.id,type: node.type,')
         .replace('<script setup lang="ts">','<script setup lang="ts">\nimport StudioDocumentNode from "@studio/DocumentNode.vue";\nimport StudioCompositionNode from "@studio/CompositionNode.vue";\nimport StudioWebNode from "@studio/WebNode.vue";\nimport {applyProjectOperations} from "@studio/project-operations";\nimport {canvasRevision,canvasRevisionMatches} from "@studio/../src/studio/canvas-revision.js";\nimport {keepToolsInView} from "@studio/node-tools";')
         .replace('provide("canvas", getCanvasContext);','provide("canvas", getCanvasContext);provide("studioFindNode",flow.findNode);')
+        .replace('provide("batchCanvasHistory", canvasHistory.batch);',`provide("batchCanvasHistory", canvasHistory.batch);
+provide("studioGroupWorkflows",async () => {
+  const toolbar=selectionToolbarRef.value;
+  if(!toolbar)throw new Error("画布选区尚未就绪");
+  const groups=workflowNodeGroups(flow.getNodes.value,flow.getEdges.value),ids:string[]=[];
+  if(!groups.length)return ids;
+  const signal=canvasController.signal;
+  await canvasHistory.batch(async()=>{
+    await arrangeCanvas(flow,signal);
+    for(const members of groups) {
+      signal.throwIfAborted();
+      const first=members.find(node=>!flow.getEdges.value.some(edge=>edge.target===node.id && members.some(source=>source.id===edge.source))) || members[0]!;
+      const result=await toolbar.applySelection("group",members,"流程 · "+(first.data?.label || "创作流程"));
+      ids.push(...result.nodeIds);
+    }
+    await nextTick();
+    await arrangeCanvas(flow,signal);
+  });
+  return ids;
+});`)
+        .replace('import {applyProjectOperations}', 'import {workflowNodeGroups} from "@studio/flow-workflows";\nimport {arrangeCanvas} from "./arrangeCanvas";\nimport {applyProjectOperations}')
         .replace('defineExpose({ canvasId,','function studioRead() {const graph=flow.toObject();return {canvasId:canvasId.value,revision:canvasRevision(graph),...graph}}\nasync function studioChecked(action:any,revision:string) {if(!canvasRevisionMatches(revision,studioRead().revision))throw new Error("REVISION_CONFLICT: 画布已被修改，请重新读取后计算局部修改。");let result;await canvasHistory.batch(async () => {result=await action()});return result}\nasync function studioApply(ops:any[],revision:string) {return studioChecked(async()=>applyProjectOperations(flow,ops,availableNodes.value.map(node => node.type)),revision)}\ndefineExpose({ studioRead,studioApply,studioChecked,canvasId,')
         .replace('{ canvasGroup: markRaw(groupNode) }','{ canvasGroup: markRaw(groupNode), "studio-document":markRaw(StudioDocumentNode), "studio-composition":markRaw(StudioCompositionNode), "studio-web":markRaw(StudioWebNode) }')
         .replace('!!type?.startsWith("remote-")','(["studio-document","studio-composition","studio-web"].includes(type || "") || !!type?.startsWith("remote-"))')

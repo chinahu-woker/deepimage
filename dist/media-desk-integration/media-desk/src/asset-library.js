@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, realpath, rm } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, sep } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -19,6 +19,85 @@ const validPath = path => typeof path === 'string' && path.length <= 1024 && pat
 export const sourceFileRevision = info => [info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs].join('/')
 const stamp = sourceFileRevision
 const documentCache = new WeakMap()
+const libraryOperations = new WeakMap()
+// Display/download support is wider than the set accepted as AI references.
+const libraryMimes={'.avif':'image/avif','.apng':'image/apng','.bmp':'image/bmp','.svg':'image/svg+xml','.ico':'image/x-icon',
+  '.tif':'image/tiff','.tiff':'image/tiff','.heic':'image/heic','.heif':'image/heif','.mkv':'video/x-matroska','.avi':'video/x-msvideo','.ts':'video/mp2t','.ogv':'video/ogg','.pcm':'audio/pcm'}
+
+// The native canvas and the reference picker share the same existing library.
+// Serialize mutations of that tree, rather than maintaining a second catalogue.
+export function canvasLibraryOperation(store,action,params={},body) {
+  const task=(libraryOperations.get(store) || Promise.resolve()).catch(()=>{}).then(async()=>{
+    const root=await rootFor(store,['save','mkdir'].includes(action))
+    if(action==='list') {
+      async function walk(directory,parts=[],depth=0) {
+        if(depth>32)throw failure('素材库目录层级过深。',422)
+        const result=[]
+        for(const row of await readdir(directory,{withFileTypes:true})) {
+          if(!validPart(row.name) || !row.isFile() && !row.isDirectory())continue
+          const path=[...parts,row.name].join('/'),file=join(root,path)
+          if(await realpath(file).catch(()=>null)!==file)continue
+          result.push({name:row.name,path,type:row.isDirectory()?'directory':'file',...(row.isDirectory() && {children:await walk(file,[...parts,row.name],depth+1)})})
+        }
+        return result.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}))
+      }
+      return {entries:root ? await walk(root) : []}
+    }
+    async function target(path,existing=false) {
+      if(!validPath(path))throw failure('素材库路径无效。')
+      if(!root)throw failure('找不到素材库文件。',404)
+      const file=join(root,...path.split('/'))
+      if(await realpath(dirname(file)).catch(()=>null)!==dirname(file))throw failure('素材库目录不可用。',404)
+      const info=await lstat(file).catch(error=>{if(error.code!=='ENOENT')throw error})
+      if(info && (!info.isFile() && !info.isDirectory() || await realpath(file)!==file))throw failure('素材库路径不可用。')
+      if(existing && !info)throw failure('找不到素材库文件。',404)
+      return {file,info}
+    }
+    const source=await target(params.path,['read','rename','remove'].includes(action))
+    if(action==='read') {
+      if(!source.info.isFile())throw failure('只能读取素材文件。')
+      return {file:source.file,mimeType:DOCUMENT_TYPES[extname(params.path).toLowerCase()] || libraryMimes[extname(params.path).toLowerCase()] || canvasMimes[extname(params.path).toLowerCase()] || 'application/octet-stream'}
+    }
+    if(action==='save') {
+      if(!Buffer.isBuffer(body))throw failure('请发送文件原始内容。')
+      const limit=DOCUMENT_TYPES[extname(params.path).toLowerCase()]
+      if(!body.length || body.length>(limit ? uploadLimit(limit) : workflowFileLimit))throw failure('素材为空或超过允许的文件大小。',413)
+      const path=join(dirname(source.file),'.asset-'+randomUUID()+'.part'),handle=await open(path,'wx',0o600)
+      try {await handle.writeFile(body)}catch(error){await rm(path,{force:true});throw error}finally{await handle.close()}
+      const staged={path,sha256:createHash('sha256').update(body).digest('hex'),bytes:body.length}
+      await installFile(staged,source.file)
+      return {}
+    }
+    if(action==='mkdir') {
+      if(source.info)throw failure('已有同名素材或文件夹。',409)
+      await mkdir(source.file,{mode:0o700});return {}
+    }
+    if(action==='rename') {
+      const destination=await target(params.target)
+      if(source.file===destination.file)return {}
+      if(destination.info)throw failure('目标名称已存在，请换个名称。',409)
+      if(destination.file.startsWith(source.file+sep))throw failure('不能移动到自身的子文件夹。')
+      if(source.info.isFile()) {
+        // link is exclusive even if another library writer claims the name
+        // after the existence check; native rename would overwrite its file.
+        try {await link(source.file,destination.file)}catch(error){if(error.code==='EEXIST')throw failure('目标名称已存在，请换个名称。',409);throw error}
+        await unlink(source.file)
+      } else await rename(source.file,destination.file)
+      return {}
+    }
+    if(action==='remove') {
+      if(source.info.isDirectory()) {
+        if((await readdir(source.file)).length)throw failure('请先移出文件夹内的素材。',409)
+        await rmdir(source.file)
+      } else await unlink(source.file)
+      return {}
+    }
+    throw failure('不支持的素材库操作。',405)
+  })
+  libraryOperations.set(store,task)
+  void task.finally(()=>{if(libraryOperations.get(store)===task)libraryOperations.delete(store)}).catch(()=>{})
+  return task
+}
 
 async function rootFor(store,create=false) {
   const base=await realpath(store.root)

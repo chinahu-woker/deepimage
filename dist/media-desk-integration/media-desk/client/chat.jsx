@@ -680,6 +680,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     })
   }
   const send = async () => {
+    if(input.current?.isComposing)return
     const expanded = expandMentions(isPromptDocument(text) ? text : text.trim(), references)
     const message=expanded.text || (canvasBound && references.length ? t('根据所附素材开始创作。') : '')
     const offsets=expanded.offsets
@@ -830,7 +831,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
           @画布选区 · {selectedCount}
         </button>}
         {creative && busy && <button type="button" className="md-send" aria-label={t(isStopping ? '停止中…' : '停止')} title={t(isStopping ? '停止中…' : '停止')} disabled={isStopping || !activeId} onClick={cancelActiveTurn}><Icon name="stop" size={14} fill /></button>}
-        {(!creative || !busy || text.trim() || references.length) && <button type="submit" className="md-send" aria-label={t('发送')} disabled={(!text.trim() && !(canvasBound && references.length)) || addingFiles || !!choices.pendingSkill || !canSend}><Icon name="send" size={15} /></button>}
+        {Boolean(!creative || !busy || text.trim() || references.length) && <button type="submit" className="md-send" aria-label={t('发送')} disabled={(!text.trim() && !(canvasBound && references.length)) || addingFiles || !!choices.pendingSkill || !canSend}><Icon name="send" size={15} /></button>}
   </>
   return (
     <div className={`md-chat${canvasBound ? ' md-agent-ui' : ''}`}>

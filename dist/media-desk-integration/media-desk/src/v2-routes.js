@@ -48,6 +48,7 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
     if (!match) throw studioError('NOT_FOUND','找不到项目接口。',404)
     const id=decodeURIComponent(match[1]),action=match[2] || ''
     if (!/^[\w-]{1,128}$/.test(id)) throw studioError('INVALID_PROJECT','项目编号无效。')
+    if(action.startsWith('canvas-api/assets/') && ctx.get?.('connection')?.admit?.({headers:req.headers})?.peer?.principal?.kind!=='owner')throw studioError('OWNER_REQUIRED','素材库仅对工作区所有者开放。',403)
     // Canvas transport requests can arrive for every file and node during mount.
     // Check the same live item membership without hydrating all assets and chat history.
     const transport = action.startsWith('canvas/') || action.startsWith('canvas-api/') || action.endsWith('/frame') || action === 'events'
@@ -98,7 +99,7 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       if (typeof body.connectionId !== 'string' || body.connectionId.length>100) throw studioError('INVALID_CONNECTION','画布连接无效。')
       const previous=desk.toonflow.channel.clients.get(body.connectionId)?.state
       desk.toonflow.channel.connect(id,body.connectionId,body.state)
-      if(body.state?.ready && body.state.active !== false && (!previous?.ready || previous.active === false || previous.canvasId !== body.state.canvasId)){desk.resumeQueued?.(id);void studio.recoverApproved(id).catch(error=>console.error('恢复已确认任务失败：',error.message))}
+      if(body.state?.ready && body.state.active !== false && (!previous?.ready || previous.active === false || previous.canvasId !== body.state.canvasId)){desk.resumeQueued?.(id);void studio.recoverApproved(id).catch(error=>console.error('恢复已确认任务失败：',error.message));void studio.resumeDeferredGenerations?.(id).catch(error=>console.error('恢复待衔接生成确认失败：',error.message))}
       json(res,200,{ok:true})
     } else if (method === 'POST' && action === 'canvas/reply') {desk.toonflow.channel.reply(id,await readBody(req));json(res,200,{ok:true})}
     else if (method === 'GET' && action === 'canvas/documents') json(res,200,{documents:studio.documentNodes(id,{inlinePreview:url.searchParams.get('preview')!=='frame'}),compositions:studio.objects.compositionNodes(id),webDocuments:studio.web.nodes(id)})
@@ -125,7 +126,13 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       const body=await readBody(req),client=desk.toonflow.channel.clients.get(body.connectionId)
       if (client?.projectId === id) desk.toonflow.channel.disconnect(body.connectionId)
       json(res,200,{ok:true})
-    } else if (action.startsWith('canvas-api/')) await studio.canvasApi.route(id,action.slice(11),method,await readBody(req,method === 'PUT' && action.endsWith('/write') || action === 'canvas-api/media/preview'),url,req,res,sendFile)
+    } else if (action.startsWith('canvas-api/')) {
+      const filePath=url.searchParams.get('path') || ''
+      const editorMedia=method==='PUT' && action==='canvas-api/workspaces/files/write' &&
+        url.searchParams.get('editorDraft')==='true' && /^assets\/freecut\/[a-f0-9]{64}\/.+/i.test(filePath) &&
+        !/\.(?:json|md|txt|srt)$/i.test(filePath) && (req.headers['content-type'] || '').startsWith('application/octet-stream')
+      await studio.canvasApi.route(id,action.slice(11),method,editorMedia ? req : await readBody(req,method === 'PUT' && (action.endsWith('/write') || action==='canvas-api/assets/save') || action === 'canvas-api/media/preview'),url,req,res,sendFile)
+    }
     else if (method === 'GET' && action === 'events') {
       res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8','cache-control':'no-cache, no-transform',connection:'keep-alive','x-accel-buffering':'no'})
       const after=req.headers['last-event-id'] || url.searchParams.get('after')

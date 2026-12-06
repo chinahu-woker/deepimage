@@ -2,14 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { conversationApprovals,approvalDisplay,approvalState } from '../media-desk/src/studio/approval-display.js'
 
-test('inline confirmations stay in their project and conversation; manual canvas requests retain project scope',()=>{
+test('inline confirmations stay in their project and conversation and exclude manual canvas requests',()=>{
   const rows=[{id:'a',projectId:'P',runId:'r',threadId:'one',status:'pending'},
     {id:'b',projectId:'P',runId:'s',threadId:'two',status:'pending'},
-    {id:'manual',projectId:'P',status:'approved'},
+    {id:'manual',projectId:'P',status:'approved',binding:{origin:'canvas'}},
     {id:'foreign',projectId:'other',status:'pending'},
     {id:'done',projectId:'P',status:'submitting'}]
-  assert.deepEqual(conversationApprovals({approvals:rows},'P','one').map(row=>row.id),['a','manual','done'])
-  assert.deepEqual(conversationApprovals({approvals:rows},'P','two').map(row=>row.id),['b','manual','done'])
+  assert.deepEqual(conversationApprovals({approvals:rows},'P','one').map(row=>row.id),['a','done'])
+  assert.deepEqual(conversationApprovals({approvals:rows},'P','two').map(row=>row.id),['b','done'])
 })
 test('confirmation summary uses the matching canvas name and frozen provider quote without changing its binding',()=>{
   const approval={binding:{type:'native-generation',kind:'video',accountId:'account-1',modelId:'newapi:1:video:wan3.0-video-prime',prompt:'long prompt '.repeat(1000),

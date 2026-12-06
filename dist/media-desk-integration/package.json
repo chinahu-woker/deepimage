@@ -1,6 +1,6 @@
 {
   "name": "dsh-media-generation",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "description": "AI creation and social publishing workspace for DeepSeek Harness",
   "type": "module",
   "main": "./src/index.js",
@@ -33,7 +33,7 @@
   "license": "MIT",
   "scripts": {
     "pack:plugin": "node scripts/build-integrated-client.mjs && node scripts/build-protected-release.mjs",
-    "test:security": "node --test tests/release-security.test.cjs tests/secret-box.test.js",
+    "test:security": "node --test tests/release-security.test.cjs tests/release-integrity.test.cjs tests/release-protection.test.mjs tests/secret-box.test.js",
     "test:newapi": "node tests/newapi-session.test.cjs && node --test tests/newapi-relogin.test.cjs tests/newapi-auto-logout.test.cjs tests/newapi-model-refresh.test.cjs",
     "test:agent": "node --test tests/agent-hardening.test.mjs tests/drama-harness-pipeline.test.mjs tests/creative-router.test.mjs tests/canvas-agent.test.mjs tests/project-turn-queue.test.mjs tests/unified-agent.test.mjs tests/freecut-video-edit.test.mjs",
     "test:core": "node tests/newapi-session.test.cjs && node --test tests/release-security.test.cjs tests/secret-box.test.js tests/updater.test.cjs tests/official-skills.test.cjs tests/image-tool-guidance.test.cjs tests/newapi-relogin.test.cjs && npm run test:agent",

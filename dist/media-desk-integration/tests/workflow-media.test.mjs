@@ -175,6 +175,7 @@ test('node workflow archives public image, audio and video inputs before the rel
   t.mock.method(https,'request',(url,_options,receive)=>{
     assert.equal(url.hostname,host)
     const request = new EventEmitter()
+    request.setTimeout = ()=>request
     request.end = ()=>{
       reads.push(url.pathname)
       const file = files.get(url.pathname)

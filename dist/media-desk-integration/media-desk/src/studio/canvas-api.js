@@ -10,12 +10,13 @@ import { ZipFile } from 'yazl'
 import { studioStaticRoot } from './static-assets.js'
 import { nativeGenerationInput } from './generation-source.js'
 import { createStudioMediaPreview } from './media-preview.js'
+import { canvasLibraryOperation } from '../asset-library.js'
 
 const ok=data => ({code:200,message:'成功',data})
 
 export class StudioCanvasApi {
   constructor(studio) {
-    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map();this.resultFiles=new Map()
+    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map();this.submitting=new Map();this.resultFiles=new Map()
     this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_preferences(id INTEGER PRIMARY KEY CHECK(id=1),settings_json TEXT NOT NULL,revision INTEGER NOT NULL)')
   }
 
@@ -76,6 +77,24 @@ export class StudioCanvasApi {
     try{return await task}finally{if(this.preparing.get(key)?.task === task)this.preparing.delete(key)}
   }
 
+  async submit(projectId,input) {
+    const key=`${projectId}:${input.taskId}`,hash=fingerprint(input),old=this.submitting.get(key)
+    if(old){if(old.hash!==hash)throw studioError('REQUEST_CONFLICT','任务编号已用于另一组参数。',409);return old.task}
+    const task=(async()=>{
+      const result=await this.prepare(projectId,input)
+      const approval=this.studio.repository.approval(projectId,result.approvalId)
+      // An Agent request is identified by the server's request ledger. Browser
+      // input cannot expand its authorization or disguise it as a manual click.
+      if(approval?.binding.origin==='canvas') {
+        if(approval.status==='pending')this.studio.repository.decideApproval(projectId,approval.id,true)
+        if(this.studio.repository.approval(projectId,approval.id).status==='approved')await this.execute(projectId,approval.id)
+      }
+      return result
+    })()
+    this.submitting.set(key,{hash,task})
+    try{return await task}finally{if(this.submitting.get(key)?.task===task)this.submitting.delete(key)}
+  }
+
   async prepareTask(projectId,input) {
     const {studio,workspace}=this
     if (!['image','video','audio'].includes(input.mediaType) || typeof input.prompt !== 'string' || !input.prompt.trim()) throw studioError('INVALID_ARGUMENT','媒体类型或提示词无效。')
@@ -98,7 +117,7 @@ export class StudioCanvasApi {
     }
     const nodeId=`task-node-${fingerprint([projectId,input.taskId]).slice(0,32)}`
     workspace.upsertNodes(projectId,[{id:nodeId,type:{image:'imageGen',video:'videoGen',audio:'audioGen'}[kind],label:input.prompt.slice(0,40),data:{prompt:input.prompt,modelId:model.id,nativeTask:true}}],{undoable:false})
-    const binding={type:'native-generation',accountId:String(studio.desk.activeCatalog?.()?.id || ''),modelId:model.id,kind,nodeId,
+    const binding={type:'native-generation',origin:origin ? 'agent' : 'canvas',accountId:String(studio.desk.activeCatalog?.()?.id || ''),modelId:model.id,kind,nodeId,
       prompt:input.prompt,ratio:input.ratio || '16:9',imageSize:input.size,seconds:input.duration || 5,resolution:input.resolution,generateAudio:input.generateAudio,
       nativeInput:input,modelRevision:fingerprint(model),configuration:await studio.configuration(),imageRouteRevision:kind === 'image' ? (await adapter.info(model.id)).routeRevision : undefined,
       sourceRevision:await this.sourceSnapshot(projectId,input),upstream:{images:[],videos:[],audios:[]}}
@@ -212,23 +231,40 @@ export class StudioCanvasApi {
     else if (path === 'ai/models') send(await this.studio.canvasLanguage.models())
     else if (path === 'ai/generate' && method === 'POST') {
       const operation=await this.studio.canvasLanguage.prepare(projectId,body)
+      const approval=this.studio.repository.approval(projectId,operation.approval_id)
+      if(approval?.binding.origin==='canvas') {
+        if(approval.status==='pending')this.studio.repository.decideApproval(projectId,approval.id,true)
+        if(this.studio.repository.approval(projectId,approval.id).status==='approved')await this.studio.canvasLanguage.execute(projectId,approval.id)
+      }
       await this.studio.canvasLanguage.response(projectId,operation.id,res)
     }
-    else if (path === 'ai/media/generate' && method === 'POST') send(await this.prepare(projectId,body))
+    else if (path === 'ai/media/generate' && method === 'POST') send(await this.submit(projectId,body))
     else if (path === 'ai/media/tasks/status') {if(body.resume)await this.studio.recoverGenerations(projectId);send(await this.status(projectId,body.taskIds || [],body.resume === true))}
     else if (path === 'ai/media/tasks/cancel') {
       for(const taskId of body.taskIds || [])await abandonCanvasTask(this,projectId,taskId)
       send(await this.status(projectId,body.taskIds || []))
-    } else if (path === 'ai/media/price') send({price:'以当前模型服务报价为准',tips:'提交前将显示逐次收费确认。'})
+    } else if (path === 'ai/media/price') send({price:'以当前模型服务报价为准',tips:'点击生成即提交本次请求，费用按模型实际用量结算。'})
     else if(path === 'media/preview' && method === 'POST') {
       const controller=new AbortController(),cancel=()=>controller.abort()
       req.once('aborted',cancel);res.once('close',cancel)
       try {
         if(req.aborted || res.destroyed)controller.abort()
-        const preview=await createStudioMediaPreview(body,url.searchParams.get('kind'),controller.signal)
+        const preview=await createStudioMediaPreview(body,url.searchParams.get('kind'),controller.signal,{cacheRoot:resolve(this.studio.legacy.root,'material-previews','media')})
         controller.signal.throwIfAborted()
         res.writeHead(200,{'content-type':preview.mimeType,'cache-control':'no-store'});res.end(preview.body)
       }finally{req.off('aborted',cancel);res.off('close',cancel)}
+    }
+    else if(path.startsWith('assets/')) {
+      const action=path.slice(7),methods={list:'GET',read:'GET',save:'PUT',mkdir:'POST',rename:'POST',remove:'DELETE'}
+      if(methods[action]!==method)throw studioError('INVALID_METHOD','不支持的素材库操作。',405)
+      const params=['GET','PUT'].includes(method) ? Object.fromEntries(url.searchParams) : body
+      if(action==='save' && !(req.headers['content-type'] || '').startsWith('application/octet-stream'))throw studioError('INVALID_FILE','请发送文件原始内容。')
+      const result=await canvasLibraryOperation(this.studio.legacy,action,params,body)
+      if(action==='read') {
+        res.setHeader('content-security-policy','sandbox');res.setHeader('x-content-type-options','nosniff');res.setHeader('cache-control','no-store')
+        if(params.download==='true')res.setHeader('content-disposition',`attachment; filename*=UTF-8''${encodeURIComponent(basename(params.path))}`)
+        await sendFile(req,res,result.file,result.mimeType)
+      } else send(result)
     }
     else if (path.startsWith('workspaces/files/')) {
       const action=path.slice('workspaces/files/'.length),params=method === 'GET' ? Object.fromEntries(url.searchParams) : body
@@ -240,7 +276,8 @@ export class StudioCanvasApi {
       } else if (action === 'write' && method === 'PUT') {
         const path=files.path(url.searchParams.get('path')),expectedRevision=url.searchParams.get('expectedRevision') ?? undefined
         if(path.endsWith('.json') && expectedRevision === undefined && files.db.prepare('SELECT path FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path))throw studioError('REVISION_REQUIRED','请先读取文件的版本，再保存修改。',409)
-        send(await files.write(projectId,path,body,{exclusive:url.searchParams.get('exclusive') === 'true',expectedRevision}))
+        const options={exclusive:url.searchParams.get('exclusive') === 'true',expectedRevision}
+        send(await (body===req ? files.writeStream(projectId,path,req,options) : files.write(projectId,path,body,options)))
       }
       else if (action === 'mkdir') {await files.mkdir(projectId,params.path);send({})}
       else if (action === 'remove') {await files.remove(projectId,params.path,params.recursive);send({})}

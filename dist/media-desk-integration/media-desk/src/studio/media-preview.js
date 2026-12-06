@@ -1,12 +1,14 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {mkdtemp,readFile,writeFile,rm,stat} from 'node:fs/promises'
+import {mkdtemp,readFile,writeFile,rm,stat,mkdir,link,unlink} from 'node:fs/promises'
+import {createHash,randomUUID} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {ffmpegPath,prepareMediaTools,openFilmEnv} from '../openfilm-runtime.js'
 import {studioError} from './repository.js'
 
 const exec=promisify(execFile),limit=100*1024*1024,queue=new Set()
+const cachedPreviews=new Map()
 let running=0
 function acquire(signal) {
   signal.throwIfAborted()
@@ -25,9 +27,35 @@ function acquire(signal) {
 
 // A display-only derivative: no project writes, account access or paid requests.
 // Keep the self-contained format restrictions from Toonflow's preview service.
-export async function createStudioMediaPreview(content,kind,signal=new AbortController().signal) {
+export async function createStudioMediaPreview(content,kind,signal=new AbortController().signal,{cacheRoot}={}) {
   if(!['video','audio','image'].includes(kind))throw studioError('INVALID_MEDIA_KIND','请选择视频、图片或音频预览。',422)
   if(!Buffer.isBuffer(content) || !content.length || content.length>limit)throw studioError('INVALID_MEDIA','兼容预览须为 100 MB 以内的非空文件。',413)
+  signal.throwIfAborted()
+  if(!cacheRoot)return renderPreview(content,kind,signal)
+  const mimeType={video:'video/mp4',audio:'audio/mpeg',image:'image/png'}[kind],extension={video:'mp4',audio:'mp3',image:'png'}[kind]
+  const digest=createHash('sha256').update('studio-preview-v1:'+kind+':').update(content).digest('hex')
+  const path=join(cacheRoot,digest+'.'+extension)
+  const cached=await readFile(path).catch(error=>{if(error.code!=='ENOENT')throw error})
+  signal.throwIfAborted()
+  if(cached?.length)return {body:cached,mimeType}
+  const previous=cachedPreviews.get(path)
+  if(previous){await previous.catch(()=>{});signal.throwIfAborted();return createStudioMediaPreview(content,kind,signal,{cacheRoot})}
+  const task=(async()=>{
+    const result=await renderPreview(content,kind,signal)
+    signal.throwIfAborted()
+    await mkdir(cacheRoot,{recursive:true,mode:0o700})
+    const temp=join(cacheRoot,'.preview-'+randomUUID()+'.part')
+    try {
+      await writeFile(temp,result.body,{flag:'wx',mode:0o600,signal})
+      try{await link(temp,path)}catch(error){if(error.code!=='EEXIST')throw error}
+    }finally{await unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error})}
+    return result
+  })()
+  cachedPreviews.set(path,task)
+  try{return await task}finally{if(cachedPreviews.get(path)===task)cachedPreviews.delete(path)}
+}
+
+async function renderPreview(content,kind,signal) {
   const active=AbortSignal.any([signal,AbortSignal.timeout(120000)]),release=await acquire(active)
   let directory
   try {

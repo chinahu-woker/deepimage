@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile,readFile,readdir,stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {promisify} from 'node:util'
 import {execFile} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {WorkspaceStore} from '../media-desk/src/db/workspace-store.js'
 import {StudioService} from '../media-desk/src/studio/service.js'
 import {StudioLegacyTasks} from '../media-desk/src/studio/legacy-tasks.js'
@@ -13,6 +14,7 @@ import {generationSource,assertGenerationSource} from '../media-desk/src/studio/
 import {videoOutputIssue} from '../src/video-pricing.js'
 import {createStudioMediaPreview} from '../media-desk/src/studio/media-preview.js'
 import {prepareMediaTools,ffmpegPath,ffprobePath,openFilmEnv} from '../media-desk/src/openfilm-runtime.js'
+import {makeVideoBody,prepareWanReferences} from '../src/video-generation.js'
 
 async function fixture(t) {
   const root=await mkdtemp(join(tmpdir(),'studio-generation-')),workspace=new WorkspaceStore(root)
@@ -88,12 +90,74 @@ test('unsupported ratios fail before approval and a changed provider contract fa
   assert.equal(workspace.listJobs('P')[0].status,'failed')
 })
 
+test('manual canvas submission dispatches once while Agent requests still wait for their own approval',async t=>{
+  const {service,workspace,provider}=await fixture(t)
+  const input={taskId:randomUUID(),nodeId:'one',canvasPath:'film.json',mediaType:'video',modelId:provider.id,prompt:'one',duration:3,ratio:'16:9',resolution:'1080p'}
+  let submissions=0
+  service.performGeneration=async(projectId,job)=>{
+    await service.beforeGenerationRequest(job);submissions++
+    workspace.updateJob(job.id,{status:'completed'})
+    service.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id})
+  }
+  const manual=await Promise.all([service.canvasApi.submit('P',input),service.canvasApi.submit('P',input)])
+  await Promise.allSettled([...service.generations.values()])
+  assert.equal(manual[0].approvalId,manual[1].approvalId)
+  assert.equal(submissions,1)
+  assert.equal(service.repository.approval('P',manual[0].approvalId).binding.origin,'canvas')
+  await service.canvasApi.submit('P',input);assert.equal(submissions,1)
+  const agent={...input,taskId:randomUUID(),nodeId:'two',prompt:'two',origin:'canvas'}
+  workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,NULL)').run(agent.taskId,'P')
+  const pending=await service.canvasApi.submit('P',agent)
+  assert.equal(service.repository.approval('P',pending.approvalId).status,'pending')
+  assert.equal(service.repository.approval('P',pending.approvalId).binding.origin,'agent')
+  assert.equal(submissions,1)
+  service.repository.decideApproval('P',pending.approvalId,true)
+  await service.canvasApi.execute('P',pending.approvalId)
+  await Promise.allSettled([...service.generations.values()]);assert.equal(submissions,2)
+})
+
+test('native audio and video references carry measured durations to the provider before any paid dispatch',async t=>{
+  const {service,workspace,root,desk,provider}=await fixture(t),exec=promisify(execFile)
+  await prepareMediaTools()
+  const audio=join(root,'reference.mp3'),video=join(root,'reference.mp4')
+  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.4',audio],{env:openFilmEnv()})
+  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=64x96:r=5','-t','0.4','-c:v','libx264',video],{env:openFilmEnv()})
+  const media=new Map([['ref.mp3',await readFile(audio)],['ref.mp4',await readFile(video)]])
+  service.canvasFiles={read:async(_id,path)=>({body:media.get(path)})}
+  let captured
+  desk.video.adapter.generate=async args=>{
+    captured=args
+    throw Object.assign(new Error('Stopped before provider dispatch'),{definiteRejection:true})
+  }
+  const binding={type:'native-generation',kind:'video',modelId:provider.id,prompt:'test',seconds:3,ratio:'16:9',resolution:'1080p',upstream:{images:[],videos:[],audios:[]},
+    nativeInput:{audios:[{path:'ref.mp3',mimeType:'audio/mpeg',duration:999}],videos:[{path:'ref.mp4',mimeType:'video/mp4'}]}}
+  const approval=service.repository.requestApproval('P',{binding,reason:'Test reference durations',quote:{known:false}})
+  const job=workspace.createJob('P',{nodeId:'one',kind:'video',status:'submitting',request:{...binding,approvalId:approval.id}})
+  await service.performGeneration('P',job,binding)
+  const uploads=[]
+  const references=await prepareWanReferences(provider,captured.referenceMedia,async media=>{
+    uploads.push(media);return `https://relay.example/reference-${uploads.length}`
+  })
+  assert.doesNotThrow(()=>makeVideoBody(provider,{...captured,referenceMedia:references}))
+  assert.deepEqual(uploads.map(row=>row.body),[media.get('ref.mp4'),media.get('ref.mp3')])
+  assert.ok(references.every(row=>row.url.startsWith('https://') && row.duration>0))
+  assert.deepEqual(captured.referenceMedia.map(row=>row.kind),['video','audio'])
+  assert.ok(captured.referenceMedia.every(row=>row.duration>0 && row.duration<1))
+  assert.ok(captured.referenceMedia.every(row=>row.url.startsWith('data:')))
+  assert.equal(workspace.getJob(job.id).request.dispatchStarted,undefined)
+})
+
 test('generated assets expose their media type and unsupported native codecs receive a display-only preview',async t=>{
   const {root,workspace,service}=await fixture(t),exec=promisify(execFile)
   await prepareMediaTools()
   const input=join(root,'lossless.mkv'),output=join(root,'preview.mp4')
   await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=64x96:r=5','-t','0.4','-c:v','ffv1',input],{env:openFilmEnv()})
-  const source=await readFile(input),preview=await createStudioMediaPreview(source,'video')
+  const source=await readFile(input),cacheRoot=join(root,'previews'),preview=await createStudioMediaPreview(source,'video',undefined,{cacheRoot})
+  const [cachedName]=await readdir(cacheRoot),cachedPath=join(cacheRoot,cachedName),cachedStat=await stat(cachedPath)
+  const reopened=await createStudioMediaPreview(source,'video',undefined,{cacheRoot})
+  assert.deepEqual(reopened.body,preview.body)
+  assert.equal((await stat(cachedPath)).mtimeMs,cachedStat.mtimeMs)
+  assert.equal((await readdir(cacheRoot)).length,1)
   assert.equal(preview.mimeType,'video/mp4');await writeFile(output,preview.body)
   const {stdout}=await exec(ffprobePath,['-v','error','-show_entries','stream=codec_name,width,height','-of','json',output],{env:openFilmEnv()})
   assert.equal(JSON.parse(stdout).streams[0].codec_name,'h264')

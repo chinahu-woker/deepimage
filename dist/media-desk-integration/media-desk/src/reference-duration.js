@@ -6,6 +6,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { responseFor } from './openfilm-reference.js'
+import { prepareMediaTools, ffprobePath, openFilmEnv } from './openfilm-runtime.js'
 
 const exec = promisify(execFile)
 const maxRemoteBytes = 100 * 1024 * 1024
@@ -20,10 +21,11 @@ function mediaEnv() {
 async function inspect(path, kind, signal) {
   try {
     if (!(await lstat(path)).isFile()) throw unreadable(kind)
-    const { stdout } = await exec('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
+    await prepareMediaTools()
+    const { stdout } = await exec(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file',
       '-format_whitelist', 'mov,matroska,webm,mp3,wav,aac,ogg,flac,aiff,ac3,amr', '-show_entries',
       'stream=codec_type,codec_name,start_time,duration,r_frame_rate:stream_disposition=attached_pic:format=start_time,duration,format_name:format_tags=major_brand', '-of', 'json', path],
-    { env:mediaEnv(), signal, timeout:15000, windowsHide:true })
+    { env:openFilmEnv(), signal, timeout:15000, windowsHide:true })
     const { format, streams } = JSON.parse(stdout)
     const tracks = streams.filter(s => s.codec_type === kind && !s.disposition?.attached_pic)
     const durations = [format?.duration, ...tracks.map(s => s.duration)].map(Number).filter(n => Number.isFinite(n) && n > 0)

@@ -21,15 +21,6 @@ export function ApprovalCards({approvals,project,decisions,onDecide,onBatch}) {
         <p className="md-approval-meta">{[info.model,info.frameCount && t('{n} 个采样画面',{n:info.frameCount}),info.range && t('{range} 秒',{range:info.range}),
           info.duration != null && t('{n} 秒',{n:info.duration}),info.resolution,info.ratio].filter(Boolean).join(' · ')}</p>
         {!view.compact && <p className="md-approval-price">{t('费用')} · {t(info.price)}</p>}
-        <details className="md-approval-more"><summary>{t('查看详情')}</summary>
-          <dl><dt>{t('账号')}</dt><dd>{info.account || t('当前配置账号')}</dd>
-            {info.subjects.length>1 && <><dt>{t('范围')}</dt><dd>{info.subjects.map(ref=><div key={ref.resourceId}>{ref.title || ref.resourceId}</div>)}</dd></>}
-            {view.compact && <><dt>{t('费用')}</dt><dd>{t(info.price)}</dd></>}
-            {info.reason && <><dt>{t('原因')}</dt><dd>{info.reason}</dd></>}
-            {info.prompt && <><dt>{t('提示词')}</dt><dd className="md-approval-prompt">{info.prompt}</dd></>}
-            {Object.keys(info.parameters).length>0 && <><dt>{t('参数')}</dt><dd><pre>{JSON.stringify(info.parameters,null,2)}</pre></dd></>}
-          </dl>
-        </details>
         {(action.error || view.error) && <p className="md-msg-error" role="alert">{action.error || view.error}</p>}
         {(!onBatch || !grouped.has(approval.id)) && (view.canApprove || view.canReject || view.canRetry) && <footer>
           {view.canReject && <button type="button" className="md-btn is-quiet" onClick={()=>onDecide(approval,false)}>{t(view.compact ? '取消本次操作' : '拒绝')}</button>}

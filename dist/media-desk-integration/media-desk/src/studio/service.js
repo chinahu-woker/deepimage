@@ -1,4 +1,5 @@
 import { continuationAllowed } from './auto-continuation.js'
+import { activeGenerationNodeIds, hasEdgeOutput, partitionGenerationShots } from './generation-dependencies.js'
 import {abandonFailedCanvasTasks} from './canvas-task-queue.js'
 import {StudioGenerationDelivery} from './generation-delivery.js'
 import { randomUUID } from 'node:crypto'
@@ -27,6 +28,7 @@ import { generationSource } from './generation-source.js'
 import { canvasConflicts,canvasDiff,canvasEditTargets,snapshotContent } from './canvas-merge.js'
 import { repairStudioMedia } from './media-repair.js'
 import { conversationVideo,digestVideo,visionRoute } from '../local-video.js'
+import { measureReference } from '../reference-duration.js'
 
 export class StudioService {
   get canvasFiles(){return this._canvasFiles}
@@ -184,25 +186,167 @@ export class StudioService {
     const run=this.repository.getRun(runId)
     if(!run || run.status === 'cancelled' || this.runtime.closed)return
     const tasks=await this.executionState(projectId,runId)
-    if(tasks.failed.length)return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'TASKS_INCOMPLETE',message:tasks.failed.map(job=>job.error || `${job.name || job.kind || '任务'}尚未完成`).join('；')},checkpoint:{...run.checkpoint,...checkpoint}})
+    if(tasks.failed.length)return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'TASKS_INCOMPLETE',message:tasks.failed.map(job=>job.error || `${job.name || job.kind || '任务'}尚未完成`).join('；')},checkpoint:{...run.checkpoint,...checkpoint,deferredGenerations:[]}})
     const approvals=this.repository.approvals(projectId).filter(row=>row.runId === runId)
     if(approvals.some(row=>row.status === 'unknown'))return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'SUBMISSION_UNCERTAIN',message:'请先核对原收费操作的回执，不重复提交。'}})
     if (approvals.some(row=>row.status === 'pending')) {
       return this.repository.updateRun(runId,{status:'awaiting_approval',error:null})
     }
     const followup=checkpoint.followupRunId && this.repository.getRun(checkpoint.followupRunId)
-    if(followup && ['needs_attention','cancelled'].includes(followup.status))return this.repository.updateRun(runId,{status:'needs_attention',error:followup.error || {code:'APPROVED_EXECUTION_FAILED',message:followup.result?.errors?.join('；') || '已允许操作尚未完成。'},checkpoint:{...run.checkpoint,...checkpoint}})
+    if(followup && ['needs_attention','cancelled'].includes(followup.status))return this.repository.updateRun(runId,{status:'needs_attention',error:followup.error || {code:'APPROVED_EXECUTION_FAILED',message:followup.result?.errors?.join('；') || '已允许操作尚未完成。'},checkpoint:{...run.checkpoint,...checkpoint,deferredGenerations:[]}})
     const approved=approvals.filter(row=>row.status === 'approved')
     const interrupted=approved.map(row=>this.repository.approvalRun(projectId,row.id)).find(row=>row && ['needs_attention','cancelled'].includes(row.status))
     if(interrupted)return this.repository.updateRun(runId,{status:'needs_attention',error:interrupted.error || {code:'APPROVED_EXECUTION_FAILED',message:'已允许的操作尚未执行完成，请查看原操作。'}})
     if(approved.length || approvals.some(row=>row.status === 'submitting') || tasks.pending)return this.repository.updateRun(runId,{status:'awaiting_generation',error:null})
-    if (run.checkpoint?.generationIssues?.length) return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:run.checkpoint.generationIssues.map(row=>row.message).join('；')}})
-    if((run.status === 'needs_attention' && !checkpoint.followupRunId) || this.runtime.active.has(runId) || run.status === 'queued')return
+    if ((run.checkpoint?.deferredGenerations || []).length) {
+      const advanced=await this.advanceDeferredGenerations(projectId,runId,checkpoint)
+      if(advanced)return advanced
+    }
+    const refreshed=this.repository.getRun(runId) || run
+    if (refreshed.checkpoint?.generationIssues?.length) return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:refreshed.checkpoint.generationIssues.map(row=>row.message).join('；')}})
+    if((refreshed.status === 'needs_attention' && !checkpoint.followupRunId) || this.runtime.active.has(runId) || refreshed.status === 'queued')return
     const refs=this.workspace.listJobs(projectId).filter(job=>job.request.runId===runId&&job.outputAssetId).map(job=>({assetId:job.outputAssetId,nodeId:job.nodeId}))
     const inspection=refs.length ? await this.inspect(projectId,{targets:refs}) : {ok:true,issues:[],checked:[]}
     if(this.repository.getRun(runId)?.status === 'cancelled')return
-    const settled=this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...run.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
+    const settled=this.repository.updateRun(runId,{status:inspection.ok ? 'completed' : 'needs_attention',checkpoint:{...refreshed.checkpoint,...checkpoint,inspection},error:inspection.ok ? null : {code:'INSPECTION_FAILED',message:'部分产物尚未通过检查。',issues:inspection.issues}})
     return settled
+  }
+
+  async advanceDeferredGenerations(projectId,runId,checkpoint={}) {
+    this.advancingDeferred ||= new Map()
+    if(this.advancingDeferred.has(runId))return this.advancingDeferred.get(runId)
+    const task=(async()=>{
+      const current=this.repository.getRun(runId)
+      if(!current || current.status === 'cancelled' || this.runtime.closed)return null
+      const deferred=current.checkpoint?.deferredGenerations || []
+      if(!deferred.length)return null
+      if(this.canAutoContinue && !this.canAutoContinue({projectId,continuationRootId:runId})) {
+        this.repository.updateRun(runId,{checkpoint:{...current.checkpoint,...checkpoint,deferredGenerations:[],waitingCanvasForDeferred:false}})
+        return null
+      }
+      const activeIds=activeGenerationNodeIds(this,projectId)
+      if(deferred.every(item=>(item.waitingFor || []).some(dep=>activeIds.has(dep)))) {
+        return this.repository.updateRun(runId,{status:'awaiting_generation',error:null,checkpoint:{...current.checkpoint,...checkpoint}})
+      }
+      const canvasId=deferred.find(item=>item.canvasId)?.canvasId || current.input?.canvasId
+      const preferredConn=deferred.find(item=>item.connectionId)?.connectionId || current.input?.connectionId
+      const needsNative=deferred.some(item=>!this.workspace.getNode?.(item.nodeId))
+      let nativeGraph=null,target=null
+      if(needsNative && typeof this.readCanvas === 'function') {
+        let diskGraph=null
+        if(this.canvasFiles?.read && canvasId) {
+          try {diskGraph=JSON.parse((await this.canvasFiles.read(projectId,canvasId)).body)} catch {}
+        }
+        const jobs=this.workspace.listJobs?.(projectId) || []
+        const completedUpstream=[...new Set(deferred.flatMap(item=>item.waitingFor || []))].filter(nodeId=>{
+          const diskNode=diskGraph?.nodes?.find(row=>row.id === nodeId)
+          if(diskNode && hasEdgeOutput(diskNode))return true
+          return jobs.some(job=>job.status === 'completed' && (job.request?.nativeInput?.nodeId || job.nodeId) === nodeId)
+        })
+        if(this.desk?.toonflow?.canvasTarget) {
+          target=(preferredConn && await this.desk.toonflow.canvasTarget(projectId,canvasId,AbortSignal.timeout(1500),preferredConn).catch(()=>null)) ||
+            await this.desk.toonflow.canvasTarget(projectId,canvasId,AbortSignal.timeout(1500)).catch(()=>null)
+        }
+        const connId=target?.connectionId || preferredConn
+        const syncedWithCompleted=graph=>!graph?.nodes || completedUpstream.every(nodeId=>{
+          const node=graph.nodes.find(row=>row.id === nodeId)
+          return !node || hasEdgeOutput(node)
+        })
+        try {
+          if(target && completedUpstream.length && this.desk?.toonflow?.call) {
+            await this.desk.toonflow.call('studio:recover-generations',{nodeIds:completedUpstream},target).catch(()=>{})
+          }
+          nativeGraph=await this.readCanvas(projectId,canvasId,undefined,connId)
+          for(let attempt=0;attempt<25 && !this.runtime.closed && !syncedWithCompleted(nativeGraph);attempt++) {
+            await delay(150)
+            if(target && this.desk?.toonflow?.call)await this.desk.toonflow.call('studio:recover-generations',{nodeIds:completedUpstream},target).catch(()=>{})
+            nativeGraph=await this.readCanvas(projectId,canvasId,undefined,connId)
+          }
+        } catch (error) {
+          if(['CANVAS_UNAVAILABLE','CANVAS_CHANGED'].includes(error.code)) {
+            return this.repository.updateRun(runId,{status:'awaiting_approval',error:null,checkpoint:{...current.checkpoint,...checkpoint,waitingCanvasForDeferred:true}})
+          }
+          throw error
+        }
+      }
+      const engineGraph=this.desk?.canvasEngine?.getGraph?.(projectId)
+      const graph=nativeGraph && engineGraph?.nodes?.length
+        ? {canvasId:nativeGraph.canvasId,nodes:[...nativeGraph.nodes,...engineGraph.nodes.filter(n=>!nativeGraph.nodes.some(m=>m.id===n.id))],edges:[...(nativeGraph.edges || []),...(engineGraph.edges || [])]}
+        : nativeGraph || engineGraph || null
+      const remainingDeferred=graph?.nodes ? deferred.filter(item=>graph.nodes.some(node=>node.id === item.nodeId)) : deferred
+      if(!remainingDeferred.length) {
+        this.repository.updateRun(runId,{checkpoint:{...current.checkpoint,...checkpoint,deferredGenerations:[],waitingCanvasForDeferred:false}})
+        return null
+      }
+      const latestActiveIds=activeGenerationNodeIds(this,projectId)
+      const partitioned=partitionGenerationShots(remainingDeferred,graph,latestActiveIds)
+      const issues=partitioned.unmet.map(row=>({nodeId:row.shot.nodeId,code:row.code,message:row.message}))
+      const failedIds=new Set(partitioned.unmet.map(row=>row.shot.nodeId))
+      const waitingCanvas=[]
+      for(const shot of partitioned.ready) {
+        if(this.runtime.closed || this.repository.getRun(runId)?.status === 'cancelled')return null
+        try {
+          const existing=this.repository.approvals(projectId).find(row=>row.runId === runId && row.status === 'pending' &&
+            (row.binding.nativeInput?.nodeId || row.binding.nodeId) === shot.nodeId &&
+            [row.binding.modelId,row.binding.nativeInput?.modelId].includes(shot.modelId))
+          if(!existing) {
+            await this.generate(projectId,{nodeId:shot.nodeId,modelId:shot.modelId,runId,canvasId:shot.canvasId || nativeGraph?.canvasId || canvasId,connectionId:target?.connectionId || shot.connectionId || preferredConn})
+          }
+        } catch (error) {
+          if(['CANVAS_UNAVAILABLE','CANVAS_CHANGED'].includes(error.code)) {
+            waitingCanvas.push(shot)
+            continue
+          }
+          failedIds.add(shot.nodeId)
+          issues.push({nodeId:shot.nodeId,code:error.code,message:error.message})
+        }
+      }
+      const latest=this.repository.getRun(runId) || current
+      const pendingApprovals=this.repository.approvals(projectId).filter(row=>row.runId === runId && row.status === 'pending')
+      const pendingIds=pendingApprovals.map(row=>row.id)
+      const approvedNodeIds=new Set(pendingApprovals.map(row=>row.binding?.nativeInput?.nodeId || row.binding?.nodeId).filter(Boolean))
+      const stillDeferred=[
+        ...waitingCanvas,
+        ...partitioned.deferred
+          .filter(row=>!row.waitingFor.some(dep=>failedIds.has(dep)) && !approvedNodeIds.has(row.shot.nodeId))
+          .map(row=>({...row.shot,waitingFor:row.waitingFor}))
+      ]
+      const mergedIssues=[...(latest.checkpoint?.generationIssues || []).filter(old=>!issues.some(cur=>cur.nodeId === old.nodeId)),...issues]
+      const nextCheckpoint={
+        ...latest.checkpoint,
+        ...checkpoint,
+        approvalId:pendingIds[0] || latest.checkpoint?.approvalId,
+        approvalIds:pendingIds,
+        deferredGenerations:stillDeferred,
+        waitingCanvasForDeferred:waitingCanvas.length > 0,
+        generationIssues:mergedIssues
+      }
+      if(pendingIds.length || waitingCanvas.length) {
+        return this.repository.updateRun(runId,{status:'awaiting_approval',error:null,checkpoint:nextCheckpoint})
+      }
+      if(stillDeferred.length) {
+        return this.repository.updateRun(runId,{status:'awaiting_generation',error:null,checkpoint:nextCheckpoint})
+      }
+      if(mergedIssues.length) {
+        return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:mergedIssues.map(row=>row.message).join('；')},checkpoint:nextCheckpoint})
+      }
+      this.repository.updateRun(runId,{checkpoint:nextCheckpoint})
+      return null
+    })().finally(()=>this.advancingDeferred.delete(runId))
+    this.advancingDeferred.set(runId,task)
+    return task
+  }
+
+  async resumeDeferredGenerations(projectId) {
+    if(this.runtime.closed)return
+    const runs=this.repository.listRuns(projectId).filter(run=>
+      ['awaiting_approval','awaiting_generation'].includes(run.status) &&
+      (run.checkpoint?.deferredGenerations || []).length > 0
+    )
+    for(const run of runs) {
+      if(this.runtime.closed)return
+      await this.settleRun(projectId,run.id)
+    }
   }
 
   workflowGuard(projectId,approvalId,scope,callId) {
@@ -550,7 +694,7 @@ export class StudioService {
     return {job}
   }
 
-  async beforeGenerationRequest(job) {
+  async assertGenerationRequest(job) {
     if(this.runtime.closed)throw Object.assign(studioError('RUNTIME_CLOSING','工作台正在关闭，未提交新的收费请求。',409),{definiteRejection:true})
     const current=this.workspace.getJob(job.id)
     if(!current || current.status === 'cancelled' || current.request.cancelRequested)throw Object.assign(studioError('RUN_STOPPED','生成已停止，未提交新的收费请求。',409),{definiteRejection:true})
@@ -560,6 +704,10 @@ export class StudioService {
     if(this.runtime.closed || this.workspace.getJob(job.id)?.request.cancelRequested)throw Object.assign(studioError('RUN_STOPPED','任务已停止，未提交新的收费请求。',409),{definiteRejection:true})
     if(job.request.runId)this.runtime.beforePaidRequest({runId:job.request.runId,approvalId:job.request.approvalId})
     if(job.request.accountId !== undefined && String(this.desk.activeCatalog?.()?.id || '') !== job.request.accountId)throw Object.assign(studioError('ACCOUNT_CHANGED','账号已变化，未提交新的生成请求。',409),{definiteRejection:true})
+  }
+
+  async beforeGenerationRequest(job) {
+    await this.assertGenerationRequest(job)
     this.workspace.transaction(()=>{
       const latest=this.workspace.getJob(job.id)
       if(latest.request.dispatchStarted && !latest.request.providerTaskId)throw studioError('SUBMISSION_UNCERTAIN','原任务已开始提交，请先核对其结果，不重复提交。',409)
@@ -575,7 +723,8 @@ export class StudioService {
       const native=binding.nativeInput
       const reference=async (row,kind,role) => {
         const file=binding.frozenFiles?.get(row.path) || await this.canvasFiles.read(projectId,row.path)
-        return {kind,role,mimeType:row.mimeType,bytes:file.body,url:`data:${row.mimeType};base64,${file.body.toString('base64')}`}
+        const duration=kind === 'image' ? undefined : await measureReference(kind,{data:file.body},signal).catch(error=>{error.definiteRejection=true;throw error})
+        return {kind,role,duration,mimeType:row.mimeType,bytes:file.body,url:`data:${row.mimeType};base64,${file.body.toString('base64')}`}
       }
       if (binding.kind === 'image') {
         const info=await this.desk.imageAdapter.info(binding.modelId)
@@ -608,14 +757,15 @@ export class StudioService {
             if (!path) throw Object.assign(studioError('MISSING_ASSET','参考素材尚未存入本地项目。',422),{definiteRejection:true})
             const bytes=await readFile(path)
             const mimeType=kind === 'image' ? /\.jpe?g$/i.test(path) ? 'image/jpeg' : /\.webp$/i.test(path) ? 'image/webp' : 'image/png' : kind === 'video' ? 'video/mp4' : 'audio/mpeg'
-            referenceMedia.push({...row,kind,bytes:bytes.length,url:`data:${mimeType};base64,${bytes.toString('base64')}`})
+            const duration=kind === 'image' ? undefined : await measureReference(kind,{file:path},signal).catch(error=>{error.definiteRejection=true;throw error})
+            referenceMedia.push({...row,kind,duration,bytes:bytes.length,url:`data:${mimeType};base64,${bytes.toString('base64')}`})
           }
         }
         for (const [field,kind,role] of [['firstFrame','image','first_frame'],['lastFrame','image','last_frame'],['images','image'],['videos','video'],['audios','audio']]) {
           for (const row of [].concat(native?.[field] || [])) {const ref=await reference(row,kind,role);referenceMedia.push({...ref,bytes:ref.bytes.length})}
         }
         }
-        let result = old ? await adapter.resume(job.request.provider || binding.modelId,old,progress => this.repository.event(projectId,'generation.progress',{jobId:job.id,...progress}),signal) : await adapter.generate({provider:binding.modelId,prompt:binding.prompt,duration:binding.seconds,ratio:binding.ratio,resolution:binding.resolution,generateAudio:binding.generateAudio,referenceMedia,allowFallback:false,skipPromptAuthoring:true,signal},
+        let result = old ? await adapter.resume(job.request.provider || binding.modelId,old,progress => this.repository.event(projectId,'generation.progress',{jobId:job.id,...progress}),signal) : await adapter.generate({provider:binding.modelId,prompt:binding.prompt,duration:binding.seconds,ratio:binding.ratio,resolution:binding.resolution,generateAudio:binding.generateAudio,referenceMedia,allowFallback:false,skipPromptAuthoring:true,signal,beforeReferenceUpload:()=>this.assertGenerationRequest(job)},
           (provider,taskId) => this.workspace.updateJob(job.id,{status:'processing',request:{...this.workspace.getJob(job.id).request,providerTaskId:taskId,provider}}),
           progress => this.repository.event(projectId,'generation.progress',{jobId:job.id,...progress}),undefined,() => this.beforeGenerationRequest(job))
         while (!result.terminal && result.taskId && !result.needsAttention) {
@@ -655,6 +805,7 @@ export class StudioService {
         const run=this.repository.getRun(job.request.runId)
         if(run && ['awaiting_generation','awaiting_approval'].includes(run.status))await this.settleRun(projectId,run.id)
       }
+      await this.resumeDeferredGenerations(projectId)
       return {asset,job:this.workspace.listJobs(projectId).find(row => row.id === job.id)}
     } catch (error) {
       const current=this.workspace.listJobs(projectId).find(row => row.id === job.id)

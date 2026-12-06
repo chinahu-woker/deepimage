@@ -25,6 +25,7 @@ export { connectErrorNotices } from './desk.js'
 export {connectTaskNotices} from './desk.js'
 
 const PANEL_ID = 'deepoperation'
+let hostLayout = null
 export function openPluginUpdates() {
   setDesk({ view: 'tools', focusId: null, settingsOpen: 'management' })
 }
@@ -204,8 +205,17 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
     return () => window.removeEventListener('keydown', onKey)
   }, [canUndo])
 
-  // 创作 Agent 只在项目画布中显示。
+  // 创作 Agent 只在项目画布中显示；展开画布时默认折叠宿主左侧边栏。
   const focused = useDesk(s => Boolean(s.focusId))
+  const wasFocused = React.useRef(false)
+  React.useEffect(() => {
+    const opening = focused && !wasFocused.current
+    wasFocused.current = focused
+    if (!opening || !hostLayout?.toggleSidebar) return
+    const frame = rootRef.current?.closest('#root > div > div')
+    const sidebar = frame?.firstElementChild
+    if (sidebar && sidebar.getBoundingClientRect().width > 120) hostLayout.toggleSidebar()
+  }, [focused])
   const creationHome = view === 'home' && !focused
   const creativeTasks = useCreativeTasks(ready && creationHome && !isLogin)
   const external = view === 'publish' || view === 'tools'
@@ -271,6 +281,10 @@ function PanelIcon({ size = 24 }) {
 export const inject = ['slots']
 
 export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing } = {}) {
+  ctx.inject(['layout'], child => {
+    hostLayout = child.layout
+    return () => { if (hostLayout === child.layout) hostLayout = null }
+  })
   ctx.inject(['sessions'], child => {
     child.effect(() => hideCanvasSessions(child,signal => request('chat/owned-sessions',undefined,{signal})), 'deepOperation: scope canvas conversations')
   })

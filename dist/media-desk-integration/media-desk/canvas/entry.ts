@@ -50,6 +50,15 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   const state=() => ({directory:options.directory,canvasId:panel.value?.canvasId || '',ready:Boolean(panel.value?.canvasReady),active:active.value,panel:'canvas'})
   const stopState=watch(() => [panel.value?.canvasId,panel.value?.canvasReady,active.value], () => options.onState?.(state()),{flush:'post'})
   const pulse=window.setInterval(() => options.onState?.(state()),90000)
+  const onSpotlightMove=(event:PointerEvent) => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const target=(event.target as HTMLElement | null)?.closest?.('.contentCard, .groupNode') as HTMLElement | null
+    if (!target) return
+    const rect=target.getBoundingClientRect()
+    target.style.setProperty('--spot-x',`${event.clientX - rect.left}px`)
+    target.style.setProperty('--spot-y',`${event.clientY - rect.top}px`)
+  }
+  element.addEventListener('pointermove', onSpotlightMove, { passive: true })
   return {
     state,
     async openTask(canvasId:string,nodeId:string | undefined,signal:AbortSignal) {
@@ -95,8 +104,10 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       }
       if(name === 'studio:describe')return {tools:canvasOperations.filter(tool=>!Array.isArray(args.names) || args.names.includes(tool.name)).map(tool=>({name:tool.name,description:tool.description,parameters:z.toJSONSchema(tool.parameters,{io:'input',unrepresentable:'any'})}))}
       if(name === 'studio:recover-generations') {
+        const filterIds=Array.isArray(args.nodeIds) ? new Set(args.nodeIds.map(String)) : null
         const graph=(panel.value as any).studioRead(),results=[]
         for(const node of graph.nodes) {
+          if(filterIds && !filterIds.has(node.id))continue
           const task=node.data?.mediaTask
           if(!task || task.nodeId!==node.id || task.directory!==options.directory || task.canvasPath!==boundCanvasId || ['failed','cancelled'].includes(task.state) || task.state==='succeeded' && task.applied)continue
           assertCanvas()
@@ -175,6 +186,6 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       if(isReadOnlyCanvasTool(name,args))return {...result,revision:(panel.value as any).studioRead().revision}
       return result
     },
-    async dispose(flush=true) {window.clearInterval(pulse);stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
+    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
   }
 }

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { transform, build } from 'esbuild'
-import JavaScriptObfuscator from 'javascript-obfuscator'
+import { protectReleaseCode, protectionProfile, protectedEntrySource } from './release-protection.mjs'
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto'
 import { createRequire, findPackageJSON } from 'node:module'
 import { readFile, writeFile, mkdir, readdir, lstat, chmod } from 'node:fs/promises'
@@ -30,15 +30,6 @@ await mkdir(stage) // A release is never silently overwritten.
 const inventory = []
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const obfuscatorVersion = require('javascript-obfuscator/package.json').version
-const options = {
-  compact: true, identifierNamesGenerator: 'hexadecimal', renameGlobals: false,
-  renameProperties: false, ignoreImports: true, stringArray: true, stringArrayThreshold: 0.55,
-  stringArrayEncoding: ['base64'], stringArrayCallsTransform: false,
-  controlFlowFlattening: false, deadCodeInjection: false, debugProtection: false,
-  selfDefending: false, disableConsoleOutput: false, sourceMap: false,
-  reservedNames: ['^__ModuleLoader__$'],
-  reservedStrings: ['^@deepseek-ai/', '^react$', '^\\.{1,2}/', '^node:'],
-}
 async function emit(name, bytes, executable = false) {
   const target = path.join(stage, name)
   await mkdir(path.dirname(target), { recursive: true })
@@ -54,31 +45,36 @@ async function copyTree(relative, filter = () => true) {
     else if (item.isFile() && filter(name)) await emit(name, await readFile(path.join(root, name)), !!((await lstat(path.join(root, name))).mode & 0o111))
   }
 }
-async function protect(name, browser = false, obfuscate = true) {
+const protection = []
+async function protect(name, browser = false, obfuscate = true, output = name) {
   const input = await readFile(path.join(root, name), 'utf8')
   const result = await transform(input, { loader: name.endsWith('.ts') ? 'ts' : 'js', target: browser ? 'es2022' : 'node20', minify: true, sourcemap: 'external', sourcefile: name, legalComments: 'inline' })
   // Keep maps privately outside the package, for support against this exact build.
   const mapPath = path.join(out, 'private-debug', `${name}.map`)
   await mkdir(path.dirname(mapPath), { recursive: true, mode: 0o700 })
   await writeFile(mapPath, result.map, { mode: 0o600, flag: 'wx' })
-  const seed = parseInt(hash(Buffer.from(`${pkg.version}:${name}`)).slice(0, 8), 16)
-  const code = obfuscate ? JavaScriptObfuscator.obfuscate(result.code, { ...options, target: browser ? 'browser' : 'node', seed }).getObfuscatedCode() : result.code
-  await emit(name, Buffer.from(code + '\n'))
+  const code = obfuscate ? protectReleaseCode(result.code, { name, version:pkg.version, browser }) : result.code
+  protection.push({path:output,profile:obfuscate ? protectionProfile(name) : 'minified'})
+  await emit(output, Buffer.from(code + '\n'))
 }
-for (const item of await readdir(path.join(root, 'src'))) if (item.endsWith('.js')) await protect(`src/${item}`)
+for (const item of await readdir(path.join(root, 'src'))) if (item.endsWith('.js')) await protect(`src/${item}`,false,true,item === 'index.js' ? 'src/protected-entry.js' : `src/${item}`)
+await emit('src/index.js',Buffer.from(protectReleaseCode(protectedEntrySource('./release-integrity.cjs','../',['name','inject','Config','apply','waitForVideoTask']),{name:'src/index.js',version:pkg.version,profile:'creative-core'})))
 await protect('shared/chat-compaction-policy.js')
-for (const item of await readdir(path.join(root, 'xiaohongshu-plugin/src'))) if (item.endsWith('.js')) await protect(`xiaohongshu-plugin/src/${item}`, false, item !== 'douyin-browser.js')
+for (const item of await readdir(path.join(root, 'xiaohongshu-plugin/src'))) if (item.endsWith('.js')) await protect(`xiaohongshu-plugin/src/${item}`, false, item !== 'douyin-browser.js',item === 'index.js' ? 'xiaohongshu-plugin/src/protected-entry.js' : `xiaohongshu-plugin/src/${item}`)
+await emit('xiaohongshu-plugin/src/index.js',Buffer.from(protectReleaseCode(protectedEntrySource('../../src/release-integrity.cjs','../../',['name','Config','apply']),{name:'xiaohongshu-plugin/src/index.js',version:pkg.version,profile:'creative-core'})))
 // Playwright serializes these functions into a separate browser context.
 // They must not capture a module-level obfuscator string table.
 for (const item of await readdir(path.join(root, 'media-desk/src'))) if (item.endsWith('.js')) await protect(`media-desk/src/${item}`, false, !['douyin-video-material.js','drama-packaging.js','packaging-template.js'].includes(item))
 for (const directory of ['db', 'engine', 'studio']) {
   const relative = `media-desk/src/${directory}`
-  for (const item of await readdir(path.join(root, relative))) if (item.endsWith('.js')) await protect(`${relative}/${item}`,false,directory !== 'studio')
+  for (const item of await readdir(path.join(root, relative))) if (item.endsWith('.js')) await protect(`${relative}/${item}`)
 }
 await emit('media-desk/src/transcribe-video.swift', await readFile(path.join(root, 'media-desk/src/transcribe-video.swift')))
 await protect('client.integrated.js', true)
 const verifier = await build({ entryPoints: [path.join(root, 'src/release-verifier.cjs')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', minify: true, write: false, metafile: true, legalComments: 'inline' })
 await emit('src/release-verifier.cjs', Buffer.from(verifier.outputFiles[0].contents))
+const integrity = await build({ entryPoints:[path.join(root,'src/release-integrity.cjs')],bundle:true,platform:'node',target:'node20',format:'cjs',minify:true,write:false,legalComments:'inline' })
+await emit('src/release-integrity.cjs',Buffer.from(protectReleaseCode(integrity.outputFiles[0].text,{name:'src/release-integrity.cjs',version:pkg.version,profile:'creative-core'})))
 await protect('src/uninstall-runtime.cjs')
 const runtimeLock = await build({ entryPoints: [path.join(root, 'src/runtime-lock.cjs')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', minify: true, write: false, metafile: true, legalComments: 'inline' })
 await emit('src/runtime-lock.cjs', Buffer.from(runtimeLock.outputFiles[0].contents))
@@ -191,5 +187,5 @@ const archivePath = path.join(out, manifest.archive)
 await writeFile(archivePath, archive, { flag: 'wx' })
 const installerVerifier = await build({ entryPoints: [path.join(root, 'installer/verify-package.cjs')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', minify: true, write: false, legalComments: 'inline' })
 await writeFile(path.join(out, 'verify-package.cjs'), installerVerifier.outputFiles[0].contents, { flag: 'wx' })
-await writeFile(path.join(out, 'build-report.json'), JSON.stringify({ ...verified, archive: manifest.archive, bytes: archive.length, sha256: hash(archive), obfuscatorVersion, files: inventory.map(x => x.path), exclusions: ['original client.js', 'tests', 'build scripts', 'source maps', 'private signing key', 'upstream source duplicates'] }, null, 2) + '\n')
+await writeFile(path.join(out, 'build-report.json'), JSON.stringify({ ...verified, archive: manifest.archive, bytes: archive.length, sha256: hash(archive), obfuscatorVersion, protection, startupIntegrity:true, files: inventory.map(x => x.path), exclusions: ['original client.js', 'tests', 'build scripts', 'source maps', 'private signing key', 'upstream source duplicates'] }, null, 2) + '\n')
 console.log(JSON.stringify({ ...verified, archive: archivePath, bytes: archive.length, sha256: hash(archive) }))

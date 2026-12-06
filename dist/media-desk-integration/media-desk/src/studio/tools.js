@@ -7,6 +7,7 @@ import { studioExecutionContext,bindStudioExecution } from './agent-context.js'
 import { studioError } from './repository.js'
 import { CREATIVE_METHODS,creativeMethod } from './skills.js'
 import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
+import { activeGenerationNodeIds, partitionGenerationShots } from './generation-dependencies.js'
 
 const object = {type:'object',additionalProperties:true}
 const text = description => ({type:'string',description})
@@ -146,6 +147,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     let {baseRevision:nestedRevision,...nativeArgs}=args.args || {}
     const baseRevision=typeof args.baseRevision === 'string' ? args.baseRevision : typeof nestedRevision === 'string' ? nestedRevision : undefined
     const readOnly=isReadOnlyCanvasTool(args.name,nativeArgs)
+    if(args.name === 'nodeTools' && ['node:generateImage','node:generateVideo','node:generateAudio'].includes(nativeArgs.name))throw studioError('APPROVAL_REQUIRED','智能体生成媒体请使用 studio_generate 准备本次收费确认；画布生成按钮仅授权用户手动发起的请求。',409)
     if(!readOnly && !baseRevision)throw studioError('REVISION_REQUIRED','请先调用 studio_canvas(action="read") 读取画布，并把返回的 revision 作为顶层 baseRevision 传入（与 action、name、args 同级）。',409)
     if(args.name === 'nodeTools' && ['node:setVideo','node:setImage','node:setAudio'].includes(nativeArgs.name) && /^media-desk\/files\//.test(nativeArgs.args?.path || '')) {
       const asset=service.workspace.listAssets(id).find(row=>row.filePath === nativeArgs.args.path)
@@ -155,7 +157,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     }
     return readOnly ? await service.desk.toonflow.call(args.name,nativeArgs,target,{signal:run.signal}) || {} : service.checkedCanvas(id,{name:args.name,args:nativeArgs,baseRevision,requestId:args.requestId || run.callId},target,run.signal)
   })
-  register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头用 shots 一次填写；同一轮批量确认，逐项锁定报价和一次提交。',{
+  register('generate','为画布生成节点准备收费确认。单个节点用 nodeId/modelId，多镜头或有上下游连线依赖的多阶段节点（如关键帧→视频）将全部节点一次填入 shots；输入已就绪的节点同一轮批量确认，依赖上游产物的下游节点会在上游生成完成后自动准备下一阶段确认。',{
     nodeId:text('单个生成节点 ID'),modelId:text('当前目录中的模型 ID'),
     shots:{type:'array',items:{type:'object',additionalProperties:false,properties:{
       nodeId:{...text('生成节点 ID'),required:true},modelId:{...text('当前目录中的模型 ID'),required:true},
@@ -166,29 +168,59 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
         new Set(shots.map(shot=>shot.nodeId)).size !== shots.length || (args.shots && (args.nodeId || args.modelId))) {
       throw studioError('INVALID_ARGUMENT','请为每个镜头提供一个不同的节点编号与对应模型。')
     }
-    const approvals=[],issues=[]
-    for (const shot of shots) {
+    const priorCheckpoint=repository.getRun(scope.runId)?.checkpoint || {}
+    const priorDeferred=(priorCheckpoint.deferredGenerations || []).filter(row=>!shots.some(shot=>shot.nodeId === row.nodeId))
+    const needsNative=shots.some(shot=>!service.workspace.getNode?.(shot.nodeId))
+    const nativeGraph=needsNative && typeof service.readCanvas === 'function'
+      ? await service.readCanvas(id,scope.input?.canvasId,run.signal,scope.input?.connectionId)
+      : null
+    const engineGraph=service.desk?.canvasEngine?.getGraph?.(id)
+    const graph=nativeGraph && engineGraph?.nodes?.length
+      ? {canvasId:nativeGraph.canvasId,nodes:[...nativeGraph.nodes,...engineGraph.nodes.filter(n=>!nativeGraph.nodes.some(m=>m.id===n.id))],edges:[...(nativeGraph.edges || []),...(engineGraph.edges || [])]}
+      : nativeGraph || engineGraph || null
+    const activeIds=activeGenerationNodeIds(service,id)
+    const combined=partitionGenerationShots([...priorDeferred.map(row=>({nodeId:row.nodeId,modelId:row.modelId})),...shots],graph,activeIds)
+    const requestedIds=new Set(shots.map(shot=>shot.nodeId))
+    const ready=combined.ready.filter(shot=>requestedIds.has(shot.nodeId))
+    const unmet=combined.unmet.filter(row=>requestedIds.has(row.shot.nodeId))
+    if(shots.length === 1 && unmet.length === 1)throw studioError(unmet[0].code,unmet[0].message,422)
+    const approvals=[],issues=unmet.map(row=>({nodeId:row.shot.nodeId,code:row.code,message:row.message})),failedIds=new Set(unmet.map(row=>row.shot.nodeId))
+    const canvasId=nativeGraph?.canvasId || scope.input?.canvasId
+    for (const shot of ready) {
       run.signal.throwIfAborted()
       service.runtime.beforePaidRequest(scope)
       try {
         const existing=repository.approvals(id).find(row=>row.runId === scope.runId && row.status === 'pending' &&
           (row.binding.nativeInput?.nodeId || row.binding.nodeId) === shot.nodeId &&
           [row.binding.modelId,row.binding.nativeInput?.modelId].includes(shot.modelId))
-        const approval=existing || await service.generate(id,{...shot,runId:scope.runId,canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId})
+        const approval=existing || await service.generate(id,{...shot,runId:scope.runId,canvasId,connectionId:scope.input?.connectionId})
         if (!approval?.id) throw studioError('PREPARATION_PENDING','请核对原节点的生成准备状态。')
         approvals.push(approval)
       } catch (error) {
         if(shots.length === 1 || run.signal.aborted)throw error
+        failedIds.add(shot.nodeId)
         issues.push({nodeId:shot.nodeId,code:error.code,message:error.message})
       }
     }
-    if (!approvals.length)throw studioError('GENERATION_PREPARATION_FAILED',issues.map(row=>row.nodeId+'：'+row.message).join('；'),422)
-    const checkpoint=repository.getRun(scope.runId).checkpoint || {}
-    const pendingIds=repository.approvals(id).filter(row=>row.runId === scope.runId && row.status === 'pending').map(row=>row.id)
+    const validDeferred=combined.deferred.filter(row=>!row.waitingFor.some(dep=>failedIds.has(dep)))
+    const checkpoint=repository.getRun(scope.runId)?.checkpoint || {}
+    const pendingApprovals=repository.approvals(id).filter(row=>row.runId === scope.runId && row.status === 'pending')
+    const pendingIds=pendingApprovals.map(row=>row.id)
+    const approvedNodeIds=new Set(pendingApprovals.map(row=>row.binding?.nativeInput?.nodeId || row.binding?.nodeId).filter(Boolean))
+    const nextDeferred=validDeferred
+      .filter(row=>!approvedNodeIds.has(row.shot.nodeId))
+      .map(row=>{
+        const old=priorDeferred.find(prev=>prev.nodeId === row.shot.nodeId)
+        return {nodeId:row.shot.nodeId,modelId:row.shot.modelId,canvasId:old?.canvasId || canvasId,connectionId:scope.input?.connectionId || old?.connectionId,waitingFor:row.waitingFor}
+      })
+    if (!approvals.length && !pendingIds.length && !nextDeferred.length) {
+      throw studioError('GENERATION_PREPARATION_FAILED',issues.map(row=>row.nodeId+'：'+row.message).join('；'),422)
+    }
     const remaining=(checkpoint.generationIssues || []).filter(issue=>!shots.some(shot=>shot.nodeId === issue.nodeId))
-    repository.updateRun(scope.runId,{status:'awaiting_approval',checkpoint:{...checkpoint,approvalId:pendingIds[0],approvalIds:pendingIds,generationIssues:[...remaining,...issues]}})
+    const status=pendingIds.length ? 'awaiting_approval' : 'awaiting_generation'
+    repository.updateRun(scope.runId,{status,checkpoint:{...checkpoint,approvalId:pendingIds[0] || checkpoint.approvalId,approvalIds:pendingIds,deferredGenerations:nextDeferred,generationIssues:[...remaining,...issues]}})
     run.concludeTurn()
-    return {status:'awaiting_approval',approval:approvals[0],approvals,issues}
+    return {status,approval:approvals[0] || pendingApprovals[0] || null,approvals,deferred:nextDeferred,issues}
   })
   register('motion','将当前海报/PPT 的指定版本渲染为广告或宣传动效视频。使用本地 HyperFrames 渲染器，不调用收费生成模型。原页面仍可编辑；每页淡入与切换，render 返回任务，status 查询实际产物与校验结果。',{
     action:{type:'string',enum:['render','status','cancel'],required:true},documentId:text('主视觉/幻灯片作品编号'),baseRevision:{type:'integer'},pageSeconds:{type:'number'},fps:{type:'integer'},requestId:text('渲染任务 UUID'),

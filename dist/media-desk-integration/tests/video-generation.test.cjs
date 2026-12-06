@@ -10,6 +10,67 @@ function fixture() {
 }
 const json = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } })
 
+test('画布万相先上传原参考媒体，同步保留时长；停止后不再上传或收费', async t => {
+  const { apply } = await import('../src/index.js')
+  const { provider, ctx, config, tools } = fixture()
+  Object.assign(provider,{id:'newapi:1:video:wan3.0-video',model:'wan3.0-video',protocol:'newapi-video',apiKeyEnv:'DEEPIMAGE_NEWAPI_1',
+    endpoint:'https://token.aikna.cn/v1/videos',statusEndpointTemplate:'https://token.aikna.cn/v1/videos/{taskId}'})
+  let adapter,stopped=false
+  config.newApiAccount={get:()=>({id:1})}
+  ctx.inject=(dependencies,action)=>{if(dependencies.length===1 && dependencies[0]==='tools')action({plugin(_plugin,options){if(options?.videoAdapter)adapter=options.videoAdapter}})}
+  apply(ctx,config)
+  const original=global.fetch;t.after(()=>{global.fetch=original})
+  const requests=[],bodies=[]
+  let stopDuringUpload=false
+  global.fetch=async(url,init)=>{
+    if(String(url).endsWith('/autodl-comfyui/media')) {
+      requests.push('upload');bodies.push(init.body)
+      if(stopDuringUpload)stopped=true
+      return json({path:'/autodl-comfyui/media/'+String(bodies.length).padStart(48,'0')+'.mp3'})
+    }
+    requests.push(init.method || 'GET')
+    if(String(url).endsWith('/output.mp4'))return new Response(Buffer.from('fixture-video'),{headers:{'content-type':'video/mp4'}})
+    if(init.method==='POST') {
+      const body=JSON.parse(init.body)
+      assert.equal(body.metadata.input.media[0].url,image.url)
+      assert.ok(body.metadata.input.media.slice(1).every(row=>row.url.startsWith('https://')))
+      return json({id:'canvas-task'})
+    }
+    return json({status:'completed',metadata:{url:'https://dashscope-result.oss-cn-beijing.aliyuncs.com/output.mp4'}})
+  }
+  const audio=Buffer.from('ID3actual-audio'),image={kind:'image',url:'data:image/png;base64,aW1hZ2U='}
+  const args={provider:provider.id,prompt:'live action',duration:5,ratio:'16:9',resolution:'720p',allowFallback:false,
+    referenceMedia:[image,...[1,2].map(()=>({kind:'audio',duration:2,url:'data:audio/mpeg;base64,'+audio.toString('base64')}))],
+    beforeReferenceUpload:()=>{if(stopped)throw Object.assign(new Error('run stopped'),{code:'RUN_STOPPED'})}}
+  let paid=0
+  const result=await adapter.generate(args,()=>{},()=>{},undefined,()=>{paid++})
+  assert.equal(result.terminal,'success');assert.equal(paid,1)
+  assert.deepEqual(requests,['upload','upload','POST','GET','GET'])
+  assert.deepEqual(bodies,[audio,audio])
+  assert.equal(args.referenceMedia[1].duration,2)
+  requests.length=0;bodies.length=0
+  const {beforeReferenceUpload,...toolArgs}=args
+  const toolResult=await tools.get('generate_video').execute(toolArgs,{signal:new AbortController().signal})
+  assert.equal(toolResult.terminal,'success')
+  assert.deepEqual(requests,['upload','upload','POST','GET','GET'])
+  assert.deepEqual(bodies,[audio,audio])
+  assert.ok(args.referenceMedia.slice(1).every(row=>row.url.startsWith('data:')))
+  requests.length=0;bodies.length=0;stopDuringUpload=true
+  await assert.rejects(adapter.generate(args,()=>{},()=>{},undefined,()=>{paid++}),/run stopped/)
+  assert.deepEqual(requests,['upload']);assert.equal(paid,1)
+})
+
+test('上传阶段停止或授权失效时不改用其他模型继续处理', async () => {
+  const {generateVideoWithFallback}=await import('../src/video-generation.js')
+  for(const code of ['RUN_STOPPED','APPROVAL_STALE','ACCOUNT_CHANGED']) {
+    const base={id:'one',model:'wan3.0-video',endpoint:'https://relay.example/v1/videos',apiKeyEnv:'same-account'}
+    let attempts=0
+    await assert.rejects(generateVideoWithFallback({providers:new Map([['one',base],['two',{...base,id:'two',model:'other'}]]),args:{provider:'one'},timeoutMs:1000,
+      submit:async()=>{attempts++;throw Object.assign(new Error('request no longer authorized'),{code,definiteRejection:true})},monitor:assert.fail}),{code})
+    assert.equal(attempts,1)
+  }
+})
+
 test('生成视频自动查询同一任务并返回可预览结果', async t => {
   const { apply } = await import('../src/index.js')
   const { provider, tools, ctx, config } = fixture(); apply(ctx, config)

@@ -8,7 +8,7 @@ export function conversationApprovals(project,projectId,threadId='main',decision
     const phase=status=>({pending:0,approved:1,submitting:2})[status] ?? 3
     if(!previous || phase(action.approval.status)>phase(previous.status))rows.set(action.approval.id,action.approval)
   }
-  return [...rows.values()].filter(row=>row.projectId === projectId &&
+  return [...rows.values()].filter(row=>row.projectId === projectId && row.binding?.origin !== 'canvas' &&
     (['pending','approved','submitting','unknown'].includes(row.status) || decisions[row.id]?.busy || decisions[row.id]?.error) &&
     (!row.runId || (row.threadId || 'main') === (threadId || 'main')))
 }

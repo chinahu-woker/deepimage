@@ -53,7 +53,7 @@ export class StudioCanvasLanguage {
     const model=(await this.models()).find(row=>row.providerId === body.providerId && row.modelId === body.modelId)
     if(!model)throw studioError('MODEL_UNAVAILABLE','所选模型已不在当前配置中，请重新选择。',409)
     if(images.length && !model.inputModalities?.includes('image'))throw studioError('VISION_UNAVAILABLE','所选模型不支持图片理解，请选择视觉模型。',409)
-    const binding={type:'canvas-language',operationId:body.requestId,accountId:String(this.studio.desk.activeCatalog?.()?.id || ''),providerId:model.providerId,modelId:model.modelId,modelLabel:model.modelId,
+    const binding={type:'canvas-language',origin:'canvas',operationId:body.requestId,accountId:String(this.studio.desk.activeCatalog?.()?.id || ''),providerId:model.providerId,modelId:model.modelId,modelLabel:model.modelId,
       targetName:images.length ? '镜头画面分析' : '画布文字生成',maxTokens:Math.min(model.maxOutputTokens || 4096,8000),configuration:await this.studio.configuration(),configurationEpoch:this.studio.modelConfigurationEpoch,
       inputHash:hash,sourceRevision:fingerprint(images.map(({path,revision})=>({path,revision}))),prompt:typeof context.messages.at(-1).content === 'string' ? context.messages.at(-1).content : context.messages.at(-1).content.map(part=>part.text).join('\n')}
     this.studio.workspace.transaction(()=>{

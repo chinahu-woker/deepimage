@@ -323,18 +323,37 @@ export function createStudioAgent(ctx, store, studio, queue) {
           const pending = studio.repository
             .approvals(projectId)
             .filter((row) => row.runId === runId && row.status === 'pending')
+          const canPrepareNext =
+            state.pending[state.next]?.name === 'studio_generate' && call.name === 'studio_generate'
           if (pending.length) {
-            const canPrepareNext =
-              state.pending[state.next]?.name === 'studio_generate' && call.name === 'studio_generate'
             if (canPrepareNext) continue
-            const issues = (studio.repository.getRun(runId).checkpoint?.generationIssues || []).map(
+            const checkpoint = studio.repository.getRun(runId)?.checkpoint || {}
+            const issues = (checkpoint.generationIssues || []).map(
               (row) => row.nodeId + '：' + row.message
             )
+            const deferredCount = (checkpoint.deferredGenerations || []).length
+            const deferredNote = deferredCount
+              ? '（另有 ' + deferredCount + ' 项下游关联节点将在前置素材生成完成后自动准备收费确认）'
+              : ''
             return finish(
-              '已准备 ' + pending.length + ' 项收费操作，可核对后一次确认本轮明确列出的操作。',
+              '已准备 ' + pending.length + ' 项收费操作，可核对后一次确认本轮明确列出的操作。' + deferredNote,
               'awaiting_approval',
               issues
             )
+          }
+          if (call.name === 'studio_generate' && !result.isError && !canPrepareNext) {
+            const checkpoint = studio.repository.getRun(runId)?.checkpoint || {}
+            const deferredCount = (checkpoint.deferredGenerations || []).length
+            if (deferredCount) {
+              const issues = (checkpoint.generationIssues || []).map(
+                (row) => row.nodeId + '：' + row.message
+              )
+              return finish(
+                '前置引用节点正在生成，完成后将自动准备 ' + deferredCount + ' 项下游节点的收费确认。',
+                'awaiting_generation',
+                issues
+              )
+            }
           }
           if (studio.repository.getRun(runId)?.status === 'needs_attention')
             return finish(value?.message || '本次工具修复需要处理。', 'needs_attention', [

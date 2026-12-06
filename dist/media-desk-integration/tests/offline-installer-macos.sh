@@ -2,6 +2,7 @@
 # Smoke-test the distributable from a blank Harness profile and package store.
 set -eu
 zip=$1
+plugin=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/deepoperation-cold-install.XXXXXX")
 cleanup() {
   result=$?
@@ -69,3 +70,4 @@ import(pathToFileURL(assets)).then(async ({ studioStaticRoot }) => {
   console.log('断网读取画布、节点与 FreeCut 资源通过。')
 }).catch(error => { console.error(error); process.exitCode = 1 })
 JS
+offline "$node" --expose-internals "$plugin/scripts/smoke-installed.mjs" "$host/Contents/Resources/app.asar/dsh/package.json"

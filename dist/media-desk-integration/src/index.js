@@ -16,7 +16,8 @@ import { registerPresetSkills } from './preset-skills.js'
 import { DeepOperationSkills, skillDescriptor } from './skill-manager.js'
 import { DeepImageSkills, skillsDescriptor } from './official-skills.js'
 import { DeepOperationVideoPreview, videoPreviewDescriptor } from './video-preview.js'
-import { VIDEO_WAIT_TIMEOUT_MS, videoToolGuidance, makeVideoBody, videoRequestBuilder, generateVideoWithFallback, renderVideoResult } from './video-generation.js'
+import { VIDEO_WAIT_TIMEOUT_MS, videoToolGuidance, makeVideoBody, videoRequestBuilder, generateVideoWithFallback, renderVideoResult, prepareWanReferences } from './video-generation.js'
+import { uploadWorkflowMedia } from '../media-desk/src/workflow-materials.js'
 import { estimateVideoPrice, videoCanvasOptions, videoOutputIssue } from './video-pricing.js'
 import { acceptsImageSize, canvasImageOptions, canvasImageRoute } from './image-sizes.js'
 import { installRequestImageLimits } from './request-image-limits.js'
@@ -214,7 +215,7 @@ export function apply(ctx, config) {
     if (!accountId) return undefined
     return () => {
       if (String(activeCatalog()?.id || '') !== accountId) {
-        throw Object.assign(new Error('中转站账户已切换，请重新选择图片模型。'), { definiteRejection:true })
+        throw Object.assign(new Error('中转站账户已切换，请重新选择模型。'), { code:'ACCOUNT_CHANGED',definiteRejection:true })
       }
     }
   }
@@ -344,12 +345,29 @@ export function apply(ctx, config) {
     },
   }
   const settings = new Settings(new Store().root, undefined, activeCatalog)
-  const prepareVideo = args => videoRequestBuilder(args, interpolate, async request => {
-    const configured = await settings.readRaw()
-    const route = configured.modelDefaults.text || configured.assistant
-    if (!ctx.get('llm')?.prepareCall || !modelInfo(ctx, route)) return null
-    return withDeskModel(route, () => callModel(ctx, request), { trackStatus: false })
-  })
+  const prepareVideo = (args,beforeReferenceUpload) => {
+    const accountId=activeCatalog()?.id
+    return videoRequestBuilder(args, interpolate, async request => {
+      const configured = await settings.readRaw()
+      const route = configured.modelDefaults.text || configured.assistant
+      if (!ctx.get('llm')?.prepareCall || !modelInfo(ctx, route)) return null
+      return withDeskModel(route, () => callModel(ctx, request), { trackStatus: false })
+    },(provider,references,signal)=>prepareWanReferences(provider,references,async media=>{
+      const check=async()=>{
+        signal?.throwIfAborted()
+        await args.beforeReferenceUpload?.()
+        await beforeReferenceUpload?.()
+        imageAccountGuard(provider)?.()
+        if(activeCatalog()?.id!==accountId)throw Object.assign(new Error('中转站账户已切换，参考素材未继续上传。'),{code:'ACCOUNT_CHANGED'})
+      }
+      await check()
+      if(new URL(provider.endpoint).origin!==RELAY_ORIGIN || provider.apiKeyEnv!==`DEEPIMAGE_NEWAPI_${accountId}`)throw new Error('当前万相线路未接入临时素材上传，请使用已连接的 New API 账号或公开音视频链接。')
+      const key=(await ctx.credentials.resolve(credentialRef('DEEPOPERATION_WORKFLOW_'+accountId)))?.value
+      if(!key)throw new Error('参考音视频需要当前账号的临时素材服务，请在模型配置中重新登录并同步账号。')
+      await check()
+      return uploadWorkflowMedia({...media,key,signal})
+    }))
+  }
   async function videoCatalog(canvas = false) {
     const providers = [...videoProviders().values()]
     const credentials = new Map(await Promise.all([...new Set(providers.map(p => p.apiKeyEnv))].map(async name =>
@@ -393,7 +411,8 @@ export function apply(ctx, config) {
       const prepare = prepareVideo(args)
       return generateVideoWithFallback({ providers: videoProviders(), args, signal: controller.signal, timeoutMs: videoWaitTimeoutMs(),
         submit: async (provider, remaining) => {
-          const { body, submittedPrompt } = await prepare(provider, AbortSignal.timeout(Math.min(90_000, remaining)))
+          const timeout=AbortSignal.timeout(Math.min(90_000, remaining))
+          const { body, submittedPrompt } = await prepare(provider, AbortSignal.any([controller.signal,timeout]))
           await onSubmitting?.(provider.id, submittedPrompt)
           const response = await requestJson(ctx, provider, provider.endpoint, body, controller.signal, Math.min(currentTimeoutMs(provider), remaining), maxResponseBytes, 'POST', beforeRequest)
           const taskId = getPath(response, provider.taskIdPath)
@@ -751,7 +770,10 @@ ${VIDEO_EVIDENCE_RULES}` },
       },
       async execute(args, exec) {
         const request = isStudioTurn(exec.agent) ? { ...args, allowFallback: false, skipPromptAuthoring:true } : args
-        const prepare = prepareVideo(request)
+        const prepare = prepareVideo(request,()=>{
+          const scope=studioExecutionContext(exec)
+          if(scope)scope.runtime.beforePaidRequest(scope)
+        })
         return generateVideoWithFallback({ providers: providersForTurn(videoProviders(), exec, 'video'), args: request, signal: exec.signal, timeoutMs: videoWaitTimeoutMs(),
           submit: async (provider, remaining) => {
             const timeout = AbortSignal.timeout(Math.min(90_000, remaining))

@@ -165,7 +165,7 @@ export class StudioAgentRuntime {
     }
     if (approval) repository.settleApproval(scope.projectId,approval.id,{tool:exec.name,value:result.value})
     const latest = repository.getRun(scope.runId)
-    if (!['awaiting_approval','cancelled','needs_attention'].includes(latest.status)) {
+    if (!['awaiting_approval','awaiting_generation','cancelled','needs_attention'].includes(latest.status)) {
       const repaired=latest.checkpoint?.repairOperation === toolOperation(exec.name,args)
       const repairs={...latest.checkpoint?.repairs}
       delete repairs[toolOperation(exec.name,args)]
@@ -198,7 +198,7 @@ export class StudioAgentRuntime {
     const previous=input.turnId && this.repository.getRun(input.turnId)
     savedInput.resourceReferences=previous?.input.resourceReferences || input.resourceReferences || await this.service.objects?.selection(projectId,savedInput,inputSignal) || []
     const run = this.repository.createRun(projectId,savedInput)
-    if (run.result && ['completed','awaiting_approval','needs_attention'].includes(run.status)) return run.result
+    if (run.result && ['completed','awaiting_approval','awaiting_generation','needs_attention'].includes(run.status)) return run.result
     if (run.status === 'cancelled') throw studioError('RUN_CANCELLED','任务已取消。',409)
     if (this.active.has(run.id)) return this.active.get(run.id).promise
     const controller = new AbortController()
@@ -215,7 +215,7 @@ export class StudioAgentRuntime {
         if (result.conversationOnly && !result.status && current.status === 'running') {
           result={...result,status:'completed'}
           this.repository.updateRun(run.id,{status:'completed',result,error:null})
-        } else if (!['awaiting_approval','needs_attention'].includes(current.status)) {
+        } else if (!['awaiting_approval','awaiting_generation','needs_attention'].includes(current.status)) {
           this.repository.updateRun(run.id,{status:'checking'})
           const options=result.targets?.length ? {targets:result.targets} : {}
           let check = result.targets?.length ? await this.service.inspect(projectId,options,signal) : {ok:true,issues:[],checked:[]}
@@ -263,7 +263,7 @@ export class StudioAgentRuntime {
       const approval=this.repository.approval(projectId,run.input.approvalId)
       if(approval?.status === 'approved')this.repository.settleApproval(projectId,approval.id,{error:{code:'RUN_STOPPED',message:'用户停止了本次操作。'}},'cancelled')
     }
-    return this.repository.updateRun(id,{status:'cancelled'})
+    return this.repository.updateRun(id,{status:'cancelled',checkpoint:{...run.checkpoint,deferredGenerations:[]}})
   }
 
   activity(projectId,threadId='main') {
@@ -312,7 +312,7 @@ export class StudioAgentRuntime {
         if (completed && !run.checkpoint?.interrupted) {
           const check=await this.service.inspect(run.projectId,{})
           await harness.saveAnswer?.({...run.input,projectId:run.projectId,threadId:run.threadId},run.id,completed)
-          this.repository.updateRun(run.id,{status:completed.status === 'awaiting_approval' ? 'awaiting_approval' : completed.status === 'needs_attention' || completed.errors?.length || !check.ok ? 'needs_attention' : 'completed',result:completed,checkpoint:{...run.checkpoint,recovered:true,inspection:check}})
+          this.repository.updateRun(run.id,{status:['awaiting_approval','awaiting_generation'].includes(completed.status) ? completed.status : completed.status === 'needs_attention' || completed.errors?.length || !check.ok ? 'needs_attention' : 'completed',result:completed,checkpoint:{...run.checkpoint,recovered:true,inspection:check}})
         }
         else {
           const check = await this.service.inspect(run.projectId,{})

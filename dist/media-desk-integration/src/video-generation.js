@@ -48,6 +48,27 @@ function wanReferenceInput(model, refs = []) {
   throw new Error('该万相型号不支持当前参考图片组合。')
 }
 
+// Wan accepts inline images, but audio/video must be fetched by the provider.
+// Keep the actual bytes and measured durations; only exchange the transport URL.
+export async function prepareWanReferences(provider, references, upload) {
+  if(provider?.protocol !== 'newapi-video' || !isWanMixedVideo(provider.model) || !references?.length)return references
+  const issue=referenceLimitError(references)
+  if(issue)throw Object.assign(new Error(issue),{definiteRejection:true})
+  const result=[]
+  for(const reference of references) {
+    if(!['audio','video'].includes(reference.kind) || !reference.url?.startsWith('data:')){result.push(reference);continue}
+    const match=/^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(reference.url)
+    const supported={audio:['audio/mpeg','audio/wav'],video:['video/mp4']}
+    if(!match || !supported[reference.kind].includes(match[1]))throw Object.assign(new Error('当前临时素材服务支持 MP3/WAV 参考音频和 MP4 参考视频；MOV 请先导出 MP4 参考副本。'),{definiteRejection:true})
+    const body=Buffer.from(match[2],'base64'),limit=(reference.kind==='audio' ? 15 : 100)*1024*1024
+    if(!body.length || body.length>limit || body.toString('base64')!==match[2])throw Object.assign(new Error('参考素材编码或大小无效。'),{definiteRejection:true})
+    const url=await upload({body,mime:match[1],bytes:body.length})
+    if(typeof url!=='string' || !url.startsWith('https://'))throw Object.assign(new Error('素材上传没有返回可供模型读取的 HTTPS 地址。'),{definiteRejection:true})
+    result.push({...reference,url})
+  }
+  return result
+}
+
 export function makeVideoBody(provider, args, interpolate) {
   const outputIssue=videoOutputIssue(provider,args)
   if(outputIssue)throw Object.assign(new Error(outputIssue),{code:'UNSUPPORTED_RATIO',status:422,definiteRejection:true})
@@ -113,16 +134,25 @@ export function makeVideoBody(provider, args, interpolate) {
 }
 
 // Bound to one generation: a retry with the same H3 family reuses its authored prompt.
-export function videoRequestBuilder(args, interpolate, write) {
+export function videoRequestBuilder(args, interpolate, write, prepareReferences) {
   let h3Prompt
+  const references=new Map()
   return async (provider, signal) => {
     try {
-      const body = makeVideoBody(provider, args, interpolate)
+      signal?.throwIfAborted()
+      let request=args
+      if(prepareReferences && args.referenceMedia?.length) {
+        const key=JSON.stringify([provider.id,provider.model,provider.endpoint,provider.apiKeyEnv])
+        if(!references.has(key))references.set(key,prepareReferences(provider,args.referenceMedia,signal))
+        request={...args,referenceMedia:await references.get(key)}
+        signal?.throwIfAborted()
+      }
+      const body = makeVideoBody(provider, request, interpolate)
       if (!isH3VideoModel(provider.model) || args.skipPromptAuthoring) return { body }
-      h3Prompt ??= authorH3Prompt(args, write, signal)
+      h3Prompt ??= authorH3Prompt(request, write, signal)
       const prompt = await h3Prompt
       signal?.throwIfAborted()
-      return { body: makeVideoBody(provider, { ...args, prompt }, interpolate), submittedPrompt: prompt }
+      return { body: makeVideoBody(provider, { ...request, prompt }, interpolate), submittedPrompt: prompt }
     } catch (error) {
       // All validation and writing here happens before the first video POST.
       error.definiteRejection = true
@@ -148,7 +178,7 @@ export async function generateVideoWithFallback({ providers, args, signal, submi
     let submitted
     try { submitted = await submit(provider, Math.max(1, deadline - Date.now())) }
     catch (error) {
-      if (signal?.aborted || error.code === 'VIDEO_PROMPT_INVALID' || !error.definiteRejection || !maySwitchVideoModel(error.message)) throw error
+      if (signal?.aborted || ['VIDEO_PROMPT_INVALID','RUN_STOPPED','RUNTIME_CLOSING','APPROVAL_REQUIRED','APPROVAL_STALE','ACCOUNT_CHANGED'].includes(error.code) || !error.definiteRejection || !maySwitchVideoModel(error.message)) throw error
       attempts.push({ provider: provider.id, status: 'rejected', message: error.message })
       result = { provider: provider.id, status: 'rejected', terminal: 'failure', message: error.message, definiteRejection:true }
       continue

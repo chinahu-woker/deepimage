@@ -1,4 +1,5 @@
 .md-native-canvas-shell,.md-native-canvas,.md-native-canvas>.canvasHost{position:relative;width:100%;height:100%;min-height:0;min-width:0}
+.md-project-graph.is-connecting .canvasOverlay{display:none}
 .md-native-canvas{--el-font-size-base:14px;--el-border-radius-base:8px;background:var(--bg);color:var(--ink)}
 .md-canvas-stage:has(.md-project-graph.is-editing-video){display:flex;flex-direction:column}
 .md-canvas-stage:has(.md-project-graph.is-editing-video)>.md-canvas-project-bar{position:relative;inset:auto;transform:none;flex:none;max-width:none;justify-content:flex-end;border-width:0 0 1px;border-radius:0;box-shadow:none}
@@ -89,20 +90,62 @@
 @media(max-width:900px){.md-web-body.is-split{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(150px,1fr) minmax(220px,1fr)}.md-web-code{border-right:0;border-bottom:1px solid var(--line)}.md-web-comparison{grid-template-columns:minmax(0,1fr)}}
 
 .md-native-canvas .vue-flow__minimap {
-  background-color: var(--el-bg-color-overlay);
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
+  background-color: color-mix(in srgb, var(--el-bg-color-overlay) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--el-border-color) 80%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
   overflow: hidden;
+  transition: opacity .2s ease, transform .2s cubic-bezier(.22, 1, .36, 1);
 }
 .md-native-canvas .vue-flow__minimap svg { display: block; }
 .md-native-canvas .vue-flow__minimap-mask {
-  fill: color-mix(in srgb, var(--el-text-color-secondary) 24%, transparent);
-  stroke: var(--el-border-color);
+  fill: color-mix(in srgb, var(--el-text-color-secondary) 16%, transparent);
+  stroke: color-mix(in srgb, var(--el-text-color-secondary) 55%, transparent);
   stroke-width: 1px;
   vector-effect: non-scaling-stroke;
 }
-.md-native-canvas .vue-flow__minimap-node { fill: var(--el-text-color-secondary); }
+.md-native-canvas .vue-flow__minimap-node { fill: color-mix(in srgb, var(--el-text-color-secondary) 45%, transparent); rx: 3px; }
 .md-native-canvas .vue-flow__minimap-node.selected { fill: var(--el-color-primary); }
+
+/* MiniMax Design 1:1 Top Controls (Top-Left Menu & Top-Right Controls) */
+.md-native-canvas .canvasMenuPanel .canvasMenu,
+.md-native-canvas .canvasControlsPanel .canvasControlsCard {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--el-border-color) 80%, transparent);
+  background: color-mix(in srgb, var(--el-bg-color-overlay) 90%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.md-native-canvas .canvasControlsPanel .toolButton,
+.md-native-canvas .canvasMenuPanel .el-button {
+  border-radius: 8px;
+  transition: background-color .15s ease, color .15s ease, transform .18s cubic-bezier(.34, 1.56, .64, 1);
+}
+.md-native-canvas .canvasControlsPanel .toolButton svg,
+.md-native-canvas .canvasMenuPanel .el-button svg {
+  transition: transform .26s cubic-bezier(.34, 1.56, .64, 1);
+}
+.md-native-canvas .canvasControlsPanel .toolButton[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  color: var(--el-color-primary);
+}
+.md-native-canvas .canvasControlsPanel .toolButton:active svg {
+  transform: scale(0.88);
+}
+
+/* Thin Cubic Bezier Edges */
+.md-native-canvas .vue-flow__edge-path {
+  stroke: color-mix(in srgb, var(--el-text-color-secondary) 42%, transparent);
+  stroke-width: 1.5px;
+  transition: stroke .18s ease, stroke-width .18s ease;
+}
+.md-native-canvas .vue-flow__edge.edgeActive .vue-flow__edge-path {
+  stroke: var(--canvasEdgeColor, var(--el-color-primary));
+  stroke-width: 2px;
+}
 
 .md-native-canvas .vue-flow__node.selected .nodeSkeleton:not(.documentNode) > .floatingSlot {
   box-sizing: border-box;
@@ -120,6 +163,150 @@
 .md-native-canvas .floatingSlot .promptFooter { display:flex; flex-wrap:wrap; align-items:center; }
 .md-native-canvas .floatingSlot .promptCard { overflow: visible; }
 
+/* MiniMax Design 1:1 Nodes, Groups & Floating Toolbars */
+.md-native-canvas .nodeSkeleton .titleBar {
+  padding: 0 2px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-text-color-secondary);
+  transition: color .16s ease;
+}
+.md-native-canvas .nodeSkeleton .titleBar .titleIcon {
+  width: 14px;
+  height: 14px;
+  opacity: .78;
+}
+.md-native-canvas .vue-flow__node.selected .nodeSkeleton .titleBar {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+.md-native-canvas .vue-flow__node.selected .nodeSkeleton .titleBar .titleIcon {
+  opacity: 1;
+}
+
+.md-native-canvas .nodeSkeleton .contentCard {
+  position: relative;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--el-border-color) 75%, transparent);
+  background: var(--el-bg-color-overlay);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  transition: box-shadow .18s ease, border-color .18s ease, transform .18s ease;
+}
+.md-native-canvas .nodeSkeleton .contentCard.selected {
+  border-color: var(--el-text-color-primary);
+  box-shadow: 0 0 0 1px var(--el-text-color-primary), 0 12px 28px -6px rgba(15, 23, 42, 0.16);
+}
+
+/* React Bits: Spotlight Card on Nodes & Groups */
+.md-native-canvas .nodeSkeleton .contentCard::before,
+.md-native-canvas .groupNode::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    200px circle at var(--spot-x, -260px) var(--spot-y, -260px),
+    color-mix(in srgb, var(--el-color-primary) 10%, transparent),
+    color-mix(in srgb, var(--el-text-color-primary) 4%, transparent) 45%,
+    transparent 75%
+  );
+  opacity: 0;
+  transition: opacity .22s ease;
+  pointer-events: none;
+  z-index: 2;
+}
+.md-native-canvas .nodeSkeleton .contentCard:hover::before,
+.md-native-canvas .groupNode:hover::before {
+  opacity: 1;
+}
+
+/* React Bits: Border Glow on Generating Nodes */
+@property --md-glow-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes md-border-glow-spin {
+  to { --md-glow-angle: 360deg; }
+}
+.md-native-canvas .nodeSkeleton .contentCard:has(.mediaGridReveal)::after,
+.md-native-canvas .nodeSkeleton .contentCard:has(.loadingContent)::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 14px;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--md-glow-angle),
+    transparent 0deg,
+    transparent 200deg,
+    color-mix(in srgb, var(--el-color-primary) 35%, transparent) 255deg,
+    var(--el-color-primary) 310deg,
+    color-mix(in srgb, var(--el-color-primary) 25%, transparent) 350deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: md-border-glow-spin 2.2s linear infinite;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* Floating Toolbars & Prompt Composer */
+.md-native-canvas .floatingSlot .mediaToolbar,
+.md-native-canvas .floatingSlot .promptCard,
+.md-native-canvas .floatingSlot .artifactToolbar,
+.md-native-canvas .floatingSlot .memberTools,
+.md-native-canvas .selectionToolbar {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--el-border-color) 82%, transparent);
+  background: color-mix(in srgb, var(--el-bg-color-overlay) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+.md-native-canvas .floatingSlot .mediaToolbar .el-button,
+.md-native-canvas .floatingSlot .artifactToolbar button,
+.md-native-canvas .floatingSlot .memberTools button,
+.md-native-canvas .selectionToolbar .el-button {
+  border-radius: 8px;
+  transition: background-color .15s ease, transform .16s cubic-bezier(.34, 1.56, .64, 1);
+}
+.md-native-canvas .floatingSlot .mediaToolbar .el-button:active,
+.md-native-canvas .selectionToolbar .el-button:active {
+  transform: scale(0.95);
+}
+
+/* Group Node Pill Header & Soft Container */
+.md-native-canvas .groupNode {
+  border-radius: 16px;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.md-native-canvas .groupNode .groupLabel {
+  height: auto;
+  padding: 2px 10px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  border: 1px solid color-mix(in srgb, var(--el-border-color) 75%, transparent);
+  color: var(--el-text-color-primary);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-native-canvas .nodeSkeleton .contentCard:has(.mediaGridReveal)::after,
+  .md-native-canvas .nodeSkeleton .contentCard:has(.loadingContent)::after {
+    animation: none;
+  }
+  .md-native-canvas .canvasControlsPanel .toolButton,
+  .md-native-canvas .canvasControlsPanel .toolButton svg,
+  .md-native-canvas .nodeSkeleton .contentCard,
+  .md-native-canvas .vue-flow__minimap {
+    transition: none;
+  }
+}
+
 .md-native-canvas .studioArtifactShell.studioWebShell{width:var(--web-node-width,360px)}
 .md-native-canvas .studioArtifactShell.studioPosterShell{width:var(--poster-node-width,300px)}
 .md-native-canvas .studioArtifactShell .contentCard > .el-card__body{padding:0!important;overflow:hidden!important;border-radius:inherit}
@@ -130,7 +317,7 @@
 
 
 .md-chat-approvals { display:grid; flex-shrink:0; min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
-.md-approval-card { box-sizing:border-box; min-width:0; padding:14px; }
+.md-approval-card { box-sizing:border-box; min-width:0; padding:12px 14px; }
 .md-approval-card + .md-approval-card { border-top:1px solid var(--line); }
 .md-approval-card header { display:flex; align-items:flex-start; gap:10px; }
 .md-approval-card header strong { flex:1; min-width:0; font-size:14px; line-height:1.5; overflow-wrap:anywhere; font-weight:600; }
