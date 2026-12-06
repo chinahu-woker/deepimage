@@ -82,7 +82,6 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
     }
     else if (method === 'POST' && action === 'canvas/open') {
       const files=studio.canvasFiles,directory=files.directory(id)
-      await studio.deliveries.recover([id])
       let canvasId=graph?.canvasId
       if(!canvasId) {
         canvasId=files.list(id).find(row => row.type === 'file' && row.path.endsWith('.json'))?.path || '创作画布.json'
@@ -93,6 +92,9 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
         if(graph)graph.directory=directory
       },{undoable:false})
       json(res,200,{...desk.toonflow.publicInfo(),directory,projectId:id,canvasId})
+      // A pending media delivery must not hold the first canvas response. The
+      // live canvas reconciles recovered results through the existing events.
+      setImmediate(()=>{if(!studio.runtime.closed)void studio.deliveries.recover([id]).catch(error=>console.error('后台恢复画布结果失败：',error.message))})
     }
     else if (method === 'POST' && action === 'canvas/connect') {
       const body=await readBody(req)

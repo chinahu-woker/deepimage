@@ -24,7 +24,8 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
   const active=React.useRef(foreground)
   React.useEffect(() => {active.current=foreground;mounted.current?.setActive(foreground);if(foreground)void recoverOnActivate.current?.()},[foreground])
   React.useEffect(() => {
-    let stopped=false,events,instance,connecting=false,announced=false,lastState='',documentsKey='',syncing=false,resync=false,lastDocumentsCanvas='',lastSentAt=0,pendingState=null,streamReady=false
+    let stopped=false,events,instance,connecting=false,announced=false,lastState='',documentsKey='',syncing=false,resync=false,lastDocumentsCanvas='',lastSentAt=0,pendingState=null,streamReady=false,revealed=false
+    const reveal=()=>{if(!stopped && !revealed){revealed=true;loaded.current?.()}}
     const calls=new Map()
     const connectionId=crypto.randomUUID(),base=`v2/projects/${encodeURIComponent(projectId)}/`
     const disconnect=()=>navigator.sendBeacon(new URL('media-desk/'+base+'canvas/disconnect',document.baseURI),JSON.stringify({connectionId}))
@@ -159,11 +160,11 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
           await request(base+'canvas/reply',{connectionId,requestId:call.requestId,result,error,state:instance.state()})
         })().catch(error => {if(!stopped && !controller.signal.aborted)setError(error.message)}).finally(()=>calls.delete(call.requestId))
       })
-      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onState:publish})
+      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish})
       if(stopped){await instance.dispose();return}
       mounted.current=instance
       instance.setActive(active.current)
-      loaded.current?.()
+      reveal()
       await publish(instance.state())
       void recoverTasks()
       if(!lastDocumentsCanvas && !syncing)void syncDocuments()

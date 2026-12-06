@@ -1,11 +1,11 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-CfDsAE3u.js";
-import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-BCpYRq0v.js";
-import { i as u } from "./runtime-dom.esm-bundler-DJlltg8e.js";
-import { n as d, t as f } from "./workspace-CbMALnqH.js";
-import { N as p, Y as m, o as h } from "./settings-e0IIFTyM.js";
-import "./css-D1xJ0yp_.js";
-import { y as g } from "./schemas-UNls66sV.js";
-import { t as _ } from "./appearance-CgRX_aW9.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-DhIbnIBd.js";
+import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-B_mzugyA.js";
+import { i as u } from "./runtime-dom.esm-bundler-1XdSNyTz.js";
+import { n as d, t as f } from "./workspace-D8Is8nOZ.js";
+import { N as p, Y as m, o as h } from "./settings-Ci12Jcpo.js";
+import "./css-CUtb0eh_.js";
+import { y as g } from "./schemas-CkbhCQ-T.js";
+import { t as _ } from "./appearance-Bl1pg8Gq.js";
 //#region media-desk/canvas/node-tools.ts
 function v(e, t, n, r, i) {
 	let a = l(), s = l(), c = l({});
@@ -154,11 +154,12 @@ async function E(l, y) {
 	T = y, m(y.projectId, y.directory);
 	let x = c(!0), S = c(), C = u({ render: () => a(i, {
 		ref: S,
+		initialCanvasId: y.canvasId,
 		active: x.value,
 		settingsVisible: !1
 	}) });
 	C.provide("canvasOverlayTarget", l), C.provide("studioPositionNodeTools", v.bind(void 0, l)), C.provide("studioMeasureWeb", async (e, t) => {
-		let { webViewport: n } = await import("./web-viewport-tryGH7ui.js");
+		let { webViewport: n } = await import("./web-viewport-DncnVB59.js");
 		return n({ html: e }, t);
 	}), C.provide("studioWebPreview", e), C.provide("studioWebViewportPicker", r), C.provide("studioArtworkToolbar", n), C.provide("studioArtworkContext", {
 		projectId: y.projectId,
@@ -174,31 +175,35 @@ async function E(l, y) {
 		directory: y.directory,
 		name: "创作项目",
 		lastOpenedAt: Date.now()
-	}, await h(), C.mount(l);
+	}, await h();
+	let O = !1, k = o(() => S.value?.canvasId, (e) => {
+		e && !O && (O = !0, y.onVisible?.());
+	}, { flush: "post" });
+	C.mount(l);
 	try {
 		await s(), y.canvasId && await S.value?.activateCanvas(y.canvasId);
 	} catch (e) {
-		throw C.unmount(), T === y && (T = void 0), e;
+		throw k(), C.unmount(), T === y && (T = void 0), e;
 	}
-	let O = () => ({
+	let A = () => ({
 		directory: y.directory,
 		canvasId: S.value?.canvasId || "",
 		ready: !!S.value?.canvasReady,
 		active: x.value,
 		panel: "canvas"
-	}), k = o(() => [
+	}), j = o(() => [
 		S.value?.canvasId,
 		S.value?.canvasReady,
 		x.value
-	], () => y.onState?.(O()), { flush: "post" }), A = window.setInterval(() => y.onState?.(O()), 9e4), j = (e) => {
+	], () => y.onState?.(A()), { flush: "post" }), M = window.setInterval(() => y.onState?.(A()), 9e4), N = (e) => {
 		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		let t = e.target?.closest?.(".contentCard, .groupNode");
 		if (!t) return;
 		let n = t.getBoundingClientRect();
 		t.style.setProperty("--spot-x", `${e.clientX - n.left}px`), t.style.setProperty("--spot-y", `${e.clientY - n.top}px`);
 	};
-	return l.addEventListener("pointermove", j, { passive: !0 }), {
-		state: O,
+	return l.addEventListener("pointermove", N, { passive: !0 }), {
+		state: A,
 		async openTask(e, t, n) {
 			let r = S.value;
 			if (!r) throw Error("画布尚未就绪。");
@@ -443,7 +448,7 @@ async function E(l, y) {
 			} : c;
 		},
 		async dispose(e = !0) {
-			l.removeEventListener("pointermove", j), window.clearInterval(A), k();
+			l.removeEventListener("pointermove", N), window.clearInterval(M), k(), j();
 			try {
 				e ? await S.value?.flushSave() : S.value?.cancelSave();
 			} finally {

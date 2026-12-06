@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { cp, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
+import {studioCanvasStartupPlugin} from './studio-canvas-startup.mjs'
 
 const root=fileURLToPath(new URL('..',import.meta.url))
 const canvas=process.env.DEEP_OPERATION_TOONFLOW_ROOT || resolve(root,'../toonflow-integration')
@@ -12,7 +13,7 @@ const vue=(await import(require.resolve('@vitejs/plugin-vue'))).default
 const components=(await import(require.resolve('unplugin-vue-components/vite'))).default
 const {ElementPlusResolver}=await import(require.resolve('unplugin-vue-components/resolvers'))
 const {i18nPlugin}=await import(resolve(canvas,'packages/i18n/src/vite.ts')).catch(() => ({i18nPlugin:() => ({name:'studio-i18n'})}))
-const target=resolve(root,'media-desk/studio-canvas')
+const target=resolve(process.env.DEEP_OPERATION_CANVAS_OUTPUT || resolve(root,'media-desk/studio-canvas'))
 const outDir=target+'.pending'
 const nodeDir=target+'.nodes.pending'
 await rm(nodeDir,{recursive:true,force:true})
@@ -23,7 +24,7 @@ for(const name of (await readdir(resolve(canvas,'packages/nodes'),{withFileTypes
   const loaded=await loadConfigFromFile({command:'build',mode:'production'},resolve(canvas,'packages/nodes',name,'vite.config.ts'))
   if(!loaded)throw new Error('无法读取节点构建配置：'+name)
   const config=loaded.config
-  await build({...config,configFile:false,plugins:[{
+  await build({...config,configFile:false,plugins:[studioCanvasStartupPlugin(),{
     name:'studio-canvas-history',enforce:'pre',
     transform(code,id) {
       if(id.endsWith('/nodeScaffold/src/nodeSkeleton.vue')){
@@ -83,7 +84,7 @@ await build({configFile:false,root:resolve(canvas,'apps/web'),base:'./',
     {find:'@',replacement:resolve(canvas,'apps/web/src')},
     {find:/^shiki$/,replacement:resolve(canvas,'apps/web/src/lib/shiki.ts')},
   ]},
-  plugins:[i18nPlugin(),vue(),components({dts:false,resolvers:[ElementPlusResolver(),name => name.startsWith('Icon') ? {name,from:'@tabler/icons-vue'} : undefined]}),{
+  plugins:[studioCanvasStartupPlugin(),i18nPlugin(),vue(),components({dts:false,resolvers:[ElementPlusResolver(),name => name.startsWith('Icon') ? {name,from:'@tabler/icons-vue'} : undefined]}),{
     name:'studio-full-node-catalog',enforce:'pre',
     transform(code,id) {
       // Native img/video/audio src attributes bypass the Axios/fetch adapter.

@@ -16,7 +16,7 @@ import { canvasOperations } from '@toonflow/tool-canvas/runtime'
 import { z } from '@toonflow/nodes-scaffold/runtime'
 import 'element-plus/theme-chalk/base.css'
 
-type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onState?:(state:unknown)=>void}
+type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onVisible?:()=>void;onState?:(state:unknown)=>void}
 let current:MountOptions | undefined
 
 export async function mountCanvas(element:HTMLElement,options:MountOptions) {
@@ -24,7 +24,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   activateProject(options.projectId,options.directory)
   const active=ref(true)
   const panel=ref<InstanceType<typeof CanvasHost>>()
-  const app=createApp({render:() => h(CanvasHost,{ref:panel,active:active.value,settingsVisible:false})})
+  const app=createApp({render:() => h(CanvasHost,{ref:panel,initialCanvasId:options.canvasId,active:active.value,settingsVisible:false})})
   app.provide('canvasOverlayTarget',element)
   app.provide('studioPositionNodeTools',positionNodeTools.bind(undefined,element))
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
@@ -40,11 +40,18 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   const workspace=useWorkspaceStore(pinia)
   workspace.project={directory:options.directory,name:'创作项目',lastOpenedAt:Date.now()}
   await loadSettings()
+  // Reveal the stored graph while its node implementations load. Tool calls
+  // still wait for canvasReady; an empty/erroring file is never announced ready.
+  let visible=false
+  const stopVisible=watch(()=>panel.value?.canvasId,id=>{
+    if(id && !visible){visible=true;options.onVisible?.()}
+  },{flush:'post'})
   app.mount(element)
   try {
     await nextTick()
     if(options.canvasId)await panel.value?.activateCanvas(options.canvasId)
   } catch(error) {
+    stopVisible()
     app.unmount()
     if(current === options)current=undefined
     throw error
@@ -190,6 +197,6 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       if(isReadOnlyCanvasTool(name,args))return {...result,revision:(panel.value as any).studioRead().revision}
       return result
     },
-    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
+    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);stopVisible();stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
   }
 }

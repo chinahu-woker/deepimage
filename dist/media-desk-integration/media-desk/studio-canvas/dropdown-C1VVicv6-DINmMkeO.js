@@ -1,0 +1,58 @@
+import { On as e, Tn as t, _ as n, b as r, bt as i, k as a, mt as o, o as s, qt as c, v as l, vn as u, wt as d, xt as f } from "./runtime-core.esm-bundler-B_mzugyA.js";
+import { h as p } from "./messageMarkdown-Xw1HICP1.js";
+//#region ../../../../../../../../../Users/chinhu/Desktop/deepseekPlugin/dist/toonflow-integration/node_modules/.bun/vue-stream-markdown@1.1.0+e0f0c7cd618ad628/node_modules/vue-stream-markdown/dist/dropdown-C1VVicv6.js
+var m = {
+	"data-stream-markdown": "dropdown-overlay",
+	class: "p-1"
+}, h = a({
+	__name: "dropdown",
+	props: {
+		title: {
+			type: String,
+			required: !1
+		},
+		options: {
+			type: Array,
+			required: !1,
+			default: () => []
+		}
+	},
+	emits: ["click"],
+	setup(a, { emit: h }) {
+		let g = a, _ = h, { uiComponents: v } = p(), { options: y } = t(g), b = u(), x = {
+			minWidth: "120px",
+			display: "flex",
+			justifyContent: "start",
+			gap: "0.625rem",
+			fontSize: "0.875rem",
+			lineHeight: "1.25rem"
+		};
+		function S(e, t) {
+			_("click", e, t), b.value?.hide();
+		}
+		return (t, a) => (o(), l(d(e(v).Tooltip), {
+			ref_key: "tooltipRef",
+			ref: b,
+			trigger: "click",
+			placement: "bottom-end",
+			"data-stream-markdown": "dropdown"
+		}, {
+			content: c(() => [n("div", m, [(o(!0), r(s, null, i(e(y), (t) => (o(), l(d(e(v).Button), {
+				key: t.value,
+				name: t.label,
+				icon: t.icon,
+				"button-style": x,
+				variant: "text",
+				onClick: (e) => S(e, t)
+			}, null, 8, [
+				"name",
+				"icon",
+				"onClick"
+			]))), 128))])]),
+			default: c(() => [f(t.$slots, "default")]),
+			_: 3
+		}, 512));
+	}
+});
+//#endregion
+export { h as default };
