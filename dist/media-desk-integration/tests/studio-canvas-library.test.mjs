@@ -31,8 +31,30 @@ async function fixture(t) {
     await routeUnifiedV2(ctx,desk,req,res,url,'v2/projects/'+project+'/'+api,method,{sendFile:async(_req,res,path,mime)=>{res.setHeader('content-type',mime);res.end(await readFile(path))}})
     return {...res,json:Buffer.isBuffer(res.body)?undefined:JSON.parse(res.body)}
   }
-  return {root,workspace,legacy,files,request}
+  return {root,workspace,legacy,files,studio,request}
 }
+
+test('generated and legacy local media remain readable by proxy previews and analysis',async t=>{
+  const f=await fixture(t),bytes=Buffer.from('saved generation output')
+  for(const path of ['generated.mp4','generated.wav']) {
+    await f.files.write('P',path,bytes)
+    const row=f.workspace.db.prepare('SELECT body,source_path FROM studio_canvas_files WHERE project_id=? AND path=?').get('P',path)
+    assert.equal(row.body,null)
+    assert.deepEqual(await readFile((await f.files.descriptor('P',path)).path),bytes)
+  }
+  // This is the storage shape used by earlier generation deliveries.
+  await f.files.writeFile('P','legacy.mp4',bytes)
+  assert.ok(f.workspace.db.prepare('SELECT body FROM studio_canvas_files WHERE project_id=? AND path=?').get('P','legacy.mp4').body)
+  const seen=[]
+  f.studio.desk={mediaImports:{
+    proxies:{request:async path=>{seen.push(path);return {original:true}}},
+    analysis:{request:async path=>{seen.push(path);return {status:'completed'}}}
+  }}
+  const proxy=await f.request('proxy',{scope:'media',params:{path:'legacy.mp4'}})
+  assert.equal(proxy.statusCode,200);assert.equal(proxy.json.data.original,true)
+  assert.equal((await f.request('analysis',{scope:'media',params:{path:'legacy.mp4'}})).statusCode,200)
+  assert.deepEqual(seen,[join(f.files.directory('P'),'legacy.mp4'),join(f.files.directory('P'),'legacy.mp4')])
+})
 
 test('native asset API reads the existing global library including nested files and empty folders',async t=>{
   const f=await fixture(t),root=join(f.root,'toonflow/assets')

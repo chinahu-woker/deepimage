@@ -614,6 +614,13 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     const ownerThread = nativeOwner && (nativeOwner.body.threadId || 'main')
     if (nativeCaller && ownerThread && state.harnessSessions?.['project/' + chatKey(focusId, ownerThread)] === nativeCaller.sessionId) body = { ...body, threadId:ownerThread }
     if (body.threadId && body.threadId !== 'main' && !item.chatThreads?.some(thread => thread.id === body.threadId)) throw Object.assign(new Error('找不到这条对话。'), { status:404 })
+    if (body.recoveryApprovalId !== undefined) {
+      if(!localCanvas || nativeCaller || !desk.studio || !validId(body.recoveryApprovalId))
+        throw Object.assign(new Error('请在原项目对话中处理生成任务。'),{status:400})
+      const {request:{nativeInput}}=desk.studio.conversationGeneration(focusId,body.threadId,body.recoveryApprovalId)
+      if(nativeInput)body={...body,canvasId:nativeInput.canvasPath,selectedNodeIds:[nativeInput.nodeId],timeline:undefined,
+        connectionId:body.canvasId===nativeInput.canvasPath ? body.connectionId : undefined}
+    }
     const answer = findTurnAnswer(state.chat, focusId, turnId, body.threadId)
     if (answer) return submit ? desk.projectTurns.status(focusId, body.threadId) : { state, answer, model: engineLabel(ctx) }
     const original=body.replayMessageId && originalQuestion(state,focusId,body.threadId,body.replayMessageId)
@@ -1878,7 +1885,7 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
     if (method !== 'POST') return reply(405,{error:'请从任务队列确认放弃。'})
     const state=await store.read()
     if (!state.items.some(item=>item.id===body.itemId && !item.archived)) return reply(404,{error:'当前项目不存在。'})
-    return reply(200,await abandonCanvasTask(desk.studio.canvasApi,body.itemId,body.taskId,{fromQueue:true}))
+    return reply(200,await abandonCanvasTask(desk.studio.canvasApi,body.itemId,body.taskId,{fromQueue:true,confirmedNotAccepted:body.confirmedNotAccepted === true}))
   }
   if (method === 'GET' && path === 'drama/workspace') {
     requireOwner()

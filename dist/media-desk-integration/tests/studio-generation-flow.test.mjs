@@ -15,6 +15,24 @@ import {videoOutputIssue} from '../src/video-pricing.js'
 import {createStudioMediaPreview} from '../media-desk/src/studio/media-preview.js'
 import {prepareMediaTools,ffmpegPath,ffprobePath,openFilmEnv} from '../media-desk/src/openfilm-runtime.js'
 import {makeVideoBody,prepareWanReferences} from '../src/video-generation.js'
+import {decideApprovalBatch} from '../media-desk/src/studio/batch-approvals.js'
+import {abandonCanvasTask,canvasTaskRows} from '../media-desk/src/studio/canvas-task-queue.js'
+import {queueGenerationRecovery} from '../media-desk/src/studio/auto-continuation.js'
+
+async function prepareImages(f, runId, nodeIds = ['one','two']) {
+  const {service,workspace,desk,graph}=f
+  const modelId='newapi:1:image:gpt-image-2.5-flare'
+  desk.imageAdapter={list:async()=>[{id:modelId}],info:async()=>({levels:{'2K':{'16:9':'2048x1152'}}})}
+  const refs=['ref1.png','ref2.png'].map(path=>({path,mimeType:'image/png'}))
+  service.canvasFiles.read=async (_project,path)=>({body:Buffer.from(path==='film.json'?JSON.stringify(graph):path),revision:path})
+  service.repository.createRun('P',{turnId:runId,message:'批量生成分镜首帧'})
+  return Promise.all(nodeIds.map(async nodeId=>{
+    const taskId=randomUUID()
+    workspace.db.prepare('INSERT INTO studio_native_requests(task_id,project_id,run_id) VALUES(?,?,?)').run(taskId,'P',runId)
+    const {approvalId}=await service.canvasApi.prepare('P',{taskId,nodeId,canvasPath:'film.json',mediaType:'image',modelId,prompt:nodeId,size:'2K',ratio:'16:9',images:refs})
+    return {taskId,approval:service.repository.approval('P',approvalId)}
+  }))
+}
 
 async function fixture(t) {
   const root=await mkdtemp(join(tmpdir(),'studio-generation-')),workspace=new WorkspaceStore(root)
@@ -106,7 +124,7 @@ test('manual canvas submission dispatches once while Agent requests still wait f
   assert.equal(service.repository.approval('P',manual[0].approvalId).binding.origin,'canvas')
   await service.canvasApi.submit('P',input);assert.equal(submissions,1)
   const agent={...input,taskId:randomUUID(),nodeId:'two',prompt:'two',origin:'canvas'}
-  workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,NULL)').run(agent.taskId,'P')
+  workspace.db.prepare('INSERT INTO studio_native_requests(task_id,project_id) VALUES(?,?)').run(agent.taskId,'P')
   const pending=await service.canvasApi.submit('P',agent)
   assert.equal(service.repository.approval('P',pending.approvalId).status,'pending')
   assert.equal(service.repository.approval('P',pending.approvalId).binding.origin,'agent')
@@ -114,6 +132,219 @@ test('manual canvas submission dispatches once while Agent requests still wait f
   service.repository.decideApproval('P',pending.approvalId,true)
   await service.canvasApi.execute('P',pending.approvalId)
   await Promise.allSettled([...service.generations.values()]);assert.equal(submissions,2)
+})
+
+test('a dual-reference image batch stops sending on an uncertain gateway reply, retains its trace and unlocks only after reconciliation',async t=>{
+  const f=await fixture(t),{service,desk,workspace}=f
+  const [first,second]=await prepareImages(f,'shots')
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),submitted=[]
+  const upstream='Provider returned HTTP 500. do_request_failed (request id: trace-image-123)'
+  desk.imageAdapter.generate=async(_info,prompt,{beforeRequest,images})=>{
+    assert.equal(images.length,2)
+    await beforeRequest()
+    submitted.push(prompt)
+    started.resolve()
+    await release.promise
+    throw Object.assign(new Error(upstream),{httpStatus:500})
+  }
+  await decideApprovalBatch(service,'P',{requestId:'approve-images',items:[first,second].map(({approval})=>({id:approval.id,bindingHash:approval.bindingHash}))})
+  await started.promise
+  const job=task=>service.canvasApi.job('P',task.taskId)
+  assert.deepEqual(submitted,['one'])
+  assert.equal(job(second).status,'queued')
+  assert.equal(job(second).request.dispatchStarted,false)
+  release.resolve()
+  await Promise.all([...service.generations.values()])
+  assert.deepEqual(submitted,['one'])
+  assert.equal(job(first).status,'unknown')
+  assert.match(job(first).error,/trace-image-123/)
+  assert.equal(job(second).status,'failed')
+  assert.equal(job(second).request.dispatchStarted,false)
+  assert.match(job(second).error,/本张请求未发出/)
+  assert.equal(service.repository.approval('P',second.approval.id).status,'failed')
+  const recoveryCursor=service.repository.lastEventId('P')
+  await service.recoverGenerations('P')
+  assert.equal(service.repository.lastEventId('P'),recoveryCursor)
+  assert.match((await service.canvasApi.status('P',[first.taskId]))[0].result.message,/trace-image-123/)
+  assert.equal(canvasTaskRows(service,'P').find(row=>row.taskId===first.taskId).canConfirmNotAccepted,true)
+
+  // Prior versions overwrote the job message, but the original error event remains.
+  await abandonCanvasTask(service.canvasApi,'P',first.taskId,{fromQueue:true})
+  workspace.updateJob(job(first).id,{error:'原提交未留下服务商任务编号，已停止自动提交。请核对原请求，已有产物已保留。'})
+  await service.recoverGenerations('P')
+  assert.match(job(first).error,/trace-image-123/)
+  await assert.rejects(abandonCanvasTask(service.canvasApi,'P',first.taskId,{confirmedNotAccepted:true}),{code:'TASK_NOT_RECONCILABLE'})
+  const retryInput={...job(first).request.nativeInput,taskId:randomUUID()}
+  await assert.rejects(service.canvasApi.prepare('P',retryInput),{code:'TASK_UNRESOLVED'})
+  const result=await abandonCanvasTask(service.canvasApi,'P',first.taskId,{fromQueue:true,confirmedNotAccepted:true})
+  assert.equal(result.retryAllowed,true)
+  assert.equal(job(first).status,'cancelled')
+  assert.match(job(first).error,/trace-image-123/)
+  const retry=await service.canvasApi.prepare('P',retryInput)
+  assert.equal(service.repository.approval('P',retry.approvalId).status,'pending')
+  assert.deepEqual(submitted,['one'])
+})
+
+test('a conversation prepares an uncertain replacement without clearing or resubmitting the original',async t=>{
+  const f=await fixture(t),{service,desk,workspace,graph}=f
+  const [first,second]=await prepareImages(f,'original')
+  const getJob=task=>service.canvasApi.job('P',task)
+  const originalJobs=[first,second].map(row=>getJob(row.taskId))
+  for(const [index,job] of originalJobs.entries()) {
+    workspace.updateJob(job.id,{status:'unknown',error:'HTTP 500 (trace ID)',request:{...job.request,dispatchStarted:true}})
+    service.repository.settleApproval('P',job.request.approvalId,{error:'HTTP 500 (trace ID)'},'unknown')
+    Object.assign(graph.nodes[index],{type:'remote-imageGenerationNode'})
+    graph.nodes[index].data.mediaTask={taskId:job.request.nativeTaskId,state:'interrupted'}
+  }
+  const candidate='newapi:1:image:next'
+  desk.imageAdapter.list=async()=>[{id:candidate}]
+  const send=[]
+  desk.toonflow.call=async (name,{nodeId,model,requestId,replacementTaskId})=>{
+    assert.equal(name,'studio:prepare-generation')
+    const node=graph.nodes.find(row=>row.id===nodeId)
+    assert.equal(replacementTaskId,node.data.mediaTask.taskId)
+    const original=getJob(replacementTaskId)
+    node.data.model=model
+    await service.canvasApi.submit('P',{...original.request.nativeInput,taskId:requestId,modelId:candidate})
+    node.data.mediaTask={taskId:requestId,state:'submitting'}
+    return {details:{status:'generating'}}
+  }
+  service.performGeneration=async(_project,job)=>{
+    await service.beforeGenerationRequest(job)
+    send.push(job.request.nativeInput.nodeId)
+    workspace.updateJob(job.id,{status:'completed'})
+  }
+  service.repository.createRun('P',{turnId:'other',threadId:'different',message:'继续'})
+  await assert.rejects(service.generate('P',{nodeId:'one',modelId:candidate,runId:'other'}),{code:'TASK_UNRESOLVED'})
+  const retryInput={...originalJobs[0].request.nativeInput,taskId:randomUUID(),modelId:candidate,replacesJobId:originalJobs[0].id}
+  await assert.rejects(service.canvasApi.submit('P',retryInput),{code:'TASK_UNRESOLVED'})
+  service.repository.createRun('P',{turnId:'recovery',message:'继续处理失败镜头',mediaCandidates:{image:[candidate]}})
+  const approvals=[]
+  for(const nodeId of ['one','two'])approvals.push(await service.generate('P',{nodeId,modelId:candidate,runId:'recovery'}))
+  assert.deepEqual(approvals.map(row=>row.binding.replacesJobId),originalJobs.map(job=>job.id))
+  for(const job of originalJobs)assert.equal(workspace.getJob(job.id).request.cancelRequested,undefined)
+  assert.deepEqual(send,[])
+  assert.equal(approvals[0].status,'pending')
+
+  // A receipt recovered after the card was prepared prevents a replacement.
+  workspace.updateJob(originalJobs[0].id,{status:'waiting',request:{...workspace.getJob(originalJobs[0].id).request,providerTaskId:'provider-original'}})
+  const confirmation={requestId:'replace-in-chat',items:approvals.map(({id,bindingHash})=>({id,bindingHash}))}
+  await decideApprovalBatch(service,'P',confirmation)
+  await Promise.allSettled([...service.generations.values()])
+  assert.deepEqual(send,['two'])
+  assert.equal(service.repository.approval('P',approvals[0].id).status,'stale')
+  const archived=workspace.getJob(originalJobs[1].id)
+  assert.equal(archived.status,'unknown')
+  assert.equal(archived.request.replacedByJobId,getJob(approvals[1].binding.nativeInput.taskId).id)
+  assert.match(archived.error,/trace ID/)
+  assert.equal(service.repository.approval('P',second.approval.id).receipt.outcome,'unknown')
+  await decideApprovalBatch(service,'P',confirmation)
+  assert.deepEqual(send,['two'])
+  assert.throws(()=>service.conversationGeneration('P','different',first.approval.id),{code:'TASK_SCOPE'})
+  service.repository.createRun('P',{turnId:'recover-first-card',message:'处理原任务',recoveryApprovalId:first.approval.id})
+  await assert.rejects(service.generate('P',{nodeId:'one',canvasId:'film.json',modelId:candidate,runId:'recover-first-card'}),{code:'TASK_STATE_CHANGED'})
+  assert.deepEqual((await service.repair('P',{action:'stop_waiting',nodeIds:['one','two'],threadId:'main'})).jobIds,[])
+})
+
+test('settling an uncertain batch queues one internal recovery turn without another paid request',async t=>{
+  const f=await fixture(t),{service,desk,workspace}=f
+  const [first,second]=await prepareImages(f,'auto')
+  const original=service.canvasApi.job('P',first.taskId),unsent=service.canvasApi.job('P',second.taskId)
+  const queued=[]
+  desk.harness=async input=>queued.push(input)
+  workspace.updateJob(original.id,{status:'unknown',request:{...original.request,dispatchStarted:true}})
+  service.repository.settleApproval('P',first.approval.id,{jobId:original.id},'unknown')
+  queueGenerationRecovery(service,'P','auto')
+  assert.equal(service.repository.queuedTurns('P').length,0)
+  workspace.updateJob(unsent.id,{status:'failed',request:{...unsent.request,dispatchStarted:false}})
+  queueGenerationRecovery(service,'P','auto')
+  queueGenerationRecovery(service,'P','auto')
+  await Promise.resolve()
+  assert.equal(queued.length,1)
+  assert.deepEqual(queued[0].generationRecovery.map(shot=>shot.nodeId),['one','two'])
+  assert.equal(queued[0].internal,true)
+  assert.equal(workspace.getJob(original.id).status,'unknown')
+  assert.equal(workspace.getJob(unsent.id).request.dispatchStarted,false)
+  assert.equal(service.repository.approval('P',first.approval.id).status,'unknown')
+})
+
+test('allowing all generation is scoped, revocable, and leaves uncertain replacement fees for manual confirmation',async t=>{
+  const f=await fixture(t),{service,desk,workspace}=f
+  const [first,second]=await prepareImages(f,'allowed')
+  const repo=service.repository
+  const uncertain=repo.requestApproval('P',{runId:'allowed',binding:{...first.approval.binding,
+    nativeInput:{...first.approval.binding.nativeInput,nodeId:'another-shot'},replacesJobId:'original-unknown'},reason:'重试'})
+  const analysis=repo.requestApproval('P',{runId:'allowed',binding:{type:'harness-tool',accountId:'1'},reason:'单独分析'})
+  const firstStarted=Promise.withResolvers(),releaseFirst=Promise.withResolvers(),requests=[]
+  desk.imageAdapter.generate=async(_model,prompt,{beforeRequest})=>{
+    await beforeRequest()
+    requests.push(prompt)
+    if(prompt==='one'){firstStarted.resolve();await releaseFirst.promise}
+    throw Object.assign(new Error('fixture completed at the dispatch boundary'),{definiteRejection:true})
+  }
+  assert.equal((await service.autoApproveGenerations('P','allowed')).started,0)
+  repo.setGenerationPermission('P','other','1',true)
+  repo.setGenerationPermission('P','main','2',true)
+  assert.equal((await service.autoApproveGenerations('P','allowed')).started,0)
+  repo.setGenerationPermission('P','main','1',true)
+  repo.enqueueOpening('P',{turnId:'following-ordinary-message',message:'下一项独立任务'})
+  assert.equal(service.canAutoContinue({projectId:'P',continuationRootId:'allowed'}),false)
+  service.runtime.active.set('allowed',{})
+  try {
+    const outputs=await Promise.all([service.autoApproveGenerations('P','allowed'),service.autoApproveGenerations('P','allowed')])
+    assert.equal(outputs.reduce((total,row)=>total+row.started,0),2)
+    await firstStarted.promise
+    assert.equal(repo.approval('P',uncertain.id).status,'pending')
+    assert.equal(repo.approval('P',analysis.id).status,'pending')
+    const grant=repo.generationPermissions('P','1').main
+    repo.setGenerationPermission('P','main','1',false)
+    repo.setGenerationPermission('P','main','1',true)
+    assert.notEqual(repo.generationPermissions('P','1').main,grant)
+    repo.setGenerationPermission('P','main','1',false)
+  } finally {service.runtime.active.delete('allowed');releaseFirst.resolve()}
+  await Promise.allSettled([...service.generations.values()])
+  assert.deepEqual(requests,['one'])
+  const waiting=repo.approval('P',second.approval.id)
+  assert.equal(waiting.status,'pending')
+  assert.equal(service.canvasApi.job('P',second.taskId).request.dispatchStarted,false)
+  repo.decideApproval('P',waiting.id,true)
+  await service.executeApproval('P',waiting.id)
+  await Promise.allSettled([...service.generations.values()])
+  assert.deepEqual(requests,['one','two'])
+  assert.equal(workspace.listJobs('P').length,2)
+})
+
+test('recovery submits a durably queued image only once and revalidates the original references',async t=>{
+  const f=await fixture(t),{service,workspace,desk}=f
+  f.graph.nodes.push({...structuredClone(f.graph.nodes[0]),id:'three'})
+  const [first,second,third]=await prepareImages(f,'recover-images',['one','two','three'])
+  for (const {taskId,approval} of [first,second,third]) {
+    service.repository.decideApproval('P',approval.id,true)
+    service.repository.claimApproval('P',approval.id,approval.binding)
+    const job=service.canvasApi.job('P',taskId)
+    workspace.updateJob(job.id,{status:'queued',request:{...job.request,dispatchStarted:false}})
+  }
+  const read=service.canvasFiles.read
+  service.canvasFiles.read=async (...args)=>{
+    const file=await read(...args)
+    if (args[1]==='film.json') {
+      const graph=JSON.parse(file.body)
+      graph.nodes.find(node=>node.id==='two').data.prompt='edited after approval'
+      return {...file,body:Buffer.from(JSON.stringify(graph))}
+    }
+    return file
+  }
+  const submitted=[]
+  desk.imageAdapter.generate=async(_info,prompt,{beforeRequest})=>{
+    await beforeRequest()
+    submitted.push(prompt)
+    throw Object.assign(new Error('provider explicitly rejected input'),{definiteRejection:true})
+  }
+  await Promise.all([service.recoverGenerations('P'),service.recoverGenerations('P')])
+  await Promise.all([...service.generations.values()])
+  assert.deepEqual(submitted,['one','three'])
+  assert.match(service.canvasApi.job('P',second.taskId).error,/已变化/)
+  assert.equal(service.canvasApi.job('P',second.taskId).request.dispatchStarted,false)
 })
 
 test('native audio and video references carry measured durations to the provider before any paid dispatch',async t=>{

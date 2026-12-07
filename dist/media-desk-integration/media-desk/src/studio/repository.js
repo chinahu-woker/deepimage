@@ -57,6 +57,10 @@ export class StudioRepository {
       CREATE TABLE IF NOT EXISTS studio_turn_queue(
         id TEXT PRIMARY KEY,project_id TEXT NOT NULL,body_json TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS studio_native_commands(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,result_json TEXT,error_json TEXT);
+      CREATE TABLE IF NOT EXISTS studio_generation_permissions(
+        project_id TEXT NOT NULL REFERENCES projects(id),thread_id TEXT NOT NULL,account_id TEXT NOT NULL,
+        grant_id TEXT NOT NULL,PRIMARY KEY(project_id,thread_id,account_id)
+      );
     `)
     workspace.trackGraphRevision = projectId => {
       this.db.prepare('INSERT INTO studio_object_revisions VALUES(?,?,1) ON CONFLICT(project_id,target) DO UPDATE SET revision=revision+1').run(projectId,'graph')
@@ -225,11 +229,23 @@ export class StudioRepository {
     const row = this.db.prepare('SELECT a.*,r.thread_id FROM studio_approvals a LEFT JOIN studio_runs r ON r.id=a.run_id AND r.project_id=a.project_id WHERE a.id=? AND a.project_id=?').get(id,projectId)
     return row && { id: row.id, projectId, runId: row.run_id, binding: parse(row.binding_json), bindingHash: row.binding_hash,
       threadId:row.thread_id || undefined,
-      status: row.status, reason: row.reason, quote: parse(row.quote_json), receipt: parse(row.receipt_json), createdAt: row.created_at }
+      status: row.status, reason: row.reason, quote: parse(row.quote_json), receipt: parse(row.receipt_json), createdAt: row.created_at, updatedAt: row.updated_at }
   }
 
-  approvals(projectId) {
-    return this.db.prepare("SELECT id FROM studio_approvals WHERE project_id=? AND status IN ('pending','approved','submitting','unknown') ORDER BY created_at").all(projectId).map(row => this.approval(projectId,row.id))
+  approvals(projectId,{history=false}={}) {
+    const archived=history ? " OR (status='cancelled' AND receipt_json->>'$.outcome'='unknown')" : ''
+    return this.db.prepare(`SELECT id FROM studio_approvals WHERE project_id=? AND (status IN ('pending','approved','submitting','unknown')${archived}) ORDER BY created_at`).all(projectId).map(row => this.approval(projectId,row.id))
+  }
+
+  generationPermissions(projectId,accountId) {
+    return Object.fromEntries(this.db.prepare('SELECT thread_id,grant_id FROM studio_generation_permissions WHERE project_id=? AND account_id=?')
+      .all(projectId,accountId).map(row=>[row.thread_id,row.grant_id]))
+  }
+
+  setGenerationPermission(projectId,threadId,accountId,enabled) {
+    if(enabled)this.db.prepare('INSERT OR IGNORE INTO studio_generation_permissions VALUES(?,?,?,?)').run(projectId,threadId,accountId,randomUUID())
+    else this.db.prepare('DELETE FROM studio_generation_permissions WHERE project_id=? AND thread_id=? AND account_id=?').run(projectId,threadId,accountId)
+    this.event(projectId,'generation.permission',{threadId,enabled})
   }
 
   approvalRun(projectId,approvalId) {
@@ -237,10 +253,11 @@ export class StudioRepository {
     return row ? this.getRun(row.id) : this.getRun(`approval-${approvalId}`)
   }
 
-  decideApproval(projectId, id, accepted) {
+  decideApproval(projectId, id, accepted,{generationGrant}={}) {
     const row = this.approval(projectId,id)
     if (!row || row.status !== 'pending' && !(row.status === 'approved' && !accepted)) throw studioError('APPROVAL_CONFLICT','确认已变化或已被处理。',409)
-    const decided = this.db.prepare('UPDATE studio_approvals SET status=?,updated_at=? WHERE id=? AND status=?').run(accepted ? 'approved' : 'rejected',now(),id,row.status)
+    const decided = this.db.prepare('UPDATE studio_approvals SET status=?,receipt_json=?,updated_at=? WHERE id=? AND status=?')
+      .run(accepted ? 'approved' : 'rejected',json(generationGrant ? {generationGrant} : row.receipt),now(),id,row.status)
     if (!decided.changes) throw studioError('APPROVAL_CONFLICT','确认已变化或已被处理。',409)
     this.event(projectId,'approval.changed',{ approval: this.approval(projectId,id) })
     return this.approval(projectId,id)

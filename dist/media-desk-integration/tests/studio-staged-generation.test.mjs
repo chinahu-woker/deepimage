@@ -339,6 +339,29 @@ test('batched keyframe -> video shots stage cleanly without empty-reference erro
   assert.equal(finalRun.error, null)
 })
 
+test('allow all sends the keyframe and its dependent video once without another confirmation', async (t) => {
+  let f
+  f = await createStagedFixture(t, async function* () {
+    yield* toolCall('studio_generate', { shots: [
+      { nodeId: 'keyframe', modelId: f.imageProvider.id },
+      { nodeId: 'mv-video', modelId: f.videoProvider.id }
+    ] })
+  })
+  f.setDelayLiveSync(true)
+  f.service.repository.setGenerationPermission('P', 'main', '1', true)
+
+  const turn = await f.runTurn('auto-mv', '生成 15 秒复古拼贴 MV')
+  assert.match(turn.reply, /全部允许/)
+  while (f.service.generations.size) await Promise.all([...f.service.generations.values()])
+
+  assert.deepEqual(f.prepareCalls, ['keyframe', 'mv-video'])
+  assert.deepEqual(f.service.repository.approvals('P'), [])
+  assert.deepEqual(f.workspace.listJobs('P').map(job => [job.kind, job.status]).sort(), [
+    ['image', 'completed'], ['video', 'completed']
+  ])
+  assert.equal(f.service.repository.getRun('auto-mv').status, 'completed')
+})
+
 test('calling studio_generate on downstream video alone reports missing upstream node so model self-repairs in next round', async (t) => {
   let round = 0
   let f

@@ -251,6 +251,21 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       else if(['needs_attention','queued'].includes(job.status))studio.motion.launch(job)
       json(res,200,{job:studio.motion.get(id,jobId)})
     }
+    else if(method==='POST' && action==='generation-permission') {
+      const {threadId='main',enabled,accountId}=await readBody(req)
+      if(typeof enabled!=='boolean' || (threadId!=='main' && !project.item.chatThreads?.some(thread=>thread.id===threadId)))
+        throw studioError('INVALID_PERMISSION','请选择当前项目中要更新权限的对话。',422)
+      const account=String(desk.activeCatalog?.()?.id || '')
+      if(accountId!==account)throw studioError('ACCOUNT_CHANGED','计费账号已切换，请刷新对话后重新选择权限。',409)
+      repository.setGenerationPermission(id,threadId,account,enabled)
+      json(res,200,{threadId,enabled})
+      if(enabled)void (async()=>{
+        const runIds=new Set(repository.approvals(id).filter(row=>row.threadId===threadId && row.status==='pending').map(row=>row.runId))
+        for(const runId of runIds) {
+          if(repository.getRun(runId)?.status==='awaiting_approval')await studio.autoApproveGenerations(id,runId)
+        }
+      })().catch(error=>console.error('自动允许生成失败：',error.message))
+    }
     else if(method==='POST' && action==='approvals/batch')json(res,200,await decideApprovalBatch(studio,id,await readBody(req)))
     else if (method === 'GET' && action === 'approvals') json(res,200,{approvals:repository.approvals(id)})
     else if (method === 'GET' && /^approvals\/[^/]+$/.test(action)) {

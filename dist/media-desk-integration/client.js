@@ -554,8 +554,22 @@ window.__ModuleLoader__.load({
       const notices = React.useSyncExternalStore(subscribeOperationNotices, () => operationNotices, () => operationNotices)
       React.useEffect(watchPluginUpdates, [])
       const login = notices.login?.dismissed ? null : notices.login
-      if (!login && !notices.mobile && !notices.error && !notices.update && !notices.updateResult && !notices.tasks && !notices.restart) return null
-      return h(React.Fragment, null, notices.restart && h(UpdateRestartPrompt, { key: notices.restart.version, update: notices.restart }), createPortal(h('aside', { className: 'dop-notices', 'aria-label': 'deepOperation 通知' },
+      const entries = [['login', login], ['mobile', notices.mobile], ['error', notices.error], ['update', notices.update], ['updateResult', notices.updateResult], ['tasks', notices.tasks]].filter(([, notice]) => notice)
+      const dismissNotice = React.useCallback((kind, notice) => {
+        if (operationNotices[kind] !== notice) return
+        if (kind === 'tasks' && notice.onDismiss) {
+          void Promise.resolve(notice.onDismiss()).then(() => { if (operationNotices.tasks === notice) setOperationNotice(kind, null) }).catch(error => notifyOperationError('通知未标记已读', error.message))
+          return
+        }
+        setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
+      }, [])
+      React.useEffect(() => {
+        if (!entries.length) return undefined
+        const timers = entries.map(([kind, notice]) => setTimeout(() => dismissNotice(kind, notice), 10_000))
+        return () => { for (const timer of timers) clearTimeout(timer) }
+      }, [login, notices.mobile, notices.error, notices.update, notices.updateResult, notices.tasks, dismissNotice])
+      if (!entries.length && !notices.restart) return null
+      return h(React.Fragment, null, notices.restart && h(UpdateRestartPrompt, { key: notices.restart.version, update: notices.restart }), entries.length > 0 && createPortal(h('aside', { className: 'dop-notices', 'aria-label': 'deepOperation 通知' },
         h('style', null, `
           .dop-notices{position:fixed;z-index:100;inset-inline-end:16px;inset-block-start:64px;display:grid;gap:8px;width:min(360px,calc(100% - 32px));max-height:calc(100dvh - 80px);overflow:auto;pointer-events:none;font:var(--dsw-font-s-14,14px/22px sans-serif);color:var(--dsw-alias-label-primary,#151820)}
           .dop-notice{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;padding:12px 14px;pointer-events:auto;border:1px solid var(--dsw-alias-border-l3,#d9dce3);border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:var(--dsw-elevation-soft,0 4px 16px #0002)}
@@ -568,11 +582,8 @@ window.__ModuleLoader__.load({
           .dop-notice-action:hover,.dop-notice-action:active{background:var(--dsw-alias-button-primary-hover,#303236)}
           .dop-notice button:focus-visible{outline:2px solid var(--dsw-alias-link,#4263d9);outline-offset:2px}
         `),
-        ...[['login', login], ['mobile', notices.mobile], ['error', notices.error], ['update', notices.update], ['updateResult', notices.updateResult], ['tasks',notices.tasks]].filter(([, notice]) => notice).map(([kind, notice]) => {
-          const dismiss = () => {
-            if(kind==='tasks' && notice.onDismiss){void Promise.resolve(notice.onDismiss()).then(()=>{if(operationNotices.tasks===notice)setOperationNotice(kind,null)}).catch(error=>notifyOperationError('通知未标记已读',error.message));return}
-            setOperationNotice(kind, kind === 'login' ? { ...notice, dismissed: true } : null)
-          }
+        ...entries.map(([kind, notice]) => {
+          const dismiss = () => dismissNotice(kind, notice)
           const action = kind === 'login' && openPluginGateway ? { run: openPluginGateway, label: notice.accountId && !notice.signedOut ? '重新登录' : '前往登录' }
             : notice.action || ((kind === 'update' || kind === 'updateResult') && openPluginUpdates ? { run: openPluginUpdates, label: '查看更新' } : null)
           return h('section', { key: kind, className: 'dop-notice', 'aria-label': notice.title },

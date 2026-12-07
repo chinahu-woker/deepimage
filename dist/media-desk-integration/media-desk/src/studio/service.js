@@ -1,8 +1,8 @@
 import { studioAgentContext } from './agent-context.js'
 import { StudioContentLibrary } from './content-library.js'
 import { StudioCreativeDirector } from './creative-director.js'
-import { prepareModelAlternative, assertModelCandidate, assertNoUnresolvedGeneration, analysisRequestIdentity } from './model-alternatives.js'
-import { continuationAllowed,queueVideoAssembly } from './auto-continuation.js'
+import { prepareModelAlternative, assertModelCandidate, assertNoUnresolvedGeneration, analysisRequestIdentity, uncertainGeneration, requireUncertainGeneration } from './model-alternatives.js'
+import { continuationAllowed,queueVideoAssembly,queueGenerationRecovery } from './auto-continuation.js'
 import { activeGenerationNodeIds, hasEdgeOutput, partitionGenerationShots } from './generation-dependencies.js'
 import {abandonFailedCanvasTasks} from './canvas-task-queue.js'
 import {StudioGenerationDelivery} from './generation-delivery.js'
@@ -34,6 +34,8 @@ import { repairStudioMedia } from './media-repair.js'
 import { conversationVideo,digestVideo,visionRoute } from '../local-video.js'
 import { measureReference } from '../reference-duration.js'
 
+const missingGenerationReceipt = '原提交未留下可查询的服务商任务编号，现有产物已保留。'
+
 export class StudioService {
   get canvasFiles(){return this._canvasFiles}
   set canvasFiles(files){this._canvasFiles=files;this.deliveries?.attach(files)}
@@ -42,6 +44,7 @@ export class StudioService {
     this.repository = new StudioRepository(this.workspace)
     this.runtime = new StudioAgentRuntime(ctx,this.repository,this)
     this.generations = new Map()
+    this.imageQueues = new Map()
     this.generationControllers=new Map()
     this.canvasApi = new StudioCanvasApi(this)
     this.deliveries=new StudioGenerationDelivery(this)
@@ -56,7 +59,9 @@ export class StudioService {
       this.workspace.db.prepare('UPDATE studio_model_epoch SET epoch=? WHERE id=1').run(this.modelConfigurationEpoch)
     })
     this.canvasLanguage=new StudioCanvasLanguage(this)
-    this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_native_requests(task_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT)')
+    this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_native_requests(task_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT,replaces_job_id TEXT)')
+    if(!this.workspace.db.prepare("SELECT name FROM pragma_table_info('studio_native_requests') WHERE name='replaces_job_id'").get())
+      this.workspace.db.exec('ALTER TABLE studio_native_requests ADD COLUMN replaces_job_id TEXT')
     this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_document_nodes(document_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,canvas_id TEXT NOT NULL,node_id TEXT NOT NULL)')
     this.objects=new StudioObjects(this)
     this.web=new StudioWebDocuments(this)
@@ -75,11 +80,22 @@ export class StudioService {
     const timelines=this.canvasFiles ? await this.timelines.list(projectId) : []
     const resources=this.objects.sync(projectId,{timelines})
     const jobs=this.workspace.listJobs(projectId),artifacts={}
+    const endings = new Map(this.workspace.db.prepare(`SELECT payload_json->>'$.jobId' AS jobId,
+      CASE WHEN type='generation.completed' THEN 'completed' ELSE payload_json->>'$.status' END AS status,
+      MIN(created_at) AS endedAt FROM studio_events
+      WHERE project_id=? AND type IN ('generation.completed','generation.failed') GROUP BY jobId,status`).all(projectId)
+      .map(row=>[`${row.jobId}/${row.status}`,row.endedAt]))
+    for (const job of jobs) {
+      const endedAt = endings.get(`${job.id}/${job.status}`)
+      if (endedAt) job.endedAt = endedAt
+    }
     for(const job of jobs)if(job.outputAssetId && job.status === 'completed' && job.request.runId) {
       const ref=resources.find(row=>row.assetId === job.outputAssetId)
       if(ref)(artifacts[job.request.runId] ||= []).push(ref)
     }
-    return {project:this.workspace.getProject(projectId),item,documents:this.repository.documents(projectId),runs:this.repository.listRuns(projectId),approvals:this.repository.approvals(projectId),
+    const generationPermissionAccount=String(this.desk.activeCatalog?.()?.id || '')
+    return {project:this.workspace.getProject(projectId),item,documents:this.repository.documents(projectId),runs:this.repository.listRuns(projectId),approvals:this.repository.approvals(projectId,{history:true}),
+      generationPermissionAccount,generationPermissions:Object.keys(this.repository.generationPermissions(projectId,generationPermissionAccount)),
       assets:this.workspace.listAssets(projectId),resources,artifacts,compositions:this.objects.compositions(projectId),webDocuments:this.web.list(projectId),delegations:this.team.list(projectId),jobs,workflowJobs:item.workflowRuns || [],timelines,motionJobs:this.motion.list(projectId)}
   }
 
@@ -131,6 +147,40 @@ export class StudioService {
 
   async configuration(){return fingerprint({settings:await this.desk.settings.readRaw(),catalog:this.desk.activeCatalog?.(),routes:this.desk.generationConfigurationRevision?.()})}
 
+  async autoApproveGenerations(projectId,runId) {
+    const result={started:0,errors:[]}
+    if(this.runtime.closed)return result
+    const run=this.repository.getRun(runId)
+    const account=String(this.desk.activeCatalog?.()?.id || '')
+    const grant=run && this.repository.generationPermissions(projectId,account)[run.threadId]
+    const allowed=()=>{
+      const current=this.repository.getRun(runId)
+      return current && current.status!=='cancelled' && !this.runtime.cancelledAncestor(current) &&
+        (!current.input.internal && this.runtime.active.has(runId) || this.canAutoContinue({projectId,continuationRootId:runId}))
+    }
+    if(!grant || run.projectId!==projectId || run.input.assemblyOnly || !allowed())return result
+    const candidates=this.repository.approvals(projectId).filter(row=>row.status==='pending' && row.runId===runId &&
+      row.binding.accountId===account && row.binding.origin!=='canvas' &&
+      ['native-generation','node-generation'].includes(row.binding.type) && !row.binding.replacesJobId)
+    for(const row of candidates) {
+      if(this.runtime.closed || this.repository.approval(projectId,row.id)?.status!=='pending' ||
+          this.repository.generationPermissions(projectId,account)[run.threadId]!==grant ||
+          !allowed())continue
+      this.repository.decideApproval(projectId,row.id,true,{generationGrant:grant})
+      try {await this.executeApproval(projectId,row.id);result.started++}
+      catch(error) {result.errors.push(error.message)}
+    }
+    return result
+  }
+
+  assertGenerationPermission(approval) {
+    const grant=approval?.receipt?.generationGrant
+    if(!grant)return
+    const account=String(this.desk.activeCatalog?.()?.id || '')
+    if(approval.binding.accountId !== account || this.repository.generationPermissions(approval.projectId,account)[approval.threadId]!==grant)
+      throw studioError('GENERATION_PERMISSION_REVOKED','自动允许已关闭。本次请求尚未提交，可在对话中确认。',409,{definiteRejection:true})
+  }
+
   async executionState(projectId,runId) {
     const state=await this.legacy.read(),item=state.items.find(row=>row.id === projectId)
     const native=this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE project_id=? AND json_extract(request_json,'$.runId')=?").all(projectId,runId).map(row=>this.workspace.getJob(row.id))
@@ -145,7 +195,7 @@ export class StudioService {
       }
       return false
     }
-    const effective=native.filter(job=>!replaced(job))
+    const effective=native.filter(job=>!job.request.replacedByJobId && !replaced(job))
     const jobs=[...effective,...(item?.workflowRuns || []).filter(row=>row.studioRunId === runId),...this.motion.list(projectId).filter(row=>row.runId === runId)]
     return {failed:jobs.filter(row=>['failed','unknown','needs_attention','cancelled'].includes(row.status)),pending:this.deliveries.pending(native.map(row=>row.id)) || jobs.some(row=>['awaiting_approval','submitting','processing','waiting','queued','running','rendering','repairing','checking'].includes(row.status))}
   }
@@ -155,8 +205,12 @@ export class StudioService {
     catch(error) {
       const approval=this.repository.approval(projectId,approvalId)
       if(approval?.status === 'approved') {
+        if(error.code==='GENERATION_PERMISSION_REVOKED') {
+          this.repository.settleApproval(projectId,approvalId,null,'pending')
+          throw error
+        }
         const stale=error.code === 'APPROVAL_STALE'
-        this.repository.settleApproval(projectId,approvalId,{error:{code:error.code,message:error.message}},stale ? 'stale' : 'approved')
+        this.repository.settleApproval(projectId,approvalId,{...approval.receipt,error:{code:error.code,message:error.message}},stale ? 'stale' : 'approved')
         if(stale && approval.binding.nativeInput) {
           const job=this.canvasApi.job(projectId,approval.binding.nativeInput.taskId)
           if(job?.status === 'awaiting_approval')this.workspace.updateJob(job.id,{status:'failed',error:error.message})
@@ -171,6 +225,7 @@ export class StudioService {
     const approval=this.repository.approval(projectId,approvalId)
     if(!approval)throw studioError('APPROVAL_NOT_FOUND','找不到当前项目的确认记录。',404)
     if(approval.status !== 'approved')return {approval,replayed:true}
+    if(approval.receipt?.generationGrant)this.assertGenerationPermission(approval)
     const parent=approval.runId && this.repository.getRun(approval.runId)
     if(parent?.status === 'cancelled')throw studioError('RUN_STOPPED','原任务已停止，未执行新的收费操作。',409)
     const type=approval.binding.type
@@ -214,10 +269,19 @@ export class StudioService {
     const run=this.repository.getRun(runId)
     if(!run || run.status === 'cancelled' || this.runtime.closed)return
     const tasks=await this.executionState(projectId,runId)
-    if(tasks.failed.length)return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'TASKS_INCOMPLETE',message:tasks.failed.map(job=>job.error || `${job.name || job.kind || '任务'}尚未完成`).join('；')},checkpoint:{...run.checkpoint,...checkpoint,deferredGenerations:[]}})
+    if(tasks.failed.length) {
+      const retryable=tasks.failed.some(job=>job.status==='unknown' && job.request?.dispatchStarted &&
+        !job.request.providerTaskId && !job.request.cancelRequested && !job.outputAssetId)
+      return this.repository.updateRun(runId,{status:'needs_attention',
+        error:{code:'TASKS_INCOMPLETE',message:tasks.failed.map(job=>job.error || `${job.name || job.kind || '任务'}尚未完成`).join('；')},
+        checkpoint:{...run.checkpoint,...checkpoint,...(!retryable && {deferredGenerations:[]})}})
+    }
     const approvals=this.repository.approvals(projectId).filter(row=>row.runId === runId)
     if(approvals.some(row=>row.status === 'unknown'))return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'SUBMISSION_UNCERTAIN',message:'请先核对原收费操作的回执，不重复提交。'}})
     if (approvals.some(row=>row.status === 'pending')) {
+      const automatic=await this.autoApproveGenerations(projectId,runId)
+      if(automatic.started && !this.repository.approvals(projectId).some(row=>row.runId===runId && row.status==='pending'))
+        return this.repository.getRun(runId)
       return this.repository.updateRun(runId,{status:'awaiting_approval',error:null})
     }
     const followup=checkpoint.followupRunId && this.repository.getRun(checkpoint.followupRunId)
@@ -228,7 +292,10 @@ export class StudioService {
     if(approved.length || approvals.some(row=>row.status === 'submitting') || tasks.pending)return this.repository.updateRun(runId,{status:'awaiting_generation',error:null})
     if ((run.checkpoint?.deferredGenerations || []).length) {
       const advanced=await this.advanceDeferredGenerations(projectId,runId,checkpoint)
-      if(advanced)return advanced
+      if(advanced) {
+        if(advanced.status==='awaiting_approval')await this.autoApproveGenerations(projectId,runId)
+        return this.repository.getRun(runId)
+      }
     }
     const refreshed=this.repository.getRun(runId) || run
     if (refreshed.checkpoint?.generationIssues?.length) return this.repository.updateRun(runId,{status:'needs_attention',error:{code:'GENERATION_PREPARATION_FAILED',message:refreshed.checkpoint.generationIssues.map(row=>row.message).join('；')}})
@@ -472,9 +539,17 @@ export class StudioService {
     }
   }
 
-  async readCanvas(projectId,canvasId,signal,connectionId) {
-    const target=await this.desk.toonflow.canvasTarget(projectId,canvasId,signal,connectionId)
-    const {details}=await this.desk.toonflow.call('studio:read',{},target,{signal})
+  async readCanvas(projectId,canvasId,signal,connectionId,recovery=false) {
+    const canvas=this.desk.toonflow
+    let target
+    try {target=await canvas.canvasTarget(projectId,canvasId,recovery ? undefined : signal,connectionId)}
+    catch(error) {
+      if(!recovery || !canvasId || !['CANVAS_UNAVAILABLE','CANVAS_CHANGED'].includes(error.code))throw error
+      const current=await canvas.canvasTarget(projectId,undefined,signal,connectionId)
+      await canvas.call('switchCanvas',{canvasId},current,{signal})
+      target=await canvas.canvasTarget(projectId,canvasId,signal,current.connectionId)
+    }
+    const {details}=await canvas.call('studio:read',{},target,{signal})
     if(details?.canvasId !== target.canvasId)throw studioError('CANVAS_CHANGED','读取期间画布已切换，请回到原画布后重试。',409)
     return this.persistCanvasRevision(projectId,details)
   }
@@ -617,7 +692,7 @@ export class StudioService {
     return result
   }
 
-  async repair(projectId,{documentId,baseRevision,action = 'layout',assetId,jobId},signal) {
+  async repair(projectId,{documentId,baseRevision,action = 'layout',assetId,jobId,nodeIds,threadId},signal) {
     signal?.throwIfAborted()
     if (action === 'layout') {
       const doc = this.repository.document(projectId,documentId)
@@ -634,10 +709,31 @@ export class StudioService {
       return {...result,inspection:await this.inspect(projectId,{documentId},signal)}
     }
     if (action === 'recover_jobs') {
-      await this.recoverGenerations(projectId)
-      await this.desk.video.recoverAll()
-      await this.desk.workflows?.recover?.()
-      return {status:'reconciled',jobs:this.workspace.listJobs(projectId)}
+      await this.recoverGenerations(projectId,{nodeIds,threadId})
+      if(!threadId && !nodeIds) {
+        await this.desk.video.recoverAll()
+        await this.desk.workflows?.recover?.()
+      }
+      const jobs=this.workspace.listJobs(projectId).filter(job=>
+        (!threadId || job.request.runId && this.repository.ownsThreadRun(projectId,threadId,job.request.runId)) &&
+        (!nodeIds || nodeIds.includes(job.request.nativeInput?.nodeId || job.nodeId)))
+      return {status:'reconciled',jobs:jobs.map(job=>({jobId:job.id,nodeId:job.request.nativeInput?.nodeId || job.nodeId,
+        status:job.status,approvalId:job.request.approvalId,assetId:job.outputAssetId,modelId:job.modelId,error:job.error,
+        providerTaskId:job.request.providerTaskId,replacedByJobId:job.request.replacedByJobId,
+        ...(job.status==='unknown' && !job.request.providerTaskId && !job.request.replacedByJobId && {nextAction:'prepare_replacement_approval'})}))}
+    }
+    if(action==='stop_waiting') {
+      if(!threadId || !nodeIds?.length)throw studioError('TASK_SCOPE','请指定当前对话中要停止追踪的镜头。',422)
+      return this.workspace.transaction(()=>{
+        const jobs=this.workspace.listJobs(projectId).filter(job=>job.status==='unknown' && !job.request.providerTaskId &&
+          !job.outputAssetId && !job.request.cancelRequested && job.request.runId && job.request.approvalId &&
+          nodeIds.includes(job.request.nativeInput?.nodeId || job.nodeId) && this.repository.ownsThreadRun(projectId,threadId,job.request.runId))
+        for(const job of jobs) {
+          this.workspace.updateJob(job.id,{request:{...job.request,cancelRequested:true,stoppedTracking:true}})
+          this.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,error:job.error,outcome:'unknown',stoppedTracking:true},'cancelled')
+        }
+        return {status:'stopped_tracking',jobIds:jobs.map(job=>job.id)}
+      })
     }
     if(['reindex_assets','transcode_media'].includes(action))return repairStudioMedia(this,projectId,{action,assetId},signal)
     if(action === 'clear_render_cache') {
@@ -666,9 +762,20 @@ export class StudioService {
     return {asset,documentId,revision:doc.revision}
   }
 
+  conversationGeneration(projectId,threadId,approvalId) {
+    const approval=this.repository.approval(projectId,approvalId)
+    const binding=approval?.binding
+    const job=binding?.nativeInput ? this.canvasApi.job(projectId,binding.nativeInput.taskId)
+      : binding?.type==='node-generation' && this.workspace.generationJobsForNode(projectId,binding.nodeId).find(row=>row.request.approvalId===approvalId)
+    if(!job || !approval.runId || job.request.approvalId!==approvalId || binding.origin==='canvas' ||
+        !this.repository.ownsThreadRun(projectId,threadId,approval.runId))
+      throw studioError('TASK_SCOPE','找不到当前对话的原生成任务。',404)
+    return job
+  }
+
   async generate(projectId,input) {
     const run=input.runId && this.repository.getRun(input.runId),plan=run && this.director?.forRun(projectId,run.id)
-    const graph=plan ? await this.readCanvas(projectId,input.canvasId,undefined,input.connectionId) : null
+    const graph=plan ? await this.readCanvas(projectId,input.canvasId,undefined,input.connectionId,Boolean(run.input.recoveryApprovalId)) : null
     const preflight=plan ? await this.director.assertGeneration(projectId,[{nodeId:input.nodeId,modelId:input.modelId}],{runId:run.id,input:run.input},graph) : null
     const approval=await StudioService.prototype.prepareGeneration.call(this,projectId,input)
     return preflight ? this.director.bindApproval(projectId,approval,preflight) : approval
@@ -676,25 +783,35 @@ export class StudioService {
 
   async prepareGeneration(projectId,input) {
     await this.project(projectId)
+    const run=input.runId && this.repository.getRun(input.runId)
+    const recoveryTask=run?.input.recoveryApprovalId && this.conversationGeneration(projectId,run.threadId,run.input.recoveryApprovalId)
+    const recoveryTarget=recoveryTask?.request.nativeInput
+    if(recoveryTask && ((recoveryTarget?.nodeId || recoveryTask.nodeId) !== input.nodeId || recoveryTarget && recoveryTarget.canvasPath !== input.canvasId))
+      throw studioError('TASK_SCOPE','本次恢复仅处理对话卡片绑定的原生成节点。',409)
+    if(recoveryTask && (recoveryTask.request.replacedByJobId || recoveryTask.outputAssetId || recoveryTask.request.providerTaskId || recoveryTask.status !== 'unknown'))
+      throw studioError('TASK_STATE_CHANGED','原任务已有新状态，请复用已有产物或继续追踪原任务。',409)
     const node = this.workspace.getNode(input.nodeId)
     if(!node) {
-      const graph=await this.readCanvas(projectId,input.canvasId,undefined,input.connectionId)
+      const graph=await this.readCanvas(projectId,input.canvasId,undefined,input.connectionId,Boolean(recoveryTask))
       const native=graph.nodes.find(row => row.id === input.nodeId)
       const kind={'remote-imageGenerationNode':'image','remote-videoGenerationNode':'video','remote-audioGenerationNode':'audio'}[native?.type]
       if(!native || !kind)throw studioError('NODE_NOT_FOUND','请选择当前画布的媒体生成节点。',404)
       const previous=native.data?.mediaTask
       const stored=previous?.taskId && this.canvasApi.job(projectId,previous.taskId)
+      const replacement=input.runId ? uncertainGeneration(this,projectId,input.runId,native.id,graph.canvasId,recoveryTask?.id) : null
       const settledTaskId=stored && ['failed','cancelled'].includes(stored.status) ? previous.taskId : undefined
-      assertNoUnresolvedGeneration(this,projectId,native.id)
-      if(!settledTaskId && previous && !['failed','cancelled'].includes(previous.state) && (previous.state !== 'succeeded' || !previous.applied))throw studioError('TASK_UNRESOLVED','此节点已有未决任务，请先核对原任务，不重复提交。',409)
+      const replacementTaskId=stored?.id === replacement?.id && replacement ? previous.taskId : undefined
+      assertNoUnresolvedGeneration(this,projectId,native.id,undefined,replacement)
+      if(!settledTaskId && !replacementTaskId && previous && !['failed','cancelled'].includes(previous.state) && (previous.state !== 'succeeded' || !previous.applied))throw studioError('TASK_UNRESOLVED','此节点已有未决任务，请先核对原任务，不重复提交。',409)
       const adapter={image:this.desk.imageAdapter,video:this.desk.video.adapter,audio:this.desk.audioAdapter}[kind]
       const model=(await adapter.list()).find(row => row.id === input.modelId || mediaModelId(kind,row.id) === input.modelId)
       if(!model || model.unavailableReason)throw studioError('MODEL_UNAVAILABLE','请从当前账号选择可用模型。',409)
       assertModelCandidate(this,input.runId,kind,model.id)
       const taskId=randomUUID(),modelKey=JSON.stringify(['deepoperation',mediaModelId(kind,model.id)])
-      this.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,projectId,input.runId || null)
+      this.workspace.db.prepare('INSERT INTO studio_native_requests(task_id,project_id,run_id,replaces_job_id) VALUES(?,?,?,?)')
+        .run(taskId,projectId,input.runId || null,replacement?.id || null)
       const target=await this.desk.toonflow.canvasTarget(projectId,graph.canvasId,undefined,input.connectionId)
-      const {details}=await this.desk.toonflow.call('studio:prepare-generation',{nodeId:native.id,model:modelKey,source:generationSource(graph,native.id),requestId:taskId,settledTaskId},target)
+      const {details}=await this.desk.toonflow.call('studio:prepare-generation',{nodeId:native.id,model:modelKey,source:generationSource(graph,native.id),requestId:taskId,settledTaskId,replacementTaskId},target)
       if(details?.status === 'failed')throw studioError('GENERATION_PREPARATION_FAILED',details.error || '节点参数未通过检查。',422)
       // The same node implementation used by manual generation prepares the
       // exact model, mask, frame roles and references, then waits for approval.
@@ -718,9 +835,11 @@ export class StudioService {
     assertModelCandidate(this,input.runId,kind,model.id)
     const prompt = String(node.data?.prompt || node.data?.text || '').trim()
     if (!prompt) throw studioError('INVALID_ARGUMENT','请先填写生成提示词。')
-    assertNoUnresolvedGeneration(this,projectId,node.id)
+    const replacement=input.runId ? uncertainGeneration(this,projectId,input.runId,node.id,undefined,recoveryTask?.id) : null
+    assertNoUnresolvedGeneration(this,projectId,node.id,undefined,replacement)
     const binding = {configuration:await this.configuration(),type:'node-generation',nodeId:node.id,kind,modelId:model.id,accountId:String(this.desk.activeCatalog?.()?.id || ''),
-      prompt,ratio:node.data.ratio || '16:9',imageSize:node.data.size,seconds:Number(node.data.seconds) || 5,inputRevision:fingerprint(node.data),upstream:this.desk.canvasEngine.resolveNodeInputs(projectId,node.id)}
+      prompt,ratio:node.data.ratio || '16:9',imageSize:node.data.size,seconds:Number(node.data.seconds) || 5,inputRevision:fingerprint(node.data),upstream:this.desk.canvasEngine.resolveNodeInputs(projectId,node.id),
+      ...(replacement && {replacesJobId:replacement.id})}
     let quote = {known:false,label:'以当前模型服务报价为准'}
     if (adapter.estimate && kind === 'video') quote = await adapter.estimate(model.id,{duration:binding.seconds,ratio:binding.ratio}).catch(() => quote)
     return this.repository.requestApproval(projectId,{runId:input.runId,binding,reason:`生成「${node.label}」将提交一次 ${model.label || model.id} 请求。`,quote})
@@ -730,33 +849,61 @@ export class StudioService {
     const approval = this.repository.approval(projectId,approvalId)
     if (!approval || approval.binding.type !== 'node-generation') throw studioError('APPROVAL_REQUIRED','找不到生成确认。',409)
     const existing = this.workspace.listJobs(projectId).find(row => row.request?.approvalId === approvalId)
-    if (existing) return {job:existing}
+    if (existing && existing.status!=='awaiting_approval') return {job:existing}
     const {binding} = approval
     const node = this.workspace.getNode(binding.nodeId)
     if (!node || node.projectId !== projectId || fingerprint(node.data) !== binding.inputRevision ||
         fingerprint(this.desk.canvasEngine.resolveNodeInputs(projectId,node.id)) !== fingerprint(binding.upstream) ||
         String(this.desk.activeCatalog?.()?.id || '') !== binding.accountId)
       throw studioError('APPROVAL_STALE','生成节点或账号已变化，请重新确认。',409)
-    assertNoUnresolvedGeneration(this,projectId,node.id,approvalId)
-    this.repository.claimApproval(projectId,approvalId,binding)
-    const job = this.workspace.createJob(projectId,{nodeId:node.id,kind:binding.kind,providerId:binding.modelId,modelId:binding.modelId,status:'submitting',request:{...binding,approvalId,runId:approval.runId}})
+    const image = binding.kind === 'image'
+    const job = this.workspace.transaction(() => {
+      const replacement=binding.replacesJobId && requireUncertainGeneration(this,projectId,approval.runId,node.id,undefined,binding.replacesJobId)
+      assertNoUnresolvedGeneration(this,projectId,node.id,approvalId,replacement)
+      this.repository.claimApproval(projectId,approvalId,binding)
+      if(existing)return this.workspace.updateJob(existing.id,{status:image ? 'queued' : 'submitting',error:null})
+      return this.workspace.createJob(projectId,{nodeId:node.id,kind:binding.kind,providerId:binding.modelId,modelId:binding.modelId,
+        status:image ? 'queued' : 'submitting',request:{...binding,approvalId,runId:approval.runId,...(image && {dispatchStarted:false})}})
+    })
     if(approval.runId && this.repository.getRun(approval.runId)?.status !== 'cancelled')this.repository.updateRun(approval.runId,{status:'awaiting_generation'})
-    const task = this.performGeneration(projectId,job,binding)
-    this.generations.set(job.id,task)
-    void task.finally(() => this.generations.delete(job.id)).catch(() => {})
+    this.launchGeneration(projectId,job,binding)
     return {job}
+  }
+
+  launchGeneration(projectId, job, binding) {
+    if (this.generations.has(job.id)) return this.generations.get(job.id)
+    const key = binding.kind === 'image' ? JSON.stringify([binding.accountId, binding.modelId]) : null
+    const previous = key && this.imageQueues.get(key)
+    const task = key ? (previous || Promise.resolve()).catch(() => {}).then(() => this.performGeneration(projectId,job,binding))
+      : this.performGeneration(projectId,job,binding)
+    if (key) this.imageQueues.set(key,task)
+    this.generations.set(job.id,task)
+    void task.finally(() => {
+      this.generations.delete(job.id)
+      if (key && this.imageQueues.get(key) === task) this.imageQueues.delete(key)
+      queueGenerationRecovery(this,projectId,job.request.runId)
+    }).catch(() => {})
+    return task
   }
 
   async assertGenerationRequest(job) {
     if(this.runtime.closed)throw Object.assign(studioError('RUNTIME_CLOSING','工作台正在关闭，未提交新的收费请求。',409),{definiteRejection:true})
     const current=this.workspace.getJob(job.id)
     if(!current || current.status === 'cancelled' || current.request.cancelRequested)throw Object.assign(studioError('RUN_STOPPED','生成已停止，未提交新的收费请求。',409),{definiteRejection:true})
+    if(job.request.approvalId)this.assertGenerationPermission(this.repository.approval(job.projectId,job.request.approvalId))
     if(job.request.runId)this.runtime.beforePaidRequest({runId:job.request.runId,approvalId:job.request.approvalId})
     if(job.request.configuration)await this.checkConfiguration(job.request)
     if(job.request.nativeInput && job.request.sourceRevision !== await this.canvasApi.sourceSnapshot(job.projectId,job.request.nativeInput))throw Object.assign(studioError('APPROVAL_STALE','节点输入或参考连线已变化，未提交新的收费请求。',409),{definiteRejection:true})
+    if (job.kind === 'image' && job.request.type === 'node-generation') {
+      const node = this.workspace.getNode(job.nodeId)
+      const upstream = node && this.desk.canvasEngine.resolveNodeInputs(job.projectId,node.id)
+      if (!node || node.projectId !== job.projectId || fingerprint(node.data) !== job.request.inputRevision || fingerprint(upstream) !== fingerprint(job.request.upstream))
+        throw studioError('APPROVAL_STALE','排队期间节点或参考图已变化，本次请求未发出。',409,{definiteRejection:true})
+    }
     if(this.runtime.closed || this.workspace.getJob(job.id)?.request.cancelRequested)throw Object.assign(studioError('RUN_STOPPED','任务已停止，未提交新的收费请求。',409),{definiteRejection:true})
     if(job.request.runId)this.runtime.beforePaidRequest({runId:job.request.runId,approvalId:job.request.approvalId})
     if(job.request.accountId !== undefined && String(this.desk.activeCatalog?.()?.id || '') !== job.request.accountId)throw Object.assign(studioError('ACCOUNT_CHANGED','账号已变化，未提交新的生成请求。',409),{definiteRejection:true})
+    if(job.request.approvalId)this.assertGenerationPermission(this.repository.approval(job.projectId,job.request.approvalId))
   }
 
   async beforeGenerationRequest(job) {
@@ -764,8 +911,25 @@ export class StudioService {
     this.director?.assertApprovedPlan(job)
     this.workspace.transaction(()=>{
       const latest=this.workspace.getJob(job.id)
+      if(latest.request.approvalId)this.assertGenerationPermission(this.repository.approval(job.projectId,latest.request.approvalId))
       if(latest.request.dispatchStarted && !latest.request.providerTaskId)throw studioError('SUBMISSION_UNCERTAIN','原任务已开始提交，请先核对其结果，不重复提交。',409)
-      this.workspace.updateJob(job.id,{request:{...latest.request,dispatchStarted:true}})
+      if (job.kind === 'image' && job.request.runId) {
+        const unresolved = this.workspace.generationJobsForRun(job.projectId,job.request.runId).find(other =>
+          other.id !== job.id && other.kind === 'image' && other.modelId === job.modelId &&
+          other.id !== latest.request.replacesJobId && !other.request.replacedByJobId && !other.request.stoppedTracking &&
+          other.request.accountId === job.request.accountId && other.status === 'unknown')
+        if (unresolved) throw studioError('IMAGE_BATCH_PAUSED',
+          '同轮该模型已有一张图的提交结果待核对，本张请求未发出、未扣费。可重新准备此节点或选用其他模型。',409,{definiteRejection:true})
+      }
+      if(latest.request.replacesJobId) {
+        const input=latest.request.nativeInput,nodeId=input?.nodeId || latest.nodeId
+        const old=requireUncertainGeneration(this,job.projectId,latest.request.runId,nodeId,input?.canvasPath,latest.request.replacesJobId)
+        assertNoUnresolvedGeneration(this,job.projectId,nodeId,latest.request.approvalId,old)
+        this.workspace.updateJob(old.id,{request:{...old.request,cancelRequested:true,replacedByJobId:job.id}})
+        this.repository.settleApproval(job.projectId,old.request.approvalId,{jobId:old.id,error:old.error,outcome:'unknown',replacementJobId:job.id},'cancelled')
+        this.repository.event(job.projectId,'generation.replaced',{jobId:old.id,replacementJobId:job.id})
+      }
+      this.workspace.updateJob(job.id,{status:'submitting',request:{...latest.request,dispatchStarted:true}})
     })
   }
 
@@ -773,6 +937,7 @@ export class StudioService {
     const controller=new AbortController(),signal=controller.signal
     this.generationControllers.set(job.id,controller)
     try {
+      if (this.runtime.closed) throw studioError('RUNTIME_CLOSING','工作台正在关闭。',409)
       let buffer,ext,src
       const native=binding.nativeInput
       const reference=async (row,kind,role) => {
@@ -862,21 +1027,42 @@ export class StudioService {
       await this.resumeDeferredGenerations(projectId)
       return {asset,job:this.workspace.listJobs(projectId).find(row => row.id === job.id)}
     } catch (error) {
-      const current=this.workspace.listJobs(projectId).find(row => row.id === job.id)
-      const status=this.runtime.closed && current?.outputAssetId ? 'checking' : this.runtime.closed && !current?.request.dispatchStarted && !current?.request.providerTaskId ? 'awaiting_approval' : current?.outputAssetId ? 'needs_attention' : error.definiteRejection || error.terminalFailure ? 'failed' : current?.request?.providerTaskId ? 'waiting' : current?.request?.cancelRequested && !current.request.dispatchStarted ? 'cancelled' : 'unknown'
-      this.workspace.updateJob(job.id,{status,error:error.message})
-      this.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,error:error.message},status === 'awaiting_approval' ? 'approved' : status)
+      const current=this.workspace.getJob(job.id)
+      if(error.code==='GENERATION_PERMISSION_REVOKED' && !current?.request.dispatchStarted && !current?.request.providerTaskId) {
+        this.workspace.transaction(()=>{
+          this.workspace.updateJob(job.id,{status:'awaiting_approval',error:null})
+          this.repository.settleApproval(projectId,job.request.approvalId,null,'pending')
+          const run=job.request.runId && this.repository.getRun(job.request.runId)
+          if(run && run.status!=='cancelled')this.repository.updateRun(run.id,{status:'awaiting_approval',error:null})
+        })
+        return {jobId:job.id,status:'awaiting_approval'}
+      }
+      const unsent = current?.request.dispatchStarted === false && !current.request.providerTaskId
+      const cancelled = !current?.request.dispatchStarted && (current?.request.cancelRequested || error.code === 'RUN_STOPPED')
+      const status=this.runtime.closed && current?.outputAssetId ? 'checking' : cancelled ? 'cancelled' :
+        this.runtime.closed && job.kind === 'image' && unsent ? 'queued' :
+        this.runtime.closed && !current?.request.dispatchStarted && !current?.request.providerTaskId ? 'awaiting_approval' :
+        current?.outputAssetId ? 'needs_attention' : error.definiteRejection || error.terminalFailure || unsent ? 'failed' :
+        current?.request?.providerTaskId ? 'waiting' : 'unknown'
+      const message = error.message
+      if (status === 'queued') return {jobId:job.id,status}
+      this.workspace.transaction(() => {
+        this.workspace.updateJob(job.id,{status,error:message})
+        const prior=status==='awaiting_approval' && job.request.approvalId ? this.repository.approval(projectId,job.request.approvalId)?.receipt : null
+        this.repository.settleApproval(projectId,job.request.approvalId,{...prior,jobId:job.id,error:message},status === 'awaiting_approval' ? 'approved' : status)
+        this.repository.event(projectId,'generation.failed',{jobId:job.id,status,error:error.message,code:error.code,httpStatus:error.httpStatus})
+      })
       if(status==='failed' && job.request.nativeTaskId && this.canvasFiles)await abandonFailedCanvasTasks(this.canvasApi,projectId)
       if(status==='failed')this.deliveries.notice(this.workspace.getJob(job.id),'failed',error.message)
-      this.repository.event(projectId,'generation.failed',{jobId:job.id,status,error:error.message})
       let alternative
       if(status === 'failed') {
         try {alternative=await prepareModelAlternative(this,projectId,job,error)}
         catch(preparationError){this.repository.event(projectId,'generation.alternative_unavailable',{jobId:job.id,error:preparationError.message})}
       }
+      if(alternative)await this.autoApproveGenerations(projectId,alternative.runId)
       const run=job.request.runId && this.repository.getRun(job.request.runId)
-      if(!alternative && run?.status === 'awaiting_generation' && ['failed','unknown','needs_attention'].includes(status))this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'GENERATION_FAILED',message:error.message,jobId:job.id}})
-      return {error:error.message,jobId:job.id,status,...(alternative && {alternativeApprovalId:alternative.id,nextAction:'confirm_alternative_model'})}
+      if(!alternative && run?.status === 'awaiting_generation' && ['failed','unknown','needs_attention'].includes(status))this.repository.updateRun(run.id,{status:'needs_attention',error:{code:error.code || 'GENERATION_FAILED',message,jobId:job.id}})
+      return {error:message,jobId:job.id,status,...(alternative && {alternativeApprovalId:alternative.id,nextAction:'confirm_alternative_model'})}
     } finally {this.generationControllers.delete(job.id)}
   }
 
@@ -889,10 +1075,18 @@ export class StudioService {
     await this.canvasFiles?.stop()
   }
 
-  async recoverGenerations(projectId) {
-    const jobs=this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE status IN ('submitting','processing','waiting','unknown','checking')"+(projectId ? ' AND project_id=?' : '')).all(...(projectId ? [projectId] : [])).map(row=>this.workspace.getJob(row.id))
-    for (const job of jobs) {
+  async recoverGenerations(projectId,{nodeIds,threadId}={}) {
+    const jobs=this.workspace.db.prepare(`SELECT id FROM generation_jobs WHERE
+      (status IN ('submitting','processing','waiting','unknown','checking') OR (status='queued' AND kind='image' AND request_json->>'$.dispatchStarted'=0))
+      ${projectId ? 'AND project_id=?' : ''} ORDER BY rowid`).all(...(projectId ? [projectId] : []))
+    for (const {id} of jobs) {
+      if(this.runtime.closed)return
+      const job = this.workspace.getJob(id)
+      if (!job || !['queued','submitting','processing','waiting','unknown','checking'].includes(job.status)) continue
+      if(job.request.replacedByJobId || job.request.stoppedTracking || nodeIds && !nodeIds.includes(job.request.nativeInput?.nodeId || job.nodeId) ||
+          threadId && (!job.request.runId || !this.repository.ownsThreadRun(job.projectId,threadId,job.request.runId)))continue
       if(!job.outputAssetId && job.request.accountId && job.request.accountId!==String(this.desk.activeCatalog?.()?.id || ''))continue
+      if(this.generations.has(job.id))continue
       if(!job.request.providerTaskId && /returned HTTP (?:400|422)\b/.test(job.error || '') && /buildSubmitRequest failed/.test(job.error)) {
         this.workspace.updateJob(job.id,{status:'failed'})
         this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,error:job.error},'failed')
@@ -900,8 +1094,15 @@ export class StudioService {
         if(job.request.runId)await this.settleRun(job.projectId,job.request.runId)
         continue
       }
-      if(this.generations.has(job.id))continue
-      if(job.request.cancelRequested && !job.request.providerTaskId && !job.outputAssetId)continue
+      // Abandoned ambiguous requests retain their trace for reconciliation,
+      // but must never be re-submitted by recovery.
+      if(job.request.cancelRequested && job.status !== 'unknown' && !job.request.providerTaskId && !job.outputAssetId)continue
+      if (job.kind === 'image' && ['queued','submitting'].includes(job.status) && job.request.dispatchStarted === false &&
+          !job.request.providerTaskId && !job.outputAssetId && job.request.approvalId &&
+          this.repository.approval(job.projectId,job.request.approvalId)?.status === 'submitting') {
+        this.launchGeneration(job.projectId,job,job.request)
+        continue
+      }
       if(job.status === 'checking' && job.outputAssetId) {
         const asset=this.workspace.getAsset(job.outputAssetId)
         try {
@@ -922,17 +1123,31 @@ export class StudioService {
         continue
       }
       if (job.request.providerTaskId) {
-        const task=this.performGeneration(job.projectId,job,job.request)
-        this.generations.set(job.id,task)
-        void task.finally(() => this.generations.delete(job.id))
+        this.launchGeneration(job.projectId,job,job.request)
       } else {
-        const error='原提交未留下服务商任务编号，已停止自动提交。请核对原请求，已有产物已保留。'
-        this.workspace.updateJob(job.id,{status:'unknown',error})
-        this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,error},'unknown')
-        if(job.request.runId)await this.settleRun(job.projectId,job.request.runId)
+        let error = job.error
+        if (!error || error === 'null' || error === missingGenerationReceipt || error.startsWith('原提交未留下服务商任务编号')) {
+          const original = this.workspace.db.prepare(`SELECT payload_json->>'$.error' AS error FROM studio_events
+            WHERE project_id=? AND type='generation.failed' AND payload_json->>'$.jobId'=?
+            AND NULLIF(payload_json->>'$.error','') IS NOT NULL ORDER BY id DESC LIMIT 1`).get(job.projectId,job.id)?.error
+          error = original || missingGenerationReceipt
+        }
+        if (job.kind === 'image' && job.request.nativeTaskId && job.request.dispatchStarted)
+          error=error.replace(/\n请核对服务商的接单和扣费记录。确认未受理后，可在任务队列解除重试限制。$/, '')
+        if (job.status === 'unknown' && job.error === error) continue
+        this.workspace.transaction(() => {
+          this.workspace.updateJob(job.id,{status:'unknown',error})
+          this.repository.settleApproval(job.projectId,job.request.approvalId,{jobId:job.id,error},'unknown')
+        })
+        if(job.request.runId && !job.request.cancelRequested)await this.settleRun(job.projectId,job.request.runId)
       }
     }
-    if(this.canvasFiles) {
+    if(this.canvasFiles && (nodeIds || threadId)) {
+      const matching=job=>(!nodeIds || nodeIds.includes(job.request.nativeInput?.nodeId || job.nodeId)) &&
+        (!threadId || job.request.runId && this.repository.ownsThreadRun(projectId,threadId,job.request.runId))
+      for(const job of this.workspace.listJobs(projectId).filter(matching))
+        if(job.outputAssetId && this.deliveries.pending([job.id]))await this.deliveries.deliver(job)
+    } else if(this.canvasFiles) {
       const state=await this.legacy.read()
       await this.deliveries.recover(state.items.filter(item=>!item.archived && (!projectId || item.id===projectId)).map(item=>item.id))
     }
@@ -943,7 +1158,9 @@ export class StudioService {
     await this.deliveries.recover(ids)
     if(this.runtime.closed)throw studioError('RUNTIME_CLOSING','工作台正在关闭，后台进度已保存。',503)
     const active=[]
-    for(const id of ids)for(const row of this.workspace.db.prepare("SELECT id FROM generation_jobs WHERE project_id=? AND status IN ('submitting','processing','waiting','unknown','checking') AND COALESCE(json_extract(request_json,'$.cancelRequested'),0)=0").all(id)) {
+    for(const id of ids)for(const row of this.workspace.db.prepare(`SELECT id FROM generation_jobs WHERE project_id=?
+      AND (status IN ('submitting','processing','waiting','unknown','checking') OR (status='queued' AND kind='image' AND request_json->>'$.dispatchStarted'=0))
+      AND COALESCE(json_extract(request_json,'$.cancelRequested'),0)=0`).all(id)) {
       const job=this.workspace.getJob(row.id)
       const accountRequired=Boolean(!job.outputAssetId && job.request.accountId && job.request.accountId!==String(this.desk.activeCatalog?.()?.id || ''))
       active.push({id:job.id,projectId:id,project:allowed.get(id).title,kind:job.kind,status:accountRequired?'awaiting_account':job.status,accountRequired,nodeId:job.request.nativeInput?.nodeId,canvasId:job.request.nativeInput?.canvasPath})

@@ -437,6 +437,22 @@ test('a stale HTTP snapshot cannot restart the SSE stop bar and still supplies t
   assert.equal(mergeProjectActivity(restarted,{...before,revision:12},before,true),restarted)
 })
 
+test('an activity frame retiring a turn keeps the streamed reply until the transcript catches up', async () => {
+  const {mergeProjectActivity,retainTurnHandoff} = await import('../media-desk/client/project-activity.js')
+  const before = {epoch:'one',revision:3,active:{id:'first',text:'生成',replyText:'流式回复'},waiting:[{id:'second'}],cancelling:false}
+  const live = {epoch:'one',revision:4,active:{id:'second',text:'继续'},waiting:[],cancelling:true}
+  const handoff = retainTurnHandoff(before,mergeProjectActivity(before,live),[])
+  assert.equal(handoff.active.id,'second')
+  assert.equal(handoff.transcriptHandoff[0].replyText,'流式回复')
+  const stale = mergeProjectActivity(handoff,before,before,true)
+  assert.equal(stale.cancelling,true)
+  assert.equal(retainTurnHandoff(handoff,stale,[],before).transcriptHandoff[0].id,'first')
+  assert.equal(retainTurnHandoff(handoff,stale,[{role:'assistant',turnId:'first'}],before).transcriptHandoff,undefined)
+  assert.equal(retainTurnHandoff(handoff,live,[],live).transcriptHandoff,undefined)
+  const restarted = {epoch:'two',revision:0,active:null,waiting:[]}
+  assert.equal(retainTurnHandoff(handoff,restarted,[]),restarted)
+})
+
 test('a pinned character version can be imported into another project without drifting on rename or replacement', async () => {
   const {itemMaterials} = await import('../media-desk/src/creative-materials.js')
   const {updateDramaAsset,updateDramaMemory,memoryContext} = await import('../media-desk/src/drama-workspace.js')

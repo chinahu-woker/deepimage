@@ -134,14 +134,23 @@ function SampleBadge() {
   )
 }
 
-function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing }) {
+const emptySubscribe = () => () => {}
+const emptySnapshot = () => null
+
+function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, mediaForm, publishing }) {
   // 切换语言时整棵树重新渲染
   useLang()
   const ready = useDesk(s => Boolean(s.state))
   const error = useDesk(s => s.error)
   const selectedView = useDesk(s => s.view)
   const loginReturn = useDesk(s => s.loginReturn)
-  const isLogin = selectedView === 'login'
+  const mediaSnapshot = React.useSyncExternalStore(
+    mediaForm ? mediaForm.subscribe.bind(mediaForm) : emptySubscribe,
+    mediaForm ? mediaForm.getSnapshot.bind(mediaForm) : emptySnapshot,
+    mediaForm ? mediaForm.getSnapshot.bind(mediaForm) : emptySnapshot,
+  )
+  const authMissing = Boolean(OperationLogin && mediaSnapshot?.status === 'ready' && !mediaSnapshot.value?.newApiAccount?.id)
+  const isLogin = selectedView === 'login' || authMissing
   const view = isLogin ? loginReturn?.view || 'home' : selectedView
   const canUndo = useDesk(s => s.canUndo)
   const settingsOpen = useDesk(s => s.settingsOpen)
@@ -270,7 +279,7 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
       </div>
       <Toast />
       {ready && !isLogin ? <MediaImportProgress/> : null}
-      {ready ? <CreativeBatchCanvas /> : null}
+      {ready && !isLogin ? <CreativeBatchCanvas /> : null}
     </div>
   )
 }
@@ -282,7 +291,7 @@ function PanelIcon({ size = 24 }) {
 
 export const inject = ['slots']
 
-export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, publishing } = {}) {
+export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, OperationTools, OperationLogin, SkillManager, mediaForm, publishing } = {}) {
   ctx.inject(['layout'], child => {
     hostLayout = child.layout
     return () => { if (hostLayout === child.layout) hostLayout = null }
@@ -290,7 +299,7 @@ export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, Oper
   ctx.inject(['sessions'], child => {
     child.effect(() => hideCanvasSessions(child,signal => request('chat/owned-sessions',undefined,{signal})), 'deepOperation: scope canvas conversations')
   })
-  const DeskPanel = () => <Desk DefaultModels={DefaultModels} PublishWorkspace={PublishWorkspace} PlatformPost={PlatformPost} OperationTools={OperationTools} OperationLogin={OperationLogin} SkillManager={SkillManager} publishing={publishing} />
+  const DeskPanel = () => <Desk DefaultModels={DefaultModels} PublishWorkspace={PublishWorkspace} PlatformPost={PlatformPost} OperationTools={OperationTools} OperationLogin={OperationLogin} SkillManager={SkillManager} mediaForm={mediaForm} publishing={publishing} />
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, DeskPanel))
   // 侧栏的名字只在注册时读一次，换语言时重新注册
   ctx.effect(() => {

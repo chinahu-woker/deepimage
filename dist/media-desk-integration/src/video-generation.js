@@ -178,7 +178,7 @@ export async function generateVideoWithFallback({ providers, args, signal, submi
     let submitted
     try { submitted = await submit(provider, Math.max(1, deadline - Date.now())) }
     catch (error) {
-      if (signal?.aborted || ['VIDEO_PROMPT_INVALID','RUN_STOPPED','RUNTIME_CLOSING','APPROVAL_REQUIRED','APPROVAL_STALE','ACCOUNT_CHANGED'].includes(error.code) || !error.definiteRejection || !maySwitchVideoModel(error.message)) throw error
+      if (signal?.aborted || ['VIDEO_PROMPT_INVALID','RUN_STOPPED','RUNTIME_CLOSING','APPROVAL_REQUIRED','APPROVAL_STALE','ACCOUNT_CHANGED','GENERATION_PERMISSION_REVOKED'].includes(error.code) || !error.definiteRejection || !maySwitchVideoModel(error.message)) throw error
       attempts.push({ provider: provider.id, status: 'rejected', message: error.message })
       result = { provider: provider.id, status: 'rejected', terminal: 'failure', message: error.message, definiteRejection:true }
       continue

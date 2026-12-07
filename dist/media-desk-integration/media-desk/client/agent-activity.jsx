@@ -60,20 +60,22 @@ export function ThoughtLine({label, working=false, failed=false, waiting=false, 
 
 export function generationJobsForThread(project,threadId='main') {
   const runs=new Map((project?.runs || []).filter(run=>(run.threadId || 'main') === threadId).map(run=>[run.id,run]))
-  const rows=(project?.jobs || []).filter(job=>runs.has(job.request?.runId)).map(job=>({...job,stopped:runs.get(job.request.runId)?.status === 'cancelled'}))
-  const active=job=>!job.stopped && ['awaiting_approval','submitting','processing','waiting','queued','running','checking'].includes(job.status)
-  return [...rows.filter(active),...rows.filter(job=>!active(job)).slice(0,3)]
+  return (project?.jobs || []).filter(job=>runs.has(job.request?.runId))
+    .map(job=>({...job,stopped:runs.get(job.request.runId)?.status === 'cancelled'}))
+    .sort((a,b)=>String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
 }
 
 export function GenerationCalls({jobs=[]}) {
   if(!jobs.length)return null
-  const labels={awaiting_approval:'等待确认',submitting:'提交中',processing:'生成中',waiting:'查询原任务',checking:'检查产物',completed:'已完成',failed:'失败',cancelled:'已取消',unknown:'待核对',needs_attention:'需要处理'}
+  const labels={awaiting_approval:'等待确认',queued:'已排队',submitting:'提交中',processing:'生成中',waiting:'查询原任务',checking:'检查产物',completed:'已完成',failed:'失败',cancelled:'已取消',unknown:'待核对',needs_attention:'需要处理'}
   return <div className="md-generation-calls" aria-label={t('生成进度')}>
     {jobs.map(job=>{
       const terminal=['completed','failed','cancelled','unknown','needs_attention'].includes(job.status)
-      const status=job.stopped ? 'idle' : job.status === 'completed' ? 'done' : ['failed','unknown','needs_attention'].includes(job.status) ? 'error' : ['awaiting_approval','cancelled'].includes(job.status) ? 'idle' : 'running'
-      const label=t(({video:'视频生成',image:'图片生成',audio:'音频生成'})[job.kind] || '生成任务') + ' · ' + t(job.stopped ? '已停止，原任务保留待核对' : labels[job.status] || job.status)
-      return <CallChip key={job.id} label={label} status={status} startedAt={job.createdAt} endedAt={terminal ? job.updatedAt : undefined}/>
+      const replaced=Boolean(job.request?.replacedByJobId)
+      const stoppedTracking=Boolean(job.request?.stoppedTracking)
+      const status=job.stopped || replaced || stoppedTracking ? 'idle' : job.status === 'completed' ? 'done' : ['failed','unknown','needs_attention'].includes(job.status) ? 'error' : ['awaiting_approval','queued','cancelled'].includes(job.status) ? 'idle' : 'running'
+      const label=t(({video:'视频生成',image:'图片生成',audio:'音频生成'})[job.kind] || '生成任务') + ' · ' + t(replaced ? '原结果未知，已发起重试' : stoppedTracking ? '原结果未知，已停止追踪' : job.stopped ? '已停止，原任务保留待核对' : labels[job.status] || job.status)
+      return <CallChip key={job.id} label={label} status={status} startedAt={job.createdAt} endedAt={terminal ? job.endedAt || job.updatedAt : undefined}/>
     })}
   </div>
 }

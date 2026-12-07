@@ -16,9 +16,10 @@ import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
 import { createStudioRequestContext } from './request-context.js'
 
 import { toolContext } from './tool-context.js'
-import { outputIntent } from './output-intent.js'
+import { outputIntent, replyOnlyCreativeRequest } from './output-intent.js'
 import { creativeGenre, draftCreativePlan, needsCreativePlan } from './creative-plan-model.js'
 import { creativeMethod } from './skills.js'
+import { selectDirectorWorkflow, directorWorkflowContext, DIRECTOR_ROUTING_GUIDE } from './director-skills.js'
 import { CREATIVE_SKILL_GUIDANCE } from '../creative-skills.js'
 import { executionBoundary, observeExecutionOutcome, executionOperationKey, reusableToolRead } from './execution-progress.js'
 
@@ -106,6 +107,7 @@ async function outputLimit(ctx,route) {
 }
 
 function progressLabel(name,args={}) {
+  if(name==='studio_skill')return args.action==='route'?'正在选择本次创作的导演技能':'正在读取当前阶段的创作方法'
   if(name==='studio_plan')return args.action==='compile'?'正在编写镜头摄影提示词':args.action==='validate'?'正在检查分镜与模型参数':'正在整理创作方案与分镜'
   if(name==='studio_music')return '正在分析实际音乐与时间点'
   if(name==='studio_review')return args.action==='record'?'正在保存画面问题与修复建议':'正在查看本轮实际作品'
@@ -150,7 +152,9 @@ export function createStudioAgent(ctx, store, studio, queue) {
     const agent = { id: key, options: route, model: { current: () => route } }
     const tools = studio.creativeTools
     if (!tools?.size) throw studioError('TOOLS_UNAVAILABLE', '创作工具尚未就绪。', 503)
-    const allowed = role ? new Set(creativeRoleToolNames(role)) : new Set(tools.keys())
+    const replyOnly=!role && !input.approvalId && !input.assemblyOnly && !input.creativeContinuation && replyOnlyCreativeRequest(input.message)
+    const allowed = role ? new Set(creativeRoleToolNames(role)) : replyOnly
+      ? new Set(['studio_project','studio_resource','studio_skill','studio_request_document','studio_context']) : new Set(tools.keys())
     if(input.creativeSkill)system+='\n'+CREATIVE_SKILL_GUIDANCE
     let state = load(runId, lane)
     if (state?.result) return state.result
@@ -170,6 +174,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
         modelCandidates: input.mediaCandidates,
         timeline: input.timeline
       }
+      if(input.recoveryApprovalId)context.recoveryApprovalId=input.recoveryApprovalId
       if(input.assemblyOnly)context.completedGenerations=input.completedGenerations
       const previous = history
         .slice(-16)
@@ -179,7 +184,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
             : user(row.text?.slice(0, 4000) || '')
         )
       const intentInvocations=[]
-      const intent=input.assemblyOnly ? {deliverable:'video',count:1,needsGeneration:false} : !role && !input.approvalId && !input.creativeContinuation ? await outputIntent(ctx,route,input.message,history,item?.body || title,signal,metric=>intentInvocations.push(metric)) : null
+      const intent=input.assemblyOnly ? {deliverable:'video',count:1,needsGeneration:false} : !role && !input.approvalId && !input.creativeContinuation && !input.generationRecovery && !input.recoveryApprovalId ? await outputIntent(ctx,route,input.message,history,item?.body || title,signal,metric=>intentInvocations.push(metric)) : null
       let creativePlan=!role ? studio.director?.inherit(projectId,runId,input) : null
       if(!role && !creativePlan && studio.director && !input.assemblyOnly && needsCreativePlan(input.message,intent)) {
         creativePlan=studio.director.save(projectId,{plan:draftCreativePlan(input.message,intent,input)},scope,runId+':initial-plan').plan
@@ -190,13 +195,19 @@ export function createStudioAgent(ctx, store, studio, queue) {
         const genre=creativePlan?.genre || creativeGenre(input.message,intent)
         try {context.method=creativeMethod(genre === 'promo' ? 'promotional' : genre,{limit:6000})} catch {}
       }
+      const previousWorkflow=creativePlan && load(input.parentRunId || creativePlan.rootRunId,'main')?.directorWorkflow
+      const directorWorkflow=!role && !input.approvalId
+        ? selectDirectorWorkflow(input.message,{intent,history,input,previousWorkflow,planGenre:creativePlan?.genre}) : null
+      if(directorWorkflow)context.directorWorkflow=directorWorkflow
       const recent=studio.repository.listRuns(projectId).filter(row=>row.threadId===(input.threadId || 'main') && row.id!==runId).slice(0,8).flatMap(row=>(row.result?.receipts || []).filter(ref=>ref.kind==='workspace')).slice(0,24)
       context.recentArtifacts=recent
       const preload=intent?.deliverable || input.resourceReferences?.[0]?.kind
       state = {
         invocations:intentInvocations,
         intent,
-        toolGroups:preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing',...(creativePlan?['reference']:[])]:['canvas','editing']) : creativePlan ? ['canvas','editing','reference'] : [],
+        directorWorkflow,
+        directorSkillContext:directorWorkflowContext(directorWorkflow),
+        toolGroups:input.recoveryApprovalId || input.generationRecovery ? ['canvas','generation'] : preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing',...(creativePlan?['reference']:[])]:['canvas','editing']) : creativePlan ? ['canvas','editing','reference'] : [],
         round: 0,
         next: 0,
         receipts: [],
@@ -232,9 +243,13 @@ export function createStudioAgent(ctx, store, studio, queue) {
         part.type === 'text' && (expected.length <= 16000 ? part.text.trim() === expected : part.text.includes(expected.slice(0, 300)))))
     }
     const requestContext = createStudioRequestContext(ctx, state, tools, allowed, () => save(runId, lane, state))
+    system+='\n'+DIRECTOR_ROUTING_GUIDE
+    if(replyOnly)system+='\n用户明确要求只在回复中提供方案或提示词，不保存画布或节点。本轮仅开放资料查询，直接交付完整正文即可；不调用 studio_plan 或创建作品，不准备生成或收费。'
     system += '\n工具按需加载：先查看 studio_context 的功能目录，需要详细参数时用 load_tools 加载对应分组；历史缩略后可用 read_history 读取原文。不得因历史缩略而重复提交已有生成任务。'
     const readCache=new Map()
     system += '\n重复调用反馈只作为事实核对与重新规划依据，不按调用次数停止任务。工具返回 unchanged_read 时复用原事实；repeated_error/same_result/returned_state 时核对输入、对象与真实变化，换用有依据的方法。historyOffset 指向原始完整回执，可通过 studio_context.read_history 读取。已受理的生成只查询原任务，新增收费仍需确认。'
+    const baseSystem=system
+    if(state.directorSkillContext)system=baseSystem+'\n'+state.directorSkillContext
     const report = (text) => {
       if (!role) queue?.streamReply(projectId, runId, text)
     }
@@ -286,6 +301,12 @@ export function createStudioAgent(ctx, store, studio, queue) {
         const value = await tool.execute(args, exec)
         return { isError: false, value, content: tool.output.render(args, value), concludesTurn: concludes }
       })
+      if(name==='studio_skill' && args.action==='route' && !result.isError) {
+        state.directorWorkflow=result.value.workflow
+        state.directorSkillContext=directorWorkflowContext(state.directorWorkflow)
+        system=baseSystem+'\n'+state.directorSkillContext
+        save(runId,lane,state)
+      }
       return result
     }
     const binding = {
@@ -368,16 +389,21 @@ export function createStudioAgent(ctx, store, studio, queue) {
             state.pending[state.next]?.name === 'studio_generate' && call.name === 'studio_generate'
           if (pending.length) {
             if (canPrepareNext) continue
+            const automatic=await studio.autoApproveGenerations?.(projectId,runId)
+            const waiting=studio.repository.approvals(projectId).filter(row=>row.runId===runId && row.status==='pending')
             const checkpoint = studio.repository.getRun(runId)?.checkpoint || {}
             const issues = (checkpoint.generationIssues || []).map(
               (row) => row.nodeId + '：' + row.message
             )
+            issues.push(...(automatic?.errors || []))
             const deferredCount = (checkpoint.deferredGenerations || []).length
             const deferredNote = deferredCount
-              ? '（另有 ' + deferredCount + ' 项下游关联节点将在前置素材生成完成后自动准备收费确认）'
+              ? '（另有 ' + deferredCount + ' 项下游关联节点将在前置素材生成完成后按本对话的权限处理）'
               : ''
+            const submitted=automatic?.started ? '已按本对话的「全部允许」权限启动 '+automatic.started+' 项生成。' : ''
+            if(!waiting.length)return finish(submitted || '本轮生成尚未提交。',submitted ? 'awaiting_generation' : 'needs_attention',issues)
             return finish(
-              '已准备 ' + pending.length + ' 项收费操作，可核对后一次确认本轮明确列出的操作。' + deferredNote,
+              submitted+'已准备 ' + waiting.length + ' 项收费操作，可在对话中确认。' + deferredNote,
               'awaiting_approval',
               issues
             )
@@ -619,9 +645,9 @@ export function createStudioAgent(ctx, store, studio, queue) {
   }
   const executeTurn = async (input) => {
     const { projectId, threadId, signal, history, ...fields } = input
-    if((input.generationContinuation || input.creativeContinuation) && studio.canAutoContinue && !studio.canAutoContinue(input)) {
+    if((input.generationContinuation || input.creativeContinuation || input.generationRecovery) && studio.canAutoContinue && !studio.canAutoContinue(input)) {
       const old=studio.repository.getRun(input.turnId)
-      if(old?.projectId===projectId && (old.input.generationContinuation || old.input.creativeContinuation) && !['completed','cancelled'].includes(old.status)) {
+      if(old?.projectId===projectId && (old.input.generationContinuation || old.input.creativeContinuation || old.input.generationRecovery) && !['completed','cancelled'].includes(old.status)) {
         if(old.status==='needs_attention')studio.repository.updateRun(old.id,{status:'cancelled'})
         else studio.runtime.cancel(projectId,old.id)
       }

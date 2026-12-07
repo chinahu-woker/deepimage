@@ -124,7 +124,8 @@ export class ProjectTurnQueue {
   status(projectId, threadId = 'main') {
     const line = this.line(projectId, threadId)
     const belongs = job => job && (job.body.threadId || 'main') === threadId
-    const describe = ({ id, body, mode, exportProgress, steps, replyText }) => ({ id, text: body.message, mode, ...(body.approvalId && {internal:true}), ...(replyText && {replyText}), ...(body.regenerateOf && {regenerateOf:body.regenerateOf}),
+    const describe = ({ id, body, mode, startedAt, exportProgress, steps, replyText }) => ({ id, text: body.message, mode,
+      ...(startedAt && {startedAt}), ...((body.approvalId || body.internal) && {internal:true}), ...(replyText && {replyText}), ...(body.regenerateOf && {regenerateOf:body.regenerateOf}),
       ...(body.briefReplyTo && {briefReplyTo:body.briefReplyTo}),...(exportProgress && {exportProgress}),
       ...(steps?.length && { steps: steps.slice(-12) }) })
     return {
@@ -256,6 +257,7 @@ export class ProjectTurnQueue {
   async drain(projectId, line) {
     while (!this.closed && line.waiting.length) {
       const job = line.active = line.waiting.shift()
+      job.startedAt = new Date().toISOString()
       this.notify(projectId, line.threadId)
       try {
         const inherited = job.parent?.interrupted ? job.parent.context : undefined

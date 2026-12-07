@@ -99,7 +99,6 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
   const last = React.useRef([0,0])
   const caret = React.useRef(null)
   const composing = React.useRef(false)
-  const [activeComposition, setActiveComposition] = React.useState(false)
   function remember() {
     const selection = rangeOffsets(root.current)
     if (selection) last.current = selection
@@ -125,6 +124,7 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     // Replacing children or restoring selection cancels the native IME range.
     // Defer both until the browser has committed its composition.
     if (composing.current) return
+    el.dataset.empty = String(!value)
     if (contents(el) !== value) {
       const nodes = []
       let at = 0
@@ -148,16 +148,16 @@ export const MentionEditor = React.forwardRef(function MentionEditor({value,rows
     if (!composing.current && /^[@＠]$/.test(data || '') && /^[@＠]$/.test(next[at-1]) && !/[a-z0-9._%+-]/i.test(next[at-2] || '')) onMention?.(at-1,next)
   }
   return <div className="md-mention-editor" ref={root} role="textbox" aria-multiline="true" aria-label={label || t('给助手发消息')} aria-disabled={disabled}
-    contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-empty={!value && !activeComposition}
-    onBlur={() => {if(composing.current){composing.current=false;setActiveComposition(false);sync()}remember()}} onKeyUp={remember} onPointerUp={remember}
-    onCompositionStart={() => {composing.current=true;setActiveComposition(true)}}
+    contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder}
+    onBlur={() => {if(composing.current){composing.current=false;if(root.current)root.current.dataset.empty=String(!contents(root.current));sync()}remember()}} onKeyUp={remember} onPointerUp={remember}
+    onCompositionStart={() => {composing.current=true;if(root.current)root.current.dataset.empty='false'}}
     onCompositionEnd={event => {
       const el=root.current,data=event.data
       // The final input and candidate-confirming Enter may follow compositionend.
-      queueMicrotask(()=>{if(root.current===el && el.isConnected){composing.current=false;setActiveComposition(false);sync(undefined,data)}})
+      queueMicrotask(()=>{if(root.current===el && el.isConnected){composing.current=false;el.dataset.empty=String(!contents(el));sync(undefined,data)}})
     }}
     onInput={event => {
-      if(event.nativeEvent.isComposing){composing.current=true;setActiveComposition(true)}
+      if(event.nativeEvent.isComposing){composing.current=true;if(root.current)root.current.dataset.empty='false';return}
       if(!composing.current)sync(event,event.nativeEvent.data)
     }}
     onPaste={event => {

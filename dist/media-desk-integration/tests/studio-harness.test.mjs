@@ -113,6 +113,21 @@ test('adapted creative catalog is searchable, paginated and retains upstream pro
   assert.match(first.content,/收费/);assert.ok(first.provenance.commit);assert.equal(first.nextOffset,100);assert.equal(second.offset,100)
 })
 
+test('director routing uses the existing scoped read tool without creating fees or executing upstream commands',async t=>{
+  const {invoke,repository}=fixture(t)
+  const selected=await invoke('studio_skill',{action:'route',request:'只写一支15秒耳机品牌广告分镜',type:'brand-film'})
+  assert.equal(selected.isError,false)
+  assert.equal(selected.value.workflow.primaryId,'seedance-motion-studio')
+  assert.equal(selected.value.workflow.mode,'plan')
+  assert.ok(selected.value.skills[0].documents.some(row=>row.path==='modules/brand-promo.md'))
+  const page=await invoke('studio_skill',{action:'read',id:'seedance-motion-studio',path:'modules/brand-promo.md',offset:0,limit:2000})
+  assert.equal(page.isError,false);assert.match(page.value.content,/central visual/)
+  assert.equal(page.value.provenance.commit,'301e6e72199f28b8ea82cd48ff06ab9ae49d0ee5')
+  assert.equal((await invoke('studio_skill',{action:'route',type:'brand-film'})).isError,true)
+  assert.equal((await invoke('studio_skill',{action:'read',id:'seedance-motion-studio',path:'../../package.json'})).isError,true)
+  assert.equal(repository.approvals('A').length,0)
+})
+
 test('native creative roles inherit project scope but cannot mutate, recurse or bypass tools',async t=>{
   const f=nativeTeam(t,async({child,invoke})=>{
     for(const [name,args] of [['studio_web',{action:'create',html:'overwrite'}],['studio_inspect',{action:'repair',repair:'restart_renderer'}],['studio_delegate',{action:'run',role:'media',objective:'escape'}]]) {

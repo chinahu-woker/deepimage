@@ -140,7 +140,10 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
         const graph=(panel.value as any).studioRead()
         const nodeId=String(args.nodeId || '')
         const node=graph.nodes.find((row:any)=>row.id === nodeId)
-        const settled=Boolean(args.settledTaskId && node?.data?.mediaTask?.taskId === args.settledTaskId)
+        const originalTask=node?.data?.mediaTask
+        const originalModel=node?.data?.model
+        const replacing=Boolean(args.replacementTaskId && originalTask?.taskId === args.replacementTaskId)
+        const settled=replacing || Boolean(args.settledTaskId && originalTask?.taskId === args.settledTaskId)
         if(settled)node.data={...node.data,mediaTask:{...node.data.mediaTask,state:'failed'}}
         assertGenerationSource(graph,nodeId,args.source)
         const tool=({'remote-imageGenerationNode':'node:generateImage','remote-videoGenerationNode':'node:generateVideo','remote-audioGenerationNode':'node:generateAudio'} as Record<string,string>)[node.type]
@@ -151,9 +154,23 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
           await panel.value?.flushSave()
           assertCanvas()
         }
-        const result=await context.call({name:'nodeTools',args:{nodeId,name:tool,args:{requestId:args.requestId}}} as never,signal)
-        await panel.value?.flushSave()
-        return result
+        let prepared=false
+        try {
+          const result=await context.call({name:'nodeTools',args:{nodeId,name:tool,args:{requestId:args.requestId}}} as never,signal)
+          await panel.value?.flushSave()
+          prepared=(result as any)?.details?.status!=='failed' && !(result as any)?.isError
+          return result
+        } finally {
+          if(replacing && !prepared) {
+            assertCanvas()
+            const latest=(panel.value as any).studioRead()
+            const current=latest.nodes.find((row:any)=>row.id===nodeId)?.data
+            if(current?.model===args.model && [originalTask.taskId,args.requestId].includes(current?.mediaTask?.taskId)) {
+              await (panel.value as any).studioApply([{op:'update_node',nodeId,data:{model:originalModel,mediaTask:originalTask}}],latest.revision)
+              await panel.value?.flushSave()
+            }
+          }
+        }
       }
       if(name === 'studio:apply') {const result=await (panel.value as any).studioApply(args.ops,args.baseRevision);await panel.value?.flushSave();return {...result,graph:(panel.value as any).studioRead()}}
       if(name === 'studio:checked') {

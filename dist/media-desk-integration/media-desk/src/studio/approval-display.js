@@ -1,16 +1,17 @@
 export function conversationApprovals(project,projectId,threadId='main',decisions={}) {
   const rows=new Map((project?.approvals || []).map(row=>[row.id,row]))
+  const phase=status=>({pending:0,approved:1,submitting:2})[status] ?? 3
   for(const action of Object.values(decisions)) {
     if(!action.approval || !(action.busy || action.error || action.settled))continue
     const previous=rows.get(action.approval.id)
-    // A decision's exact re-read may be newer than a failed project refresh.
-    // An immutable approval cannot move back from dispatch or a terminal state.
-    const phase=status=>({pending:0,approved:1,submitting:2})[status] ?? 3
-    if(!previous || phase(action.approval.status)>phase(previous.status))rows.set(action.approval.id,action.approval)
+    // Revoking permission can return an undispatched approval to pending.
+    if(!previous || (action.approval.updatedAt && previous.updatedAt
+      ? action.approval.updatedAt>previous.updatedAt
+      : phase(action.approval.status)>phase(previous.status)))rows.set(action.approval.id,action.approval)
   }
   return [...rows.values()].filter(row=>row.projectId === projectId && row.binding?.origin !== 'canvas' &&
-    (['pending','approved','submitting','unknown'].includes(row.status) || decisions[row.id]?.busy || decisions[row.id]?.error) &&
-    (!row.runId || (row.threadId || 'main') === (threadId || 'main')))
+    (['pending','approved','submitting','unknown'].includes(row.status) || row.receipt?.outcome === 'unknown' && (row.receipt.replacementJobId || row.receipt.stoppedTracking) || decisions[row.id]?.busy || decisions[row.id]?.error) &&
+    (row.threadId || (!row.runId && row.binding?.body?.threadId) || 'main') === (threadId || 'main'))
 }
 
 export function approvalDisplay(approval,project) {
@@ -41,7 +42,7 @@ export function approvalDisplay(approval,project) {
     duration:input.duration ?? input.seconds ?? binding.seconds,resolution:input.resolution || input.size || binding.resolution,
     ratio:input.ratio || binding.ratio,prompt:binding.prompt || input.prompt,reason:approval.reason,
     parameters:Object.fromEntries(Object.entries(input).filter(([key])=>['duration','seconds','ratio','resolution','size','count','voice','target','index','action','number','numbers','modelId','provider'].includes(key))),
-    generation:['native-generation','node-generation'].includes(binding.type)}
+    generation:['native-generation','node-generation'].includes(binding.type),replacement:Boolean(binding.replacesJobId)}
 }
 
 export function approvalState(approval,project,action={}) {
@@ -50,10 +51,22 @@ export function approvalState(approval,project,action={}) {
   const interrupted=run && ['needs_attention','cancelled'].includes(run.status)
   const error=approval.receipt?.error || (interrupted && run.error)
   const pending=approval.status === 'pending',approved=approval.status === 'approved'
+  const replaced=approval.status === 'cancelled' && approval.receipt?.outcome === 'unknown' && Boolean(approval.receipt.replacementJobId)
+  const stoppedTracking=approval.status === 'cancelled' && Boolean(approval.receipt?.stoppedTracking)
+  const originalJobId=approval.receipt?.jobId
+  const retryPending=approval.status==='unknown' && originalJobId && (project?.approvals || []).some(row=>
+    row.binding?.replacesJobId===originalJobId && ['pending','approved','submitting'].includes(row.status))
+  const native=approval.binding?.type === 'native-generation' && approval.binding.nativeInput && approval.binding.origin === 'agent'
+  const legacy=approval.binding?.type === 'node-generation' && approval.runId
   const compact=!pending || Boolean(action.busy && action.accepted)
   const status=action.busy && (!action.accepted || pending) ? (action.accepted ? '正在确认' : '正在拒绝…')
-    : approved ? interrupted || error ? '执行未完成' : running && run.status !== 'queued' ? '正在执行' : '已允许，等待执行'
+    : approved ? interrupted || error ? '执行未完成' : running && run.status !== 'queued' ? '正在执行' : approval.receipt?.generationGrant ? '已自动允许，等待执行' : '已允许，等待执行'
+    : replaced ? '原结果未知，已发起重试'
+    : stoppedTracking ? '原结果未知，已停止追踪'
+    : retryPending ? '已准备重试，等待确认'
     : ({pending:'待确认费用',submitting:'正在执行',unknown:'提交结果待核对',completed:'已完成',rejected:'已拒绝',stale:'确认已失效'})[approval.status] || '需要处理'
   return {status,compact,canApprove:pending && !action.busy,canReject:(pending || approved) && !action.busy,
-    canRetry:approved && !running && !action.busy && run?.status !== 'cancelled' && Boolean(action.error || error || interrupted),error:typeof error === 'string' ? error : error?.message}
+    canRetry:approved && !running && !action.busy && run?.status !== 'cancelled' && Boolean(action.error || error || interrupted),
+    replaced,stoppedTracking,canRecover:approval.status === 'unknown' && !retryPending && Boolean(native || legacy),
+    error:typeof error === 'string' ? error.replace(/\n请核对服务商的接单和扣费记录。确认未受理后，可在任务队列解除重试限制。$/, '') : error?.message}
 }

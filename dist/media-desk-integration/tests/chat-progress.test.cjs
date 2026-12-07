@@ -23,6 +23,14 @@ test('chat keeps reporting background production after its reply, and stops on t
   const imports = {
     react: React,
     './loading.jsx': { Loading },
+    './agent-ui.jsx': {
+      AgentPrompt: ({children}) => React.createElement('div',null,...children),
+      AgentStatus: ({label}) => React.createElement('div',{role:'status'},label),
+      AgentAppearance: noop,
+      AgentCopyButton: noop,
+    },
+    './mention-editor.jsx': { UserMessageBody: ({message}) => React.createElement('span',null,message.text) },
+    './util.js': { renderMarkdown: text => text },
     '../src/project-chat.js': { chatKey, inConversation },
     '../src/video-versions.js': { getShotVideoTask, getShotVideoVersions },
     './desk.js': { useDesk: selector => selector(snapshot),toast:noop,updateQueuedChat:async(...args)=>cancellations.push(args) },
@@ -39,6 +47,7 @@ test('chat keeps reporting background production after its reply, and stops on t
   }
   imports['./project-feedback.jsx'] = load('project-feedback.jsx')
   imports['./agent-activity.jsx'] = load('agent-activity.jsx')
+  imports['./project-chat-timeline.js'] = load('project-chat-timeline.js')
   imports['./chat-execution.jsx'] = load('chat-execution.jsx')
   const { ChatPanel } = load('chat.jsx')
   const flatten = element => {
@@ -47,9 +56,9 @@ test('chat keeps reporting background production after its reply, and stops on t
     return [element, ...(element.props.children || []).flatMap(flatten)]
   }
   const render = (production, options = {}) => {
-    snapshot = { state: { items: [{ id: options.otherProject ? 'other' : 'project', production, videoProject: options.videoProject }], chat: [
+    snapshot = { state: { items: [{ id: options.otherProject ? 'other' : 'project', production, videoProject: options.videoProject }], chat: options.chat || [
       { id: 'reply', itemId: 'project', role: 'assistant', text: '任务已交给后台。',...options.reply },
-    ] }, projectChats: options.pendingVideo ? { project: { resumeVideo: options.pendingVideo } } : options.studioRun ? { [chatKey('project',options.threadId)]:{studioRun:options.studioRun} } : options.activity ? { project: { active: { id: 'turn', text: '继续创作' },cancelling:options.cancelling } } : {}, creativeDrafts: {}, thinking: false,activeProjectCanvas:options.activeProjectCanvas }
+    ] }, projectChats: options.projectActivity ? { [chatKey('project',options.threadId)]: options.projectActivity } : options.pendingVideo ? { project: { resumeVideo: options.pendingVideo } } : options.studioRun ? { [chatKey('project',options.threadId)]:{studioRun:options.studioRun} } : options.activity ? { project: { active: { id: 'turn', text: '继续创作' },cancelling:options.cancelling } } : {}, creativeDrafts: {}, thinking: false,activeProjectCanvas:options.activeProjectCanvas }
     return flatten(ChatPanel({ itemId: 'project', creative: true, suggestions: [], ...options }))
   }
   const statuses = (production, options) => render(production, options).filter(node => node.type === 'svg' && node.props.className?.includes('has-dots'))
@@ -113,6 +122,43 @@ test('chat keeps reporting background production after its reply, and stops on t
   for (const button of result.filter(node => node.type === 'button' && ['查看稿件', '查看配图', '查看视频'].some(label => node.props.children.includes(label)))) button.props.onClick()
   assert.deepEqual(opened, ['article', 'asset:cover.jpg', 'shot-video:0'], 'result actions address the current project output')
   assert.equal(openedDraft.card, 'article', 'the draft result opens the existing document editor')
+
+  const chat = [
+    {id:'old-question',turnId:'old',itemId:'project',role:'user',text:'生成关键帧'},
+    {id:'old-answer',turnId:'old',itemId:'project',role:'assistant',text:'等待生成'},
+  ]
+  const studioActivity = {
+    runs:[{id:'internal',input:{internal:true,parentRunId:'old'}}],
+    jobs:[{id:'image',kind:'image',status:'unknown',request:{runId:'old'}},{id:'video',kind:'video',status:'completed',request:{runId:'internal'}}],
+    approvals:[{id:'old-fee',runId:'old'},{id:'next-fee',runId:'next'}],
+    renderApprovals: rows => React.createElement('div',null,rows.map(row=>row.id)),
+  }
+  const active = {id:'next',text:'继续',replyText:'正在读取画布'}
+  const projectActivity = {active,studioRun:{id:'old',status:'awaiting_generation'}}
+  const order = nodes => nodes.flatMap(node=>[...node.props.children,node.props.dangerouslySetInnerHTML?.__html])
+  const inOrder = (parts,expected) => {
+    let last = -1
+    for (const part of expected) {
+      const next = parts.indexOf(part)
+      assert.ok(next > last,part + ' appears in the correct turn and order')
+      last = next
+    }
+  }
+  const transcript = render(null,{chat,canvasBound:true,studioActivity,projectActivity})
+  inOrder(order(transcript),['等待生成','图片生成 · 待核对','视频生成 · 已完成','old-fee','继续','正在执行本轮创作…','正在读取画布','next-fee'])
+  assert.equal(order(transcript).includes('等待原生成任务'),false)
+  const nextTurn = {id:'following',text:'下一条',replyText:'下一条的回复'}
+  const handoff = {active:nextTurn,transcriptHandoff:[active]}
+  inOrder(order(render(null,{chat,canvasBound:true,studioActivity,projectActivity:handoff})),['old-fee','继续','正在读取画布','next-fee','下一条','下一条的回复'])
+  const persisted = [
+    ...chat,
+    {id:'next-question',turnId:'next',itemId:'project',role:'user',text:'继续'},
+    {id:'next-answer',turnId:'next',itemId:'project',role:'assistant',text:'已读取画布'},
+  ]
+  const finished = order(render(null,{chat:persisted,canvasBound:true,studioActivity,projectActivity:handoff}))
+  inOrder(finished,['old-fee','继续','已读取画布','next-fee','下一条','下一条的回复'])
+  assert.equal(finished.filter(value=>value==='继续').length,1)
+  assert.equal(finished.includes('正在读取画布'),false)
 })
 
 test('requests about the selected character keep the visible canvas selection in the submitted message',async()=>{
@@ -128,4 +174,39 @@ test('requests about the selected character keep the visible canvas selection in
     const body=submitted.at(-1)
     assert.equal(body.selectedNodeIds.join(','),'character');assert.equal(body.canvasId,'canvas');assert.equal(body.connectionId,'connection');assert.equal(body.selectedVersionId,'take-2')
   }
+})
+
+test('an immediate project reply refreshes the transcript even without a queue event',async()=>{
+  const {outputFiles}=buildSync({entryPoints:[path.join(__dirname,'../media-desk/client/desk.js')],bundle:true,write:false,format:'cjs',platform:'browser',external:['react']})
+  const output={exports:{}}
+  const activity={epoch:'host',revision:0,active:null,waiting:[]}
+  const response=body=>({ok:true,json:async()=>body})
+  let chat=[]
+  let polls=0
+  const timers=new Set()
+  const sandbox={module:output,exports:output.exports,require:()=>({}),crypto:globalThis.crypto,AbortSignal,URLSearchParams,console,
+    setTimeout:callback=>timers.add(callback),clearTimeout:()=>timers.clear(),
+    fetch:async(url,options)=>{
+      if (url==='media-desk/chat/submit') {
+        const {turnId,message:text}=JSON.parse(options.body)
+        chat=[{id:'question',itemId:'project',turnId,role:'user',text},{id:'answer',itemId:'project',turnId,role:'assistant',text:'任务进度'}]
+        return response(activity)
+      }
+      assert.match(url,/^media-desk\/chat\/activity\?/)
+      polls++
+      return response({activity,chat})
+    },
+  }
+  vm.runInNewContext(outputFiles[0].text,sandbox)
+  const {setDesk,getDesk,sendChat,watchProjectChat}=output.exports
+  setDesk({state:{items:[{id:'project'}],chat:[]}})
+  const stop=watchProjectChat('project','main')
+  try {
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(polls,1)
+    assert.equal(await sendChat('查询进度',{creative:true,delivery:true,projectId:'project',references:[]}),true)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(polls,2)
+    assert.equal(getDesk().state.chat.map(row=>row.id).join(','),'question,answer')
+  } finally { stop() }
 })

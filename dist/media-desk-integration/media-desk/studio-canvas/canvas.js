@@ -283,38 +283,54 @@ async function D(l, y) {
 			if (e === "studio:read") return await S.value?.flushSave(), s(), S.value.studioRead();
 			if (e === "studio:prepare-generation") {
 				await S.value?.flushSave(), s();
-				let e = S.value.studioRead(), t = String(n.nodeId || ""), r = e.nodes.find((e) => e.id === t), o = !!(n.settledTaskId && r?.data?.mediaTask?.taskId === n.settledTaskId);
-				o && (r.data = {
+				let e = S.value.studioRead(), t = String(n.nodeId || ""), r = e.nodes.find((e) => e.id === t), o = r?.data?.mediaTask, c = r?.data?.model, l = !!(n.replacementTaskId && o?.taskId === n.replacementTaskId), u = l || !!(n.settledTaskId && o?.taskId === n.settledTaskId);
+				u && (r.data = {
 					...r.data,
 					mediaTask: {
 						...r.data.mediaTask,
 						state: "failed"
 					}
 				}), w(e, t, n.source);
-				let c = {
+				let d = {
 					"remote-imageGenerationNode": "node:generateImage",
 					"remote-videoGenerationNode": "node:generateVideo",
 					"remote-audioGenerationNode": "node:generateAudio"
 				}[r.type];
-				if (!c) throw Error("INVALID_NODE: 请选择媒体生成节点。");
+				if (!d) throw Error("INVALID_NODE: 请选择媒体生成节点。");
 				if (typeof n.model != "string") throw Error("MODEL_UNAVAILABLE: 请重新选择生成模型。");
-				(r.data?.model !== n.model || o) && (await S.value.studioApply([{
+				(r.data?.model !== n.model || u) && (await S.value.studioApply([{
 					op: "update_node",
 					nodeId: t,
 					data: {
 						model: n.model,
-						...o ? { mediaTask: r.data.mediaTask } : {}
+						...u ? { mediaTask: r.data.mediaTask } : {}
 					}
 				}], e.revision), await S.value?.flushSave(), s());
-				let l = await a.call({
-					name: "nodeTools",
-					args: {
-						nodeId: t,
-						name: c,
-						args: { requestId: n.requestId }
+				let f = !1;
+				try {
+					let e = await a.call({
+						name: "nodeTools",
+						args: {
+							nodeId: t,
+							name: d,
+							args: { requestId: n.requestId }
+						}
+					}, i);
+					return await S.value?.flushSave(), f = e?.details?.status !== "failed" && !e?.isError, e;
+				} finally {
+					if (l && !f) {
+						s();
+						let e = S.value.studioRead(), r = e.nodes.find((e) => e.id === t)?.data;
+						r?.model === n.model && [o.taskId, n.requestId].includes(r?.mediaTask?.taskId) && (await S.value.studioApply([{
+							op: "update_node",
+							nodeId: t,
+							data: {
+								model: c,
+								mediaTask: o
+							}
+						}], e.revision), await S.value?.flushSave());
 					}
-				}, i);
-				return await S.value?.flushSave(), l;
+				}
 			}
 			if (e === "studio:apply") {
 				let e = await S.value.studioApply(n.ops, n.baseRevision);

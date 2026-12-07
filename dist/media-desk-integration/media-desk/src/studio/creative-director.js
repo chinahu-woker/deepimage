@@ -59,13 +59,23 @@ export class StudioCreativeDirector {
     if (this.forRun(projectId, runId)) return this.forRun(projectId, runId)
     const parent = input.parentRunId && this.forRun(projectId, input.parentRunId)
     if (parent) return this.bind(projectId, runId, parent.id)
+    const newWork=/另做|全新作品|新建(?:作品|项目)/.test(input.message || '')
+    // An explicit same-conversation plan is the strongest continuation anchor.
+    // Resolve it before bootstrapping an empty plan, which would make a later
+    // read/patch of the user's existing plan fail the one-plan-per-run guard.
+    const mentioned=[...new Set((input.message || '').match(/\bplan-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\b/gi) || [])]
+    if(!newWork && mentioned.length===1) {
+      const plan=this.read(projectId,mentioned[0],input.threadId || 'main')
+      return this.bind(projectId,runId,plan.id)
+    }
     const selected = new Set((input.resourceReferences || []).map(ref => ref.resourceId))
     const selectedNodes=new Set([...(input.selectedNodeIds || []),...(input.resourceReferences || []).map(ref=>ref.nodeId).filter(Boolean)])
     const matched = this.list(projectId, input.threadId || 'main').filter(plan =>
       plan.segments.some(segment=>selectedNodes.has(segment.nodeId)) || plan.references.some(ref => selected.has(ref.resourceId)) || plan.shots.some(shot => shot.references?.some(ref => selected.has(ref.resourceId))))
     if (matched.length === 1) return this.bind(projectId, runId, matched[0].id)
-    if (!selected.size && /刚才|之前|这(?:个|张|条|段)|第.{0,4}镜|修改|改成|重做|重新生成|^(?:请)?(?:继续(?:生成)?|开始生成|执行)[。！!\s]*$/.test(input.message || '') && !/另做|全新作品|新建(?:作品|项目)/.test(input.message || '')) {
-      const recent=this.list(projectId,input.threadId || 'main')[0]
+    if (!selected.size && /刚才|之前|这(?:个|张|条|段)|第.{0,4}镜|修改|改成|重做|重新生成|^(?:请)?继续(?:实际)?(?:制作|生成|完成|交付)|^(?:请)?(?:继续(?:生成)?|开始生成|执行)[。！!\s]*$/.test(input.message || '') && !newWork) {
+      const plans=this.list(projectId,input.threadId || 'main')
+      const recent=plans.find(plan=>plan.shots.length || plan.segments.length) || plans[0]
       if(recent)return this.bind(projectId,runId,recent.id)
     }
   }
@@ -94,7 +104,7 @@ export class StudioCreativeDirector {
       if (old && input.baseRevision !== old.revision) throw studioError('REVISION_CONFLICT', '创作方案已变化，请读取后合并修改。', 409, { revision: old.revision })
       const body = normalized
       for (const ref of [...body.references, ...body.shots.flatMap(shot => shot.references || []), ...body.segments.flatMap(segment => segment.references || []),
-        ...body.bible.characters.flatMap(actor => actor.references || [])]) this.studio.objects.reference(projectId, ref.resourceId, ref.versionId)
+        ...body.bible.characters.flatMap(actor => actor.references || []),...(body.bible.voices || []).flatMap(voice=>voice.references || [])]) this.studio.objects.reference(projectId, ref.resourceId, ref.versionId)
       if (body.music) {
         const ref = this.studio.objects.reference(projectId, body.music.resourceId, body.music.versionId)
         const previousMusic = old?.music
@@ -165,7 +175,7 @@ export class StudioCreativeDirector {
   progress(plan) {
     const jobs = this.jobs(plan), state = this.state(plan.id)
     const runIds=new Set(this.db.prepare('SELECT run_id FROM studio_creative_plan_runs WHERE plan_id=?').all(plan.id).map(row=>row.run_id))
-    const approvals=this.studio.repository.approvals(plan.projectId).filter(row=>runIds.has(row.runId))
+    const approvals=this.studio.repository.approvals(plan.projectId).filter(row=>runIds.has(row.runId) && ['pending','approved','submitting','unknown'].includes(row.status))
     const segments = plan.segments.map(segment => {
       const job = jobs.find(job => nodeOf(job) === segment.nodeId)
       const approval=approvals.find(row=>(row.binding.nativeInput?.nodeId || row.binding.nodeId)===segment.nodeId)
@@ -246,17 +256,24 @@ export class StudioCreativeDirector {
   }
   segmentSignature(plan,segment) {
     const shots=(segment.shotIds || []).map(id=>plan.shots.find(row=>row.id===id))
-    const actors=plan.bible.characters.filter(actor=>segment.characterIds?.includes(actor.id) || shots.some(shot=>shot?.characterIds?.includes(actor.id)))
-    return fingerprint({segment,shots,actors,style:segment.kind==='audio'?undefined:plan.bible.style,scenes:segment.kind==='audio'?undefined:plan.bible.scenes,props:segment.kind==='audio'?undefined:plan.bible.props,music:segment.kind==='video'?plan.music:undefined})
+    const actors=plan.bible.characters.filter(actor=>segment.characterIds?.includes(actor.id) || shots.some(shot=>shot?.characterIds?.includes(actor.id))).map(actor=>segment.kind==='image'?Object.fromEntries(Object.entries(actor).filter(([key])=>key!=='voiceId')):actor)
+    const voiceIds=new Set([segment.voiceId,...actors.map(actor=>actor.voiceId),...shots.flatMap(shot=>(shot?.dialogue || []).map(line=>line.voiceId))].filter(Boolean))
+    const voices=segment.kind==='image'?[]:plan.bible.voices?.filter(voice=>voiceIds.has(voice.id))
+    return fingerprint({segment,shots,actors,voices:voices?.length?voices:undefined,dialogueMode:segment.kind==='video'?plan.brief.dialogueMode:undefined,style:segment.kind==='audio'?undefined:plan.bible.style,scenes:segment.kind==='audio'?undefined:plan.bible.scenes,props:segment.kind==='audio'?undefined:plan.bible.props,music:segment.kind==='video'?plan.music:undefined})
   }
   bindApproval(projectId,approval,preflight) {
     if(!preflight || !approval?.id)return approval
     const plan=this.read(projectId,preflight.planId),nodeId=approval.binding.nativeInput?.nodeId || approval.binding.nodeId
     const segment=plan.segments.find(row=>row.nodeId===nodeId),expected=preflight.segments.find(row=>row.id===segment?.id)
-    if(!segment || !expected || expected.signature!==this.segmentSignature(plan,segment)) {
-      this.studio.repository.settleApproval(projectId,approval.id,{error:{code:'APPROVAL_STALE',message:'生成准备期间镜头方案已变化，未提交费用。'}},'stale')
-      for(const job of this.studio.workspace.listJobs(projectId))if(job.request.approvalId===approval.id && job.status==='awaiting_approval')this.studio.workspace.updateJob(job.id,{status:'failed',error:'生成准备期间镜头方案已变化，未提交费用。'})
-      throw studioError('APPROVAL_STALE','生成准备期间镜头方案已变化，请读取后重新准备。',409,{definiteRejection:true})
+    const changed=!segment || !expected || expected.signature!==this.segmentSignature(plan,segment)
+    const dialogue=segment?.kind==='video' && ['native','reference'].includes(plan.brief.dialogueMode) ? plan.shots.filter(shot=>segment.shotIds?.includes(shot.id)).flatMap(shot=>shot.dialogue || []) : []
+    const compact=text=>String(text || '').normalize('NFKC').replace(/\s+/g,'')
+    const missing=dialogue.length && (approval.binding.generateAudio!==true || dialogue.some(line=>!compact(approval.binding.prompt).includes(compact(line.text))))
+    if(changed || missing) {
+      const code=changed?'APPROVAL_STALE':'DIALOGUE_REQUEST_MISMATCH',message=changed?'生成准备期间镜头方案已变化，请读取后重新准备。':'实际视频请求漏掉了计划原句或未开启对白音频，未提交费用；请按当前方案编译并修正原节点。'
+      this.studio.repository.settleApproval(projectId,approval.id,{error:{code,message}},'stale')
+      for(const job of this.studio.workspace.listJobs(projectId))if(job.request.approvalId===approval.id && job.status==='awaiting_approval')this.studio.workspace.updateJob(job.id,{status:'failed',error:message})
+      throw studioError(code,message,409,{definiteRejection:true})
     }
     this.db.prepare('INSERT INTO studio_creative_generation_specs VALUES(?,?,?,?,?) ON CONFLICT(approval_id) DO NOTHING').run(approval.id,projectId,plan.id,segment.id,expected.signature)
     return approval
@@ -389,6 +406,7 @@ export class StudioCreativeDirector {
     const progress = this.progress(plan), rootId=progress.executionRootRunId || plan.rootRunId
     const declined=this.db.prepare(`SELECT 1 FROM studio_approvals a JOIN studio_runs r ON r.id=a.run_id
       JOIN studio_creative_plan_runs p ON p.run_id=r.id WHERE a.project_id=? AND p.plan_id=? AND a.status IN ('rejected','cancelled')
+      AND (a.receipt_json->>'$.replacementJobId') IS NULL
       AND (r.id=? OR json_extract(r.input_json,'$.continuationRootId')=? OR json_extract(r.input_json,'$.parentRunId')=?) LIMIT 1`).get(projectId,plan.id,rootId,rootId,rootId)
     if(declined)return null
     if (progress.pending || progress.segments.some(row=>['failed','unknown','cancelled','missing_asset','needs_attention'].includes(row.status)) ||

@@ -18,6 +18,7 @@ import { ShotTakePlayers } from './shotTakeHistory.jsx'
 import { VisualDraft } from './visualDraft.jsx'
 import { Loading } from './loading.jsx'
 import { CallChip, GenerationCalls } from './agent-activity.jsx'
+import { projectChatTimeline } from './project-chat-timeline.js'
 import { ExecutionSteps,MessageErrors } from './chat-execution.jsx'
 import { AgentAppearance,AgentPrompt,AgentCopyButton,AgentStatus } from './agent-ui.jsx'
 import { ResourceOutputs,ResourceReferences } from './studio/ResourceOutputs.jsx'
@@ -305,7 +306,7 @@ function Message({ message, canvasBound, canUndoThis, onReceipt, onEdit, onResen
   )
 }
 
-function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, creative, canvasBound, pendingStatus, historyDisabled, historyAction, fallbackTurn, resume, feedback, feedbackKey, generations, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey,generationJobs=[] }) {
+function ChatMessages({ itemId, threadId, thinking, active, transcriptHandoff, top, onReceipt, creative, canvasBound, pendingStatus, historyDisabled, historyAction, fallbackTurn, resume, feedback, feedbackKey, generations, onUseSource, onUseOutput, onOpenDeliveries, beforeTaskNavigate,studioActivity }) {
   const all = useDesk(s => s.state.chat)
   const pin = useDesk(s => s.projectChatPin)
   const scoped = React.useMemo(()=>all.filter(row=>inConversation(row,itemId,threadId)),[all,itemId,threadId])
@@ -373,10 +374,11 @@ function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, crea
     target.scrollIntoView({block:'start'})
     setDesk(state=>state.projectChatDestination === destination ? {projectChatDestination:null} : {})
   },[chat,destination,destinationRun,destinationBatch,destinationImageSet,inDestination])
+  const approvalKey = studioActivity?.approvals?.map(row=>row.id).join(':')
   React.useEffect(() => {
     if (inDestination || jumped.current === (chat.at(-1)?.id || '')) return
     if (scroller.current) scroller.current.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
-  }, [chat, thinking, active?.id, active?.replyText, feedbackKey, inDestination,approvalKey])
+  }, [chat, thinking, active?.id, active?.replyText, feedbackKey, inDestination,approvalKey,studioActivity?.open])
   const lastBot = [...chat].reverse().find(m => m.role === 'assistant')
   const questionIds=React.useMemo(()=>new Set(chat.filter(row=>row.role==='user').map(row=>row.id)),[chat])
   React.useEffect(()=>{
@@ -408,9 +410,38 @@ function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, crea
       runMessage.set(message.creativeRunId,message.id)
     }
   }
+  const visible = chat.filter(message=>!(message.role==='user' && questionIds.has(message.regenerateOf)))
+  const live = [...(transcriptHandoff || []).filter(turn=>turn.id !== active?.id),...(active ? [active] : [])]
+  const timeline = projectChatTimeline(visible,live,pendingStatus,studioActivity)
+  function renderSlot(section) {
+    if (!section) return null
+    const status = section.pending && <AgentStatus key={section.pending.runId} {...section.pending}/>
+    const activeTurn = section.live?.find(turn=>turn.id === section.pending?.runId)
+    return <>
+      {!activeTurn && status}
+      {section.live?.map(turn=><React.Fragment key={turn.id}>
+        {turn.showPrompt && !questionIds.has(turn.regenerateOf) && <Message canvasBound={canvasBound} message={{role:'user',text:turn.text}}/>}
+        {turn === activeTurn && status}
+        {turn.replyText && <div className="md-msg is-bot"><div className="md-msg-md" dangerouslySetInnerHTML={{__html:renderMarkdown(turn.replyText)}} /></div>}
+        {turn.exportProgress && <div className="md-msg is-bot"><p role="status">{turn.exportProgress.status === 'packaging' ? t('正在打包可编辑剪辑工程…')
+          : turn.exportProgress.status === 'saving' ? t('正在保存成片到原画布…')
+          : t('正在导出成片 · {percent}%',{percent:Math.max(0,Math.min(100,Math.round(turn.exportProgress.progress || 0)))})}</p></div>}
+        {!creative && turn.steps?.length ? <div className="md-msg is-bot">
+          <p role="status">{turn.steps.at(-1).label}</p>
+          {turn.steps.length > 1 && <details><summary>{t('查看执行步骤（{n}）',{n:turn.steps.length})}</summary>
+            <ol>{turn.steps.map((step,i)=><li key={i}>{step.label}</li>)}</ol></details>}
+        </div> : null}
+      </React.Fragment>)}
+      <GenerationCalls jobs={section.jobs}/>
+      {section.approvals.length > 0 && studioActivity?.renderApprovals?.(section.approvals)}
+    </>
+  }
   return <div className="md-dock-scroll" ref={scroller} role="log">
     {top}
-    {chat.filter(message=>!(message.role==='user' && questionIds.has(message.regenerateOf))).map(message => <React.Fragment key={message.id}>
+    {(timeline.orphans.jobs.length > 0 || timeline.orphans.approvals.length > 0) && <section aria-label={t('未关联到消息的任务')}>
+      <p className="md-muted">{t('未关联到消息的任务')}</p>{renderSlot(timeline.orphans)}
+    </section>}
+    {visible.map(message => <React.Fragment key={message.id}>
       {message.taskRecord && <div className="md-task-record-header">
         <span>{t('创作任务记录')}</span>
         <button type="button" className="md-btn is-small" onClick={()=>setDesk({projectChatPin:null,projectChatDestination:null,projectCanvasDestination:null})}>{t('收起任务')}</button>
@@ -427,25 +458,10 @@ function ChatMessages({ itemId, threadId, thinking, active, top, onReceipt, crea
       editor={editing?.id===message.id && <ResendMessage message={editing} disabled={historyDisabled}
         onSubmit={value=>historyAction(()=>resendOriginal(editing,fallbackTurn,{value}))} onClose={()=>setEditing(null)}/>}
       resume={message === chat.at(-1) && !message.taskRecord && resume} />
+      {renderSlot(timeline.slots.get(message.id))}
     </React.Fragment>)}
-    {active && !active.internal && !questionIds.has(active.regenerateOf) && !chat.some(row => row.turnId === active.id) && <Message canvasBound={canvasBound} message={{ role: 'user', text: active.text }} />}
-    {active?.replyText && !chat.some(row => row.turnId === active.id && row.role === 'assistant') &&
-      <div className="md-msg is-bot"><div className="md-msg-md" dangerouslySetInnerHTML={{__html:renderMarkdown(active.replyText)}} /></div>}
-    {active?.exportProgress && <div className="md-msg is-bot">
-      <p role="status">{active.exportProgress.status === 'packaging' ? t('正在打包可编辑剪辑工程…')
-        : active.exportProgress.status === 'saving' ? t('正在保存成片到原画布…')
-        : t('正在导出成片 · {percent}%', {percent:Math.max(0,Math.min(100,Math.round(active.exportProgress.progress || 0)))})}</p>
-    </div>}
-    {!creative && active?.steps?.length ? <div className="md-msg is-bot">
-      <p role="status">{active.steps.at(-1).label}</p>
-      {active.steps.length > 1 && <details><summary>{t('查看执行步骤（{n}）', { n: active.steps.length })}</summary>
-        <ol>{active.steps.map((step, i) => <li key={i}>{step.label}</li>)}</ol>
-      </details>}
-    </div> : null}
-    {pendingStatus && <AgentStatus key={pendingStatus.runId} {...pendingStatus}/>}
+    {timeline.trailing.map(key=><React.Fragment key={key}>{renderSlot(timeline.slots.get(key))}</React.Fragment>)}
     {feedback}
-    <GenerationCalls jobs={generationJobs}/>
-    {approvalContent}
     {thinking && !pendingStatus ? <div className="md-msg is-bot"><Loading dots label={typeof thinking === 'string' ? thinking : ''} /></div> : null}
   </div>
 }
@@ -473,7 +489,7 @@ function writeComposerDraft(key,draft) {
   } catch { /* Storage availability should not block editing. */ }
 }
 
-export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, placeholder, disabled = false, creative = false, canvasBound = false, planning, onReference, referenceOpen, onReceipt, onOpenDeliveries, beforeTaskNavigate,approvalContent,approvalKey,generationJobs=[] }) {
+export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel, top = null, placeholder, disabled = false, creative = false, canvasBound = false, planning, onReference, referenceOpen, onReceipt, onOpenDeliveries, beforeTaskNavigate,studioActivity }) {
   const key = chatKey(itemId, threadId)
   const InputEditor = canvasBound ? DocumentMentionEditor : MentionEditor
   const hasChat = useDesk(s => s.state.chat.some(m => !m.taskRecord && inConversation(m, itemId, threadId)))
@@ -489,6 +505,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
   React.useEffect(() => creative ? watchProjectChat(itemId, threadId) : undefined, [creative, itemId, threadId])
   const legacyTurn = useDesk(s => thinkingHere ? s.thinkingTurnId : null)
   const activeId = activity?.active?.id || activity?.studioRun?.id || legacyTurn
+  const currentStudioRun = activity?.studioRun?.id === activeId ? activity?.studioRun : null
   const busy = Boolean(activeId || thinkingHere)
   const progress = activity?.cancelling ? t('正在停止当前任务…') : activity?.steering ? t('正在切换到新的引导……') : planning || true
   const quote = useDesk(s => s.chatQuote)
@@ -744,12 +761,22 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         source:{canvasId:pendingVideo.canvasId}, resumeFrom:pendingVideo.origin, turn:fallbackTurn })
     } finally { submitting.current = false; setAccepting(false) }
   }
+  function recoverGeneration(approval,title) {
+    const {canvasPath,nodeId}=approval.binding.nativeInput || approval.binding
+    return sendChat(t('请处理「{title}」的生成阻塞。先核对并复用原结果，仍缺失时为原节点准备重试确认。',{title}),{
+      creative:true,delivery:true,projectId:itemId,threadId,references:[],turn:turnPayload({models:choices.models}),
+      source:{canvasId:canvasPath,selectedNodeIds:[nodeId],recoveryApprovalId:approval.id}
+    })
+  }
   const clearProjectChat = async () => {
     if (!canSend || busy || planning || !window.confirm(t('清空当前对话的聊天内容？简报、素材、分镜和创作任务都会保留。'))) return
     setClearing(true)
     try { await clearChat(itemId, threadId) } finally { setClearing(false) }
   }
   const [cancellingTurn, setCancellingTurn] = React.useState(false)
+  const [approvalPanelOpen,setApprovalPanelOpen]=React.useState(false)
+  const actionableApprovals=studioActivity?.actionableApprovals || []
+  const panelIds=new Set(approvalPanelOpen ? actionableApprovals.map(row=>row.id) : [])
   const cancelLock=React.useRef(false)
   const isStopping = Boolean(cancellingTurn || activity?.cancelling || activity?.steering)
   async function cancelActiveTurn() {
@@ -770,7 +797,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
       || (activeSteps.at(-1)?.type !== 'thinking' ? activeSteps.at(-1)?.label : '')
       || (typeof progress === 'string' ? progress : '')
       || (typeof planning === 'string' ? planning : '')
-      || (activity?.studioRun && t(({queued:'等待执行',running:'正在执行本轮创作…',checking:'检查中',repairing:'正在修复',awaiting_approval:'等待确认',awaiting_generation:'等待原生成任务'})[activity.studioRun.status] || '正在执行本轮创作…'))
+      || (currentStudioRun && t(({queued:'等待执行',running:'正在执行本轮创作…',checking:'检查中',repairing:'正在修复',awaiting_approval:'等待确认',awaiting_generation:'等待原生成任务'})[currentStudioRun.status] || '正在执行本轮创作…'))
       || t('正在执行本轮创作…')
   async function importComposerMaterials(materials) {
     const data=await request('ops',{label:t('添加创作素材'),ops:[{op:'update_item',id:itemId,materials,originalMaterialKeys:[],keptMaterialKeys:[]}]})
@@ -856,13 +883,22 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         </div>
       ) : null}
       <ChatMessages threadId={threadId} itemId={itemId} active={activity?.active || activity?.opening} generations={activity?.generations} thinking={!project && (busy ? progress : planning)} creative={creative} historyAction={historyAction} historyDisabled={historyDisabled} fallbackTurn={fallbackTurn}
-        approvalContent={approvalContent} approvalKey={approvalKey} generationJobs={generationJobs}
-        canvasBound={canvasBound} pendingStatus={canvasBound && creative && busy ? {runId:activeId,startedAt:activity?.studioRun?.id === activeId ? activity.studioRun.createdAt : undefined,label:latestStepLabel,status:activity?.studioRun?.status,steps:activeSteps,stopping:isStopping} : null}
+        studioActivity={studioActivity && {...studioActivity,approvals:studioActivity.approvals.filter(row=>!panelIds.has(row.id)),
+          renderApprovals:rows=>studioActivity.renderApprovals(rows,recoverGeneration)}} transcriptHandoff={activity?.transcriptHandoff}
+        canvasBound={canvasBound} pendingStatus={canvasBound && creative && busy ? {runId:activeId,startedAt:activity?.active?.startedAt || currentStudioRun?.createdAt,label:latestStepLabel,status:currentStudioRun?.status,steps:activeSteps,stopping:isStopping} : null}
         onOpenDeliveries={onOpenDeliveries} beforeTaskNavigate={beforeTaskNavigate}
         feedback={project && <ProjectFeedback project={project} live={live} activity={busy && !activity?.active?.exportProgress ? progress : planning} pendingVideo={pendingVideo} onReceipt={onReceipt} compact={canvasBound}/>} feedbackKey={feedbackKey + ':' + busy + ':' + (planning || '') + ':' + (pendingVideo?.shots || []).join(',')}
         resume={!busy && pendingVideo && (!canvasId || canvasId === pendingVideo.canvasId) && { shots:pendingVideo.shots, run:resumeVideo, busy:!canSend }}
         top={top} onReceipt={onReceipt} onUseSource={creative && itemId ? useSearchSource : undefined}
         onUseOutput={creative && itemId ? useProjectReference : undefined} />
+      {studioActivity?.permission && <div className="md-chat-permission-bar">
+        {studioActivity.permission}
+        {actionableApprovals.length > 0 && <button type="button" className="md-btn is-small" aria-expanded={approvalPanelOpen}
+          onClick={()=>setApprovalPanelOpen(!approvalPanelOpen)}>{t('待处理操作（{n}）',{n:actionableApprovals.length})}</button>}
+      </div>}
+      {approvalPanelOpen && actionableApprovals.length > 0 && <div className="md-chat-pending-approvals">
+        {studioActivity.renderApprovals(actionableApprovals,recoverGeneration)}
+      </div>}
       {creative && <QueuedMessages threadId={threadId} key={key} itemId={itemId} activity={activity} />}
       <form className={`md-composer${creative ? ' has-actions' : ''}${canvasBound ? ' has-attachments' : ''}`} data-busy={busy} onSubmit={(event) => { event.preventDefault(); send() }}>
         {canvasBound ? <MaterialInput importDestination={{kind:'material',projectId:itemId}} scopeKey={key} materials={references} onChange={changeReferences} busy={addingFiles} setBusy={setAddingFiles} disabled={!canSend}

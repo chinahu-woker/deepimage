@@ -71,6 +71,19 @@ test('director plans survive reopening, fixed versions and decisions remain read
   assert.throws(()=>restored.save('P',{plan:{...planBody(),brief:{goal:'另一个目标'}}},f.scope,'save-first'),{code:'REQUEST_CONFLICT'})
 })
 
+test('a follow-up with an explicit plan inherits it before an empty draft can bind the run; project and conversation scope remain enforced',async t=>{
+  const f=await fixture(t),plan=f.director.save('P',{plan:planBody()},f.scope,'first').plan
+  const make=(id,threadId='main')=>f.service.repository.createRun('P',{turnId:id,message:'继续实际制作 '+plan.id,threadId})
+  make('followup')
+  const input={message:'继续实际制作并修复原计划 '+plan.id,threadId:'main'}
+  assert.equal(f.director.inherit('P','followup',input).id,plan.id)
+  assert.equal(f.director.forRun('P','followup').id,plan.id)
+  make('other-thread','other')
+  assert.throws(()=>f.director.inherit('P','other-thread',{...input,threadId:'other'}),{code:'PLAN_NOT_FOUND'})
+  f.service.repository.createRun('Q',{turnId:'other-project',message:input.message,threadId:'main'})
+  assert.throws(()=>f.director.inherit('Q','other-project',input),{code:'PLAN_NOT_FOUND'})
+})
+
 test('preflight finds continuity, timing, music evidence and current model capability errors before approval',async t=>{
   const f=await fixture(t),body=planBody()
   assert.equal((await f.director.validate(body,f.scope)).ok,true)
@@ -118,6 +131,89 @@ test('prompt compilation preserves concrete action, references, camera motivatio
   assert.match(compiled.prompt,/turns the wrench/);assert.match(compiled.prompt,/hangar door light/)
   assert.match(compiled.prompt,/Start:/);assert.match(compiled.prompt,/End:/)
   assert.equal(compiled.requiresModelAdaptation,true)
+})
+
+function dialoguePlan() {
+  const body=planBody()
+  body.brief.dialogueMode='native'
+  body.bible.characters[0].voiceId='pilot-voice'
+  body.bible.voices=[{id:'pilot-voice',characterId:'pilot',description:'低声、急促但清晰',references:[{resourceId:'voice-resource',versionId:'voice-version'}]}]
+  body.shots[0].dialogue=[{speakerId:'pilot',text:'把信给我。',emotion:'压低声音催促',start:.3,end:1.5}]
+  body.shots[0].audio={ambience:'连续雨声',sfx:'手掌拍门',music:'none',bridge:'雨声 L-cut 到下一镜'}
+  body.shots[0].beats=[{start:0,end:1.5,action:'说话时扣紧袖口'},{start:1.5,end:3,action:'听到脚步后转头'}]
+  body.shots[0].camera.id='door-medium'
+  body.shots[1].camera.fromShotId='shot0'
+  return body
+}
+
+test('spoken words, speaker identity, voice references and action beats survive prompt compilation',()=>{
+  const body=dialoguePlan(),result=compileCreativeSegment(body,'segment0')
+  assert.equal(validateCreativePlan(body).ok,true)
+  for(const value of ['把信给我。','pilot-voice','压低声音催促','closed; listening reactions only','连续雨声','听到脚步后转头','door-medium'])assert.ok(result.prompt.includes(value),value)
+  assert.ok(result.references.some(ref=>ref.resourceId==='voice-resource'&&ref.versionId==='voice-version'))
+  assert.equal(result.duration,3);assert.ok(!result.prompt.includes('no dialogue'))
+  assert.equal(result.generateAudio,true)
+  body.segments.push({id:'portrait',kind:'image',characterIds:['pilot'],shotIds:[]})
+  const portrait=compileCreativeSegment(body,'portrait')
+  assert.equal(portrait.references.length,0);assert.ok(!portrait.prompt.includes('Voice'))
+})
+
+test('dialogue, mouth ownership, camera references and beat timing fail preflight when contradictory',()=>{
+  for(const [change,expected] of [
+    [p=>p.brief.dialogueMode='none','DIALOGUE_MODE_CONFLICT'],
+    [p=>p.shots[0].dialogue[0].speakerId='unknown','DIALOGUE_SPEAKER_REQUIRED'],
+    [p=>p.shots[0].dialogue[0].visibleMouthOwner='other','DIALOGUE_MOUTH_CONFLICT'],
+    [p=>p.shots[0].dialogue[0].end=4,'DIALOGUE_TIMING_CONFLICT'],
+    [p=>p.bible.voices[0].characterId='other','DIALOGUE_VOICE_CONFLICT'],
+    [p=>p.segments[0].generateAudio=false,'DIALOGUE_AUDIO_DISABLED'],
+    [p=>p.shots[0].beats[1].end=4,'INVALID_SHOT_BEAT'],
+    [p=>p.shots[0].camera.fromShotId='shot1','CAMERA_REFERENCE_CONFLICT'],
+  ]) {
+    const body=dialoguePlan();change(body)
+    assert.ok(validateCreativePlan(body).issues.some(issue=>issue.code===expected),expected)
+  }
+  assert.throws(()=>normalizeCreativePlan({...dialoguePlan(),brief:{goal:'test',dialogueMode:'guess'}}),{code:'INVALID_CREATIVE_PLAN'})
+  const body=dialoguePlan();body.shots[0].dialogue={speakerId:'pilot'}
+  assert.throws(()=>normalizeCreativePlan(body),{code:'INVALID_CREATIVE_PLAN'})
+})
+
+test('voice edits invalidate the speaking segment without regenerating portraits or independent silent shots',()=>{
+  const body=dialoguePlan()
+  body.segments.push({id:'portrait',kind:'image',nodeId:'portrait',modelId:'image',shotIds:[],characterIds:['pilot']})
+  const next=structuredClone(body);next.bible.voices[0].description='语速较慢、疲惫'
+  assert.deepEqual(affectedCreativeSegments(body,next),['segment0'])
+  next.bible.voices.push({id:'new-voice',characterId:'pilot',description:'新声线'})
+  next.bible.characters[0].voiceId='new-voice'
+  assert.deepEqual(affectedCreativeSegments(body,next),['segment0'])
+  next.segments[1].dependsOn=['segment0']
+  assert.deepEqual(affectedCreativeSegments(body,next),['segment0','segment1'])
+  const audio={id:'dub',kind:'audio',characterIds:['pilot'],shotIds:[]}
+  body.segments.push(audio);next.segments.push(audio)
+  assert.deepEqual(new Set(affectedCreativeSegments(body,next)),new Set(['segment0','dub','segment1']))
+})
+
+test('actual native requests cannot silently drop dialogue, and changed voice plans invalidate fee authorization',async t=>{
+  const f=await fixture(t),body=dialoguePlan()
+  body.bible.voices[0].references=[]
+  const plan=f.director.save('P',{plan:body},f.scope,'dialogue-plan').plan
+  const preflight=await f.director.assertGeneration('P',[{nodeId:'node0',modelId:'video-model'}],f.scope)
+  const make=(prompt,generateAudio=true)=>f.service.repository.requestApproval('P',{runId:'root',binding:{type:'native-generation',nodeId:'node0',kind:'video',modelId:'video-model',prompt,generateAudio},reason:'test'})
+  const missing=make('Pilot moves silently')
+  assert.throws(()=>f.director.bindApproval('P',missing,preflight),{code:'DIALOGUE_REQUEST_MISMATCH'})
+  assert.equal(f.service.repository.approval('P',missing.id).status,'stale')
+  const muted=make(compileCreativeSegment(plan,'segment0').prompt,false)
+  assert.throws(()=>f.director.bindApproval('P',muted,preflight),{code:'DIALOGUE_REQUEST_MISMATCH'})
+  const omitted=make(compileCreativeSegment(plan,'segment0').prompt,null)
+  assert.throws(()=>f.director.bindApproval('P',omitted,preflight),{code:'DIALOGUE_REQUEST_MISMATCH'})
+  const exact=make(compileCreativeSegment(plan,'segment0').prompt)
+  f.director.bindApproval('P',exact,preflight)
+  f.director.assertApprovedPlan({projectId:'P',request:{approvalId:exact.id}})
+  const portrait={id:'portrait',kind:'image',characterIds:['pilot'],shotIds:[]}
+  const changedVoice=structuredClone(plan);changedVoice.bible.characters[0].voiceId='another';changedVoice.bible.voices[0].description='different'
+  assert.equal(f.director.segmentSignature(plan,portrait),f.director.segmentSignature(changedVoice,portrait))
+  const next=structuredClone(plan);next.bible.voices[0].description='更沙哑的声线'
+  f.director.save('P',{planId:plan.id,baseRevision:plan.revision,plan:next},f.scope,'voice-edit')
+  assert.throws(()=>f.director.assertApprovedPlan({projectId:'P',request:{approvalId:exact.id}}),{code:'APPROVAL_STALE'})
 })
 
 test('genre routing follows the requested artifact rather than keywords inside a poster, cover or soundtrack brief',()=>{

@@ -57,7 +57,7 @@ const laneLabels = {storyboard:'分镜策划',visuals:'视觉素材',shots:'镜�
   review:'成片复核',editing:'FreeCut 剪辑组',delivery:'成片与交付包'}
 
 function TaskRow({row,onOpen,opening,onAbandon,targeted}) {
-  const [confirming,setConfirming]=React.useState(false)
+  const [confirming,setConfirming]=React.useState(null)
   const [saving,setSaving]=React.useState(false)
   const [error,setError]=React.useState('')
   const submitting=React.useRef(false)
@@ -66,7 +66,7 @@ function TaskRow({row,onOpen,opening,onAbandon,targeted}) {
   async function abandon(){
     if(submitting.current)return
     submitting.current=true;setSaving(true);setError('')
-    try{await onAbandon(row);setConfirming(false)}
+    try{await onAbandon(row,confirming === 'notAccepted');setConfirming(null)}
     catch(failure){setError(failure.message)}
     finally{submitting.current=false;setSaving(false)}
   }
@@ -91,12 +91,14 @@ function TaskRow({row,onOpen,opening,onAbandon,targeted}) {
       </dl>}
     </div>
     <div className="md-task-actions">
-      {onAbandon && row.canAbandon && (confirming ? <>
-        <small>{t('放弃后停止本地等待，保留已有素材。服务商可能已接单或扣费。')}</small>
-        <button type="button" className="md-btn is-small" disabled={saving} onClick={()=>setConfirming(false)}>{t('返回')}</button>
-        <button type="button" className="md-btn is-small" disabled={saving} onClick={abandon}>{t(saving?'正在放弃…':'确认放弃')}</button>
-      </> : <button type="button" className="md-btn is-small" onClick={()=>{setError('');setConfirming(true)}}>{t('放弃任务')}</button>)}
-      {row.canLocate!==false && !(confirming && row.canAbandon) && <button type="button" className="md-btn is-small" disabled={opening} onClick={()=>onOpen(row.destination)}>{t(row.taskId ? '定位节点' : '查看原任务')}</button>}
+      {onAbandon && confirming && <>
+        <small>{t(confirming === 'notAccepted' ? '请先在服务商核对原请求，确认未接单且未扣费。此操作只允许重新生成，不会提交新请求。' : '放弃后停止本地等待，保留已有素材。服务商可能已接单或扣费。')}</small>
+        <button type="button" className="md-btn is-small" disabled={saving} onClick={()=>setConfirming(null)}>{t('返回')}</button>
+        <button type="button" className="md-btn is-small" disabled={saving} onClick={abandon}>{t(saving ? '正在确认…' : confirming === 'notAccepted' ? '确认未受理' : '确认放弃')}</button>
+      </>}
+      {!confirming && onAbandon && row.canConfirmNotAccepted && <button type="button" className="md-btn is-small" onClick={()=>{setError('');setConfirming('notAccepted')}}>{t('核对后允许重试')}</button>}
+      {!confirming && onAbandon && row.canAbandon && <button type="button" className="md-btn is-small" onClick={()=>{setError('');setConfirming('abandon')}}>{t('放弃任务')}</button>}
+      {row.canLocate!==false && !confirming && <button type="button" className="md-btn is-small" disabled={opening} onClick={()=>onOpen(row.destination)}>{t(row.taskId ? '定位节点' : '查看原任务')}</button>}
       {error && <small className="md-msg-error" role="alert">{error}</small>}
     </div>
   </li>
@@ -145,11 +147,12 @@ export function CreativeTasks({itemId,targetId,onClose,beforeNavigate}) {
     return ()=>{ live = false; clearTimeout(timer) }
   },[itemId,refresh])
 
-  async function abandon(row) {
-    const receipt=await request('chat/tasks/abandon',{itemId:row.destination.itemId,taskId:row.taskId})
+  async function abandon(row,confirmedNotAccepted) {
+    const receipt=await request('chat/tasks/abandon',{itemId:row.destination.itemId,taskId:row.taskId,confirmedNotAccepted})
     sequence.current++
-    setTasks(rows=>rows.map(task=>task.id===row.id ? {...task,status:'abandoned',active:false,canAbandon:false,abandoned:true,error:''} : task))
-    setNotice(t('已放弃「{name}」',{name:row.title || t(kindLabels[row.kind])}))
+    setTasks(rows=>rows.map(task=>task.id===row.id ? {...task,status:'abandoned',active:false,canAbandon:false,abandoned:true,
+      canConfirmNotAccepted:!receipt.retryAllowed && task.canConfirmNotAccepted,error:!receipt.retryAllowed && task.canConfirmNotAccepted ? task.error : ''} : task))
+    setNotice(t(receipt.retryAllowed ? '「{name}」可以重新生成' : '已放弃「{name}」',{name:row.title || t(kindLabels[row.kind])}))
     window.dispatchEvent(new CustomEvent('studio:task-abandoned',{detail:receipt}))
     setRefresh(value=>value+1)
   }

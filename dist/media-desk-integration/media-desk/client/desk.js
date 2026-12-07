@@ -1,4 +1,4 @@
-import { mergeProjectActivity } from './project-activity.js'
+import { mergeProjectActivity, retainTurnHandoff } from './project-activity.js'
 import { contentEntriesVersion,projectContentEntries,mergeContentEntries } from '../src/content-library-state.js'
 import { librarySaveIntent } from '../src/asset-library-intent.js'
 import { rememberProjectOpen } from './project-open-time.js'
@@ -279,7 +279,7 @@ export function watchProjectChat(id, threadId, onPoll) {
   let watch = chatWatches.get(key)
   if (!watch) {
     const observers = new Set([observer])
-    watch = { observers, stop: pollProjectChat(id, threadId, key, observers) }
+    watch = { observers, ...pollProjectChat(id, threadId, key, observers) }
     chatWatches.set(key, watch)
   } else watch.observers.add(observer)
   return () => {
@@ -315,6 +315,7 @@ function pollProjectChat(id, threadId, key, observers) {
   let timer
   let polling = false
   let refreshPending = false
+  const conversation = state => (state?.chat || []).filter(row => inConversation(row,id,threadId))
   function refresh() {
     clearTimeout(timer)
     if (polling) refreshPending = true
@@ -326,7 +327,7 @@ function pollProjectChat(id, threadId, key, observers) {
     refreshPending = false
     const observing = [...observers]
     const before = snapshot
-    const cursor = data=>conversationCursor(data.state?.chat.filter(row=>inConversation(row,id,threadId)) || [])
+    const cursor = data => conversationCursor(conversation(data.state))
     const {after,count} = cursor(before)
     const previous = before.projectChats[key]
     try {
@@ -350,14 +351,16 @@ function pollProjectChat(id, threadId, key, observers) {
       if (latest.after === after && latest.count === count && before.projectChatPin === current.projectChatPin) {
         const patch = {}
         const currentActivity = current.projectChats[key]
-        const merged = mergeProjectActivity(currentActivity, data.activity, previous, true)
+        const next = mergeProjectActivity(currentActivity, data.activity, previous, true)
+        const merged = retainTurnHandoff(currentActivity,next,data.chat || conversation(current.state),data.activity)
         if (activitySignature(merged) !== activitySignature(currentActivity) || JSON.stringify(merged) !== JSON.stringify(currentActivity)) {
           patch.projectChats = { ...current.projectChats, [key]: merged }
         }
         const item = state => state?.items.find(row => row.id === id)
-        if ((data.chat || data.item) && current.state && item(current.state) === item(before.state)) {
+        const nextItem = data.item && item(current.state) === item(before.state) ? data.item : null
+        if ((data.chat || nextItem) && current.state) {
           patch.state = { ...current.state, chat: data.chat ? [...current.state.chat.filter(row => !inConversation(row, id, threadId)), ...data.chat] : current.state.chat,
-            items: data.item ? current.state.items.map(row => row.id === id ? data.item : row) : current.state.items }
+            items: nextItem ? current.state.items.map(row => row.id === id ? nextItem : row) : current.state.items }
         }
         if(Array.isArray(data.contentEntries) && current.state) {
           const state=patch.state || current.state
@@ -399,7 +402,7 @@ function pollProjectChat(id, threadId, key, observers) {
           const current = snapshot
           if (!Array.isArray(live.waiting) || !Number.isSafeInteger(live.revision)) return
           const prev = current.projectChats[key]
-          const merged = mergeProjectActivity(prev, live)
+          const merged = retainTurnHandoff(prev,mergeProjectActivity(prev,live),conversation(current.state))
           if (JSON.stringify(merged) !== JSON.stringify(prev)) {
             setDesk({ projectChats: { ...current.projectChats, [key]: merged } })
             refresh()
@@ -409,7 +412,7 @@ function pollProjectChat(id, threadId, key, observers) {
     } catch { /* EventSource is optional; polling remains active. */ }
   }
   poll()
-  return () => { stopped = true; clearTimeout(timer); source?.close() }
+  return {refresh,stop:() => { stopped = true; clearTimeout(timer); source?.close() }}
 }
 
 const exportRunning = batch => batch && !batch.requiresResume &&
@@ -489,6 +492,7 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
   const offsets = Object.fromEntries(Object.entries(mentionOffsets || {}).map(([id, offset]) => [id, offset + shift]))
   const turnTags = [...(tags || []), ...(references || []).map(row => materialTag(row, echoed, offsets))]
   const body = { message, focusId: focusId ?? undefined, threadId, creative, shotReference, turn, workflow, editorial, workbench }
+  if(source?.recoveryApprovalId)body.recoveryApprovalId=source.recoveryApprovalId
   if (source?.replayMessageId) {
     body.replayMessageId=source.replayMessageId
     if(source.regenerateOf)body.regenerateOf=source.regenerateOf
@@ -584,9 +588,11 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
     const edit = body.timeline && holdProjectEditor(focusId,threadId,body.timeline.sessionId)
     const accepted = activity => {
       undelivered.delete(key)
-      setDesk(s => ({ projectChats: { ...s.projectChats, [key]: mergeProjectActivity(s.projectChats[key], activity, previous) },
+      setDesk(s => ({ projectChats: { ...s.projectChats, [key]: retainTurnHandoff(s.projectChats[key],
+        mergeProjectActivity(s.projectChats[key], activity, previous),(s.state?.chat || []).filter(row=>inConversation(row,focusId,threadId))) },
         ...(quote && s.chatQuote === quote && { chatQuote: null }) }))
       edit?.follow({turnId:body.turnId})
+      chatWatches.get(key)?.refresh()
       return true
     }
     try {

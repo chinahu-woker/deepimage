@@ -158,7 +158,7 @@ test('approved native video dispatches once, polls the original provider task an
   const f=await fixture(t),taskId=randomUUID()
   await f.nativeTask(taskId)
   f.service.repository.createRun('P',{turnId:'video-parent',message:'生成视频'})
-  f.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,'P','video-parent')
+  f.workspace.db.prepare('INSERT INTO studio_native_requests(task_id,project_id,run_id) VALUES(?,?,?)').run(taskId,'P','video-parent')
   const {approvalId}=await f.service.canvasApi.prepare('P',{taskId,nodeId:'shot',canvasPath:'film.json',mediaType:'video',modelId:'newapi:1:video:test',prompt:'真实镜头',duration:3,ratio:'16:9',resolution:'1080p'})
   // An unrelated shot can fail while this exact operation remains authorized.
   f.service.repository.updateRun('video-parent',{status:'needs_attention'})
@@ -181,7 +181,7 @@ for(const recovery of ['checking','waiting'])test(`video recovery from ${recover
   const f=await fixture(t),taskId=randomUUID(),runId='video-parent'
   await f.nativeTask(taskId)
   f.service.repository.createRun('P',{turnId:runId,message:'生成视频'})
-  f.workspace.db.prepare('INSERT INTO studio_native_requests VALUES(?,?,?)').run(taskId,'P',runId)
+  f.workspace.db.prepare('INSERT INTO studio_native_requests(task_id,project_id,run_id) VALUES(?,?,?)').run(taskId,'P',runId)
   const {approvalId}=await f.service.canvasApi.prepare('P',{taskId,nodeId:'shot',canvasPath:'film.json',mediaType:'video',modelId:'newapi:1:video:test',prompt:'真实镜头',duration:3,ratio:'16:9'})
   f.service.repository.decideApproval('P',approvalId,true)
   const job=f.service.canvasApi.job('P',taskId)

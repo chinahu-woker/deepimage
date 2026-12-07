@@ -26,6 +26,19 @@ async function fixture(t) {
   return {root,workspace,repository,engine}
 }
 
+test('generation progress uses the terminal event time after recovery updates the job',async t=>{
+  const {workspace,root,engine}=await fixture(t)
+  const service=new StudioService({}, {root,read:async()=>({items:[{id:'project'}]})},{workspaceStore:workspace,canvasEngine:engine})
+  workspace.createJob('project',{id:'keyframe',nodeId:'shot',kind:'image',status:'unknown'})
+  service.repository.event('project','generation.failed',{jobId:'keyframe',status:'unknown'})
+  const endedAt='2026-01-01T00:01:00.000Z'
+  workspace.db.prepare("UPDATE studio_events SET created_at=? WHERE type='generation.failed'").run(endedAt)
+  workspace.updateJob('keyframe',{error:'恢复后补齐供应商错误详情'})
+  const {jobs:[job]}=await service.project('project')
+  assert.equal(job.endedAt,endedAt)
+  assert.notEqual(job.endedAt,job.updatedAt)
+})
+
 test('layout repair follows actual document changes rather than a fixed pass count',async t=>{
   for(const cycle of [false,true]) {
     const {workspace,root,engine}=await fixture(t)

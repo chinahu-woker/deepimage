@@ -13,6 +13,38 @@ export function continuationAllowed(service,input) {
   return !db.prepare(`SELECT body_json FROM studio_turn_queue WHERE project_id=? AND COALESCE(json_extract(body_json,'$.threadId'),'main')=? AND created_at>=? AND id<>? AND status IN ('queued','running')`).all(root.projectId,root.threadId,root.createdAt,root.id).some(row=>{const value=JSON.parse(row.body_json);return !value.approvalId&&!value.generationContinuation&&!value.internal})
 }
 
+export function queueGenerationRecovery(service,projectId,runId) {
+  if(!runId || !service.desk.harness || service.runtime.closed)return
+  const run=service.repository.getRun(runId)
+  if(run?.projectId!==projectId || run.input.generationRecovery || run.input.assemblyOnly || run.checkpoint?.recoveryRunId ||
+      !continuationAllowed(service,{projectId,continuationRootId:runId}))return
+  const jobs=service.workspace.generationJobsForRun(projectId,runId)
+  if(jobs.some(job=>['awaiting_approval','queued','submitting','processing','waiting','checking'].includes(job.status)))return
+  const account=String(service.desk.activeCatalog?.()?.id || '')
+  const blocked=jobs.filter(job=>job.status==='unknown' && job.request.dispatchStarted &&
+    !job.outputAssetId && !job.request.providerTaskId && !job.request.cancelRequested &&
+    job.request.accountId===account && ['native-generation','node-generation'].includes(job.request.type))
+  if(!blocked.length)return
+  const unsent=jobs.filter(job=>job.status==='failed' && job.request.dispatchStarted===false && job.request.accountId===account)
+  const requests=[...blocked,...unsent].map(job=>({nodeId:job.request.nativeInput?.nodeId || job.nodeId,modelId:job.modelId}))
+  const deferred=(run.checkpoint?.deferredGenerations || []).map(({nodeId,modelId})=>({nodeId,modelId}))
+  const shots=[...new Map([...requests,...deferred].map(shot=>[shot.nodeId,shot])).values()]
+  const turnId='recover-'+fingerprint([runId,shots]).slice(0,40)
+  const input={...run.input,projectId,threadId:run.threadId,turnId,parentRunId:run.id,continuationRootId:run.id,
+    kind:'studio-continuation',internal:true,generationRecovery:shots,recoveryApprovalId:undefined,
+    displayMessage:'正在自动处理生成阻塞',
+    message:'本批生成出现无法核对回执的请求。自动核对原任务并保留已完成素材，仅为以下原节点准备对话内重试确认：'+JSON.stringify(shots)+
+      '。保留原批次中的镜头依赖。原请求可能已收费，任何新的生成都需用户在对话确认。不要让用户打开任务队列。'}
+  service.workspace.transaction(()=>{
+    service.repository.enqueueOpening(projectId,input)
+    service.repository.updateRun(runId,{checkpoint:{...run.checkpoint,recoveryRunId:turnId}})
+  })
+  service.repository.event(projectId,'agent.progress',{runId:turnId,status:'queued',label:'正在自动处理生成阻塞'})
+  void Promise.resolve().then(()=>service.desk.harness(input)).catch(error=>{
+    if(!service.runtime.closed)service.repository.event(projectId,'generation.recovery.failed',{runId:turnId,error:error.message})
+  })
+}
+
 export function queueVideoAssembly(service,run,jobs) {
   if(run.input.assemblyOnly||run.checkpoint?.assemblyRunId||!service.desk.harness)return false
   const videos=jobs.filter(job=>job.kind==='video'&&job.status==='completed'&&job.outputAssetId)

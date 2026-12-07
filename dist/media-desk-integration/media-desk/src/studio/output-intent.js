@@ -1,12 +1,20 @@
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { creativeRequestText } from './creative-request.js'
 const kinds=new Set(['poster','presentation','web','image','video','audio'])
+export function replyOnlyCreativeRequest(message) {
+  const text=String(message || '')
+  if(localOutputIntent(text)!==null || !/(?:仅|只).{0,12}(?:方案|脚本|分镜|提示词)|plan only|only.{0,8}(?:plan|prompts|storyboard)/i.test(text))return false
+  if(/(?:不要|不需要|无需|别|不)(?:保存|创建|写入).{0,16}(?:画布|节点)|do not (?:save|create|write)|no files/i.test(text))return true
+  if(/保存|写入|入库|上画布|save|persist/i.test(text))return false
+  return /(?:直接|仅|只).{0,3}(?:在)?回复/.test(text)
+}
 export function localOutputIntent(message,history=[],projectBrief='') {
   const followup=/^(?:可以|好的|确认|请)?(?:继续(?:生成)?|开始生成|执行)[。！!\s]*$/i
-  let text=String(message || '').trim()
+  let text=creativeRequestText(message).trim()
   const instruction=text.split(/固定作品：|\n/)[0]
   if(/发布文案|发布标题|发布正文|内容库草稿/.test(instruction) && !/(?:生成|制作|创建|设计|剪辑).{0,12}(?:视频|图片|海报|成片|短片|动画|PPT|网页)/i.test(instruction))return null
   if(followup.test(text))text=history.findLast(row=>row.role==='user'&&!followup.test(row.text?.trim())&&!row.internal)?.text || projectBrief || text
-  if(/先别生成|不要生成|(?:仅(?:需|要)|只(?:需要|要|做|写|输出)).{0,8}(?:方案|脚本|分镜|提示词)|为什么|怎么(?:做|才能)|进度如何|进度怎么样/.test(text))return null
+  if(/先别生成|先不生成|不要生成|(?:仅(?:需|要|做|写|输出)|只(?:需要|要|做|写|输出)).{0,12}(?:方案|脚本|分镜|提示词)|为什么|怎么(?:做|才能)|进度如何|进度怎么样/.test(text))return null
   if(/(?:视频|短片|广告)(?:脚本|方案|分镜)[。.!！\s]*$/.test(text))return null
   if(!/(?:生成|制作|创作|创建|做|输出|交付|设计|来[个张条份套一]|整[个张条份套一]|帮我|画[一张幅]|出[个张条份]|create|make|generate)|(?:片头|短片|视频|Opening Title|卡司PV).{0,90}(?:秒|fps)/is.test(text))return null
   text=text.replace(/(?:视频|短片|成片)(?:的)?(?:封面|缩略图|头图)/g,'封面图片')

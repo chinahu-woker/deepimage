@@ -3,8 +3,8 @@ import { Loading } from './loading.jsx'
 import { ChatDivider } from './chat-divider.jsx'
 import { ProjectOverlays } from './studio/ProjectOverlays.jsx'
 import { useStudioProject } from './studio/use-project.js'
-import { ApprovalCards } from './studio/ApprovalCards.jsx'
-import { conversationApprovals } from '../src/studio/approval-display.js'
+import { ApprovalCards, GenerationPermission } from './studio/ApprovalCards.jsx'
+import { approvalState, conversationApprovals } from '../src/studio/approval-display.js'
 import { ResourceViewer } from './studio/ResourceOutputs.jsx'
 import { ProjectThreadSwitcher } from './studio/ProjectThreadSwitcher.jsx'
 // 创作项目共用同一份简报、素材、分镜与对话。
@@ -554,6 +554,11 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
   const threadId = threads.some(row => row.id === selectedThread) ? selectedThread : 'main'
   const studioProject=useStudioProject(item.id,foreground)
   const approvals=conversationApprovals(studioProject.project,item.id,threadId,studioProject.decisions)
+  const actionableApprovals=approvals.filter(row=>{
+    const action=studioProject.decisions[row.id]
+    const view=approvalState(row,studioProject.project,action)
+    return view.canApprove || view.canReject || view.canRetry || view.canRecover || action?.busy
+  })
   const approvalKey=approvals.map(row=>row.id).join(':')
   const seenApprovals=React.useRef(new Set())
   React.useEffect(()=>{
@@ -750,11 +755,14 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
       {foreground && <aside id={`md-canvas-agent-${item.id}`} className="md-canvas-agent" aria-label="画布创作助手" hidden={!chatOpen}>
         <ChatDivider />
         <ChatPanel key={chatKey(item.id, threadId)} threadId={threadId} itemId={item.id} creative canvasBound planning={planning} defaultModel={model}
-          generationJobs={generationJobsForThread(studioProject.project,threadId || 'main')}
-          approvalKey={approvalKey+':'+chatOpen}
-          approvalContent={<ApprovalCards approvals={approvals} project={studioProject.project} decisions={studioProject.decisions}
-            onBatch={(rows,accepted)=>studioProject.decideBatch(rows,accepted,()=>canvas.current?.flush())}
-            onDecide={(approval,accepted)=>studioProject.decide(approval,accepted,()=>canvas.current?.flush())}/>}
+          studioActivity={{open:chatOpen,approvals,actionableApprovals,runs:studioProject.project?.runs,
+            permission:<GenerationPermission ready={typeof studioProject.project?.generationPermissionAccount==='string'} enabled={studioProject.project?.generationPermissions?.includes(threadId) || false}
+              onChange={async enabled=>{if(enabled)await canvas.current?.flush();await studioProject.setGenerationPermission(threadId,enabled)}}/>,
+            jobs:generationJobsForThread(studioProject.project,threadId || 'main'),
+            renderApprovals:(rows,onRecover)=><ApprovalCards approvals={rows} project={studioProject.project} decisions={studioProject.decisions}
+              onRecover={onRecover}
+              onBatch={(batch,accepted)=>studioProject.decideBatch(batch,accepted,()=>canvas.current?.flush())}
+              onDecide={(approval,accepted)=>studioProject.decide(approval,accepted,()=>canvas.current?.flush())}/>}}
           head={<div className="md-chat-threads">
             <ProjectThreadSwitcher itemId={item.id} threads={threads} threadId={threadId} chat={chat} foreground={foreground} onSelect={switchThread}/>
             <IconButton icon="plus" label="新建项目对话" onClick={newThread} />

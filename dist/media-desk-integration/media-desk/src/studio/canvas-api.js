@@ -1,4 +1,4 @@
-import { assertModelCandidate, assertNoUnresolvedGeneration } from './model-alternatives.js'
+import { assertModelCandidate, assertNoUnresolvedGeneration, requireUncertainGeneration } from './model-alternatives.js'
 import {abandonCanvasTask} from './canvas-task-queue.js'
 import { randomUUID,createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
@@ -109,7 +109,8 @@ export class StudioCanvasApi {
     }
     const origin=workspace.db.prepare('SELECT * FROM studio_native_requests WHERE task_id=? AND project_id=?').get(input.taskId,projectId)
     if(origin?.run_id)studio.runtime.beforePaidRequest({runId:origin.run_id})
-    assertNoUnresolvedGeneration(studio,projectId,input.nodeId)
+    const replacement=()=>origin?.replaces_job_id && requireUncertainGeneration(studio,projectId,origin.run_id,input.nodeId,input.canvasPath,origin.replaces_job_id)
+    assertNoUnresolvedGeneration(studio,projectId,input.nodeId,undefined,replacement())
     const kind=input.mediaType,adapter={image:studio.desk.imageAdapter,video:studio.desk.video.adapter,audio:studio.desk.audioAdapter}[kind]
     const models=await adapter?.list?.() || []
     const model=models.find(row => row.id === input.modelId || mediaModelId(kind,row.id) === input.modelId)
@@ -124,7 +125,8 @@ export class StudioCanvasApi {
     const binding={type:'native-generation',origin:origin ? 'agent' : 'canvas',accountId:String(studio.desk.activeCatalog?.()?.id || ''),modelId:model.id,kind,nodeId,
       prompt:input.prompt,ratio:input.ratio || '16:9',imageSize:input.size,seconds:input.duration || 5,resolution:input.resolution,generateAudio:input.generateAudio,
       nativeInput:input,modelRevision:fingerprint(model),configuration:await studio.configuration(),imageRouteRevision:kind === 'image' ? (await adapter.info(model.id)).routeRevision : undefined,
-      sourceRevision:await this.sourceSnapshot(projectId,input),upstream:{images:[],videos:[],audios:[]}}
+      sourceRevision:await this.sourceSnapshot(projectId,input),upstream:{images:[],videos:[],audios:[]},
+      ...(origin?.replaces_job_id && {replacesJobId:origin.replaces_job_id})}
     let quote={known:false,label:'以当前模型服务报价为准'}
     if (kind === 'video' && adapter.estimate) quote=await adapter.estimate(model.id,{duration:binding.seconds,ratio:binding.ratio,resolution:binding.resolution,hasReferences:Boolean(input.images?.length || input.videos?.length)}).catch(() => quote)
     return workspace.transaction(()=>{
@@ -132,6 +134,7 @@ export class StudioCanvasApi {
       if(current){if(current.request.requestHash !== fingerprint(input))throw studioError('REQUEST_CONFLICT','任务编号已经用于另一组参数。',409);return {taskId:input.taskId,approvalId:current.request.approvalId}}
       const abandoned=workspace.db.prepare("SELECT 1 FROM studio_legacy_tasks WHERE project_id=? AND id=? AND record_json->>'$.cancelRequested'=1").get(projectId,input.taskId)
       if(abandoned)throw studioError('TASK_ABANDONED','此任务已放弃。',409)
+      assertNoUnresolvedGeneration(studio,projectId,input.nodeId,undefined,replacement())
       const approval=studio.repository.requestApproval(projectId,{runId:origin?.run_id,binding,reason:`生成「${input.prompt.slice(0,32)}」将提交一次 ${model.label || model.id} 请求。`,quote})
       workspace.createJob(projectId,{id:`native-${fingerprint([projectId,input.taskId]).slice(0,32)}`,nodeId,kind,modelId:model.id,status:'awaiting_approval',request:{...binding,runId:origin?.run_id,nativeTaskId:input.taskId,requestHash:fingerprint(input),approvalId:approval.id}})
       return {taskId:input.taskId,approvalId:approval.id}
@@ -154,6 +157,8 @@ export class StudioCanvasApi {
     const job=this.job(projectId,binding.nativeInput.taskId)
     if (!job) throw studioError('JOB_NOT_FOUND','找不到原生成任务。',404)
     if(job.request.cancelRequested || job.status==='cancelled')throw studioError('TASK_ABANDONED','此任务已放弃。',409)
+    if (job.request.dispatchStarted || job.request.providerTaskId || job.outputAssetId)
+      throw studioError('SUBMISSION_UNCERTAIN','此任务已有提交记录，请先读取原结果。',409)
     if(binding.kind === 'video') {
       const issue=await adapter.outputIssue?.(binding.modelId,{duration:binding.seconds,ratio:binding.ratio,resolution:binding.resolution})
       if(issue) {
@@ -162,13 +167,15 @@ export class StudioCanvasApi {
         throw studioError('INVALID_GENERATION_SPEC',issue,422)
       }
     }
-    assertNoUnresolvedGeneration(this.studio,projectId,input.nodeId,approvalId)
-    this.studio.repository.claimApproval(projectId,approvalId,binding)
-    this.workspace.updateJob(job.id,{status:'submitting'})
+    const queued = this.workspace.transaction(() => {
+      const replacement=binding.replacesJobId && requireUncertainGeneration(this.studio,projectId,approval.runId,input.nodeId,input.canvasPath,binding.replacesJobId)
+      assertNoUnresolvedGeneration(this.studio,projectId,input.nodeId,approvalId,replacement)
+      this.studio.repository.claimApproval(projectId,approvalId,binding)
+      return this.workspace.updateJob(job.id,binding.kind === 'image'
+        ? {status:'queued',request:{...job.request,dispatchStarted:false}} : {status:'submitting'})
+    })
     if(approval.runId && this.studio.repository.getRun(approval.runId)?.status !== 'cancelled')this.studio.repository.updateRun(approval.runId,{status:'awaiting_generation'})
-    const task=this.studio.performGeneration(projectId,job,{...binding,frozenFiles})
-    this.studio.generations.set(job.id,task)
-    void task.finally(() => this.studio.generations.delete(job.id))
+    this.studio.launchGeneration(projectId,queued,{...binding,frozenFiles})
     return {job:this.workspace.listJobs(projectId).find(row => row.id === job.id)}
   }
 

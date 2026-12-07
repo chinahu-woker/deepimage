@@ -2,7 +2,7 @@ import { lstat, readFile, readdir, realpath, mkdir, writeFile, rename, copyFile,
 import { randomUUID,createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createReadStream, createWriteStream, linkSync, renameSync, rmSync } from 'node:fs'
-import { Transform } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fingerprint, studioError } from './repository.js'
@@ -206,7 +206,9 @@ export class StudioCanvasFiles {
     await this.syncDirectory(projectId,dirname(path)==='.' ? '' : dirname(path))
     const row=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path)
     if(!row || row.kind!=='file')throw studioError('ENOENT','找不到项目文件。',404)
-    if(row.source_path && row.body===null) {
+    // Older generated clips also have a SQLite body, but their saved disk
+    // projection is valid media for proxy previews and segmented analysis.
+    if(row.source_path && (row.body===null || /^(?:video|audio)\//.test(mime(path)))) {
       const info=await regularMediaFile(row.source_path)
       const revision=rememberedDigest(this.db,row.source_path) || await diskRevision(row.source_path);rememberDigest(this.db,row.source_path,revision)
       return {path:row.source_path,size:info.size,mimeType:mime(path),revision}
@@ -223,6 +225,7 @@ export class StudioCanvasFiles {
   }
 
   async write(projectId,path,body,options = {}) {
+    if(/^(?:video|audio)\//.test(mime(path)))return this.writeStream(projectId,path,Readable.from([body]),options)
     return this.queueWrite(projectId,path,()=>this.writeFile(projectId,path,body,options))
   }
 

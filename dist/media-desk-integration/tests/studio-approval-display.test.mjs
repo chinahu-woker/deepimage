@@ -8,8 +8,9 @@ test('inline confirmations stay in their project and conversation and exclude ma
     {id:'manual',projectId:'P',status:'approved',binding:{origin:'canvas'}},
     {id:'foreign',projectId:'other',status:'pending'},
     {id:'done',projectId:'P',status:'submitting'}]
-  assert.deepEqual(conversationApprovals({approvals:rows},'P','one').map(row=>row.id),['a','done'])
-  assert.deepEqual(conversationApprovals({approvals:rows},'P','two').map(row=>row.id),['b','done'])
+  assert.deepEqual(conversationApprovals({approvals:rows},'P','one').map(row=>row.id),['a'])
+  assert.deepEqual(conversationApprovals({approvals:rows},'P','two').map(row=>row.id),['b'])
+  assert.deepEqual(conversationApprovals({approvals:rows},'P','main').map(row=>row.id),['done'])
 })
 test('confirmation summary uses the matching canvas name and frozen provider quote without changing its binding',()=>{
   const approval={binding:{type:'native-generation',kind:'video',accountId:'account-1',modelId:'newapi:1:video:wan3.0-video-prime',prompt:'long prompt '.repeat(1000),
@@ -73,4 +74,27 @@ test('a failed decision remains visible after server events settle it, using the
   assert.deepEqual(conversationApprovals({approvals:[]},'P','two',decisions),[])
   assert.deepEqual(conversationApprovals({approvals:[]},'other','one',decisions),[])
   assert.deepEqual(conversationApprovals({approvals:[]},'P','one',{a:{busy:false}}),[])
+})
+
+test('a new snapshot restores the confirmation when automatic permission is revoked during preparation',()=>{
+  const submitting={id:'a',projectId:'P',status:'submitting',updatedAt:'2026-12-07T00:00:00.000Z'}
+  const pending={...submitting,status:'pending',updatedAt:'2026-12-07T00:00:00.001Z'}
+  const [row]=conversationApprovals({approvals:[pending]},'P','main',{a:{approval:submitting,settled:true}})
+  assert.equal(row.status,'pending')
+  assert.equal(approvalState(row,{}).canApprove,true)
+})
+
+test('uncertain tasks offer help in the original conversation and reflect the replacement decision',()=>{
+  const original={id:'a',projectId:'P',runId:'old',threadId:'main',status:'unknown',receipt:{jobId:'job-a',error:'HTTP 500'},
+    binding:{type:'native-generation',origin:'agent',nativeInput:{nodeId:'shot'}}}
+  const replacement={...original,id:'b',runId:'retry',status:'pending',binding:{...original.binding,replacesJobId:'job-a'}}
+  assert.equal(approvalState(original,{approvals:[original]}).canRecover,true)
+  assert.equal(approvalDisplay(replacement).replacement,true)
+  const waiting=approvalState(original,{approvals:[original,replacement]})
+  assert.equal(waiting.canRecover,false)
+  assert.equal(waiting.status,'已准备重试，等待确认')
+  const history={...original,status:'cancelled',receipt:{...original.receipt,outcome:'unknown',replacementJobId:'job-b'}}
+  assert.deepEqual(conversationApprovals({approvals:[history]},'P','main'),[history])
+  assert.equal(approvalState(history,{}).replaced,true)
+  assert.equal(approvalState(history,{}).canApprove,false)
 })

@@ -341,9 +341,11 @@ export function ProjectHome() {
 
 const FOLDER_FLAP_STROKE = 'M25 0.5H136.084C142.905 0.5 149.417 3.3431 154.054 8.3457L177.713 33.874C182.539 39.0808 189.317 42.04 196.416 42.04H296C309.531 42.04 320.5 53.0092 320.5 66.54V216C320.5 229.531 309.531 240.5 296 240.5H25C11.469 240.5 0.5 229.531 0.5 216V25C0.5 11.469 11.469 0.5 25 0.5Z'
 
-function FolderDocPlaceholder() {
+/** 项目没有可用素材时的占位纸页；glyph 为项目名首字，用于区分不同项目。 */
+function FolderDocPlaceholder({ glyph }) {
   return <span className="md-folder-doc" aria-hidden="true">
     <span className="md-folder-doc-head" />
+    {glyph ? <span className="md-folder-doc-glyph">{glyph}</span> : null}
     <span className="md-folder-doc-row"><span /><span /></span>
     <span className="md-folder-doc-row"><span /><span /></span>
     <span className="md-folder-doc-row"><span /><span /></span>
@@ -359,11 +361,23 @@ const normalizeCoverSrc = src => {
   return trimmed.startsWith('media-desk/') ? '/' + trimmed : trimmed
 }
 
-function FolderSheet({ entry, slotClass, visible }) {
+/** 由项目 id 推导稳定的色相，让没有素材的项目也能通过颜色区分。 */
+function folderHueOf(seed) {
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  return (hash % 12) * 30 + 15
+}
+
+function titleGlyphOf(title) {
+  return Array.from(String(title || '').trim())[0] || ''
+}
+
+function FolderSheet({ entry, slotClass, visible, glyph = '' }) {
   const [failed, setFailed] = React.useState(false)
   React.useEffect(() => { setFailed(false) }, [entry?.src, entry?.kind])
   const showMedia = Boolean(entry?.src) && !failed
   const videoSrc = showMedia && entry.kind === 'video' ? (entry.src.includes('#') ? entry.src : `${entry.src}#t=0.1`) : ''
+  const placeholder = <FolderDocPlaceholder glyph={glyph} />
   return <span className={`md-folder-card ${slotClass}`}>
     {showMedia && entry.kind === 'image' ? (
       <>
@@ -374,8 +388,8 @@ function FolderSheet({ entry, slotClass, visible }) {
       visible ? <>
         <video src={videoSrc} muted playsInline preload="metadata" onError={() => setFailed(true)} />
         <span className="md-folder-badge">VIDEO</span>
-      </> : <FolderDocPlaceholder />
-    ) : <FolderDocPlaceholder />}
+      </> : placeholder
+    ) : placeholder}
   </span>
 }
 
@@ -423,18 +437,17 @@ function ProjectFolderCard({ item,now }) {
     if (canvasCoverCache.has(cacheKey)) { setCanvasMedia(canvasCoverCache.get(cacheKey)); return }
     let active = true
     const id = encodeURIComponent(item.id)
-    Promise.allSettled([
-      request('project/materials?id=' + id),
-      request('project/library-assets?id=' + id),
-    ]).then(([matRes, libRes]) => {
-      const matList = (matRes.status === 'fulfilled' && Array.isArray(matRes.value?.materials) ? matRes.value.materials : [])
-        .filter(row => row && (row.itemId === item.id || (!row.itemId && row.canvas)))
-      const canvasFirst = [...matList.filter(row => row.canvas), ...matList.filter(row => !row.canvas)]
-      const libList = libRes.status === 'fulfilled' && Array.isArray(libRes.value?.materials) ? libRes.value.materials : []
-      const list = [...canvasFirst, ...libList].filter(row => row && ['image', 'video'].includes(row.kind) && (row.preview || row.src))
+    // 只取本项目自己的素材与显式引用的参考素材；素材库是全局共享的，不能作为项目封面。
+    request('project/materials?id=' + id).then(payload => {
+      const visual = row => row && ['image', 'video'].includes(row.kind) && (row.preview || row.src)
+      const own = row => row.itemId === item.id
+      const canvasFirst = rows => [...rows.filter(row => row.canvas), ...rows.filter(row => !row.canvas)]
+      const materials = Array.isArray(payload?.materials) ? payload.materials : []
+      const references = Array.isArray(payload?.references) ? payload.references : []
+      const list = [...canvasFirst(materials.filter(row => visual(row) && own(row))), ...canvasFirst(references.filter(visual))]
       canvasCoverCache.set(cacheKey, list)
       if (active) setCanvasMedia(list)
-    })
+    }).catch(() => { /* 封面获取失败时保留基础封面与占位纸页 */ })
     return () => { active = false }
   }, [visible, item.id, cacheKey, baseCovers.length])
 
@@ -466,7 +479,10 @@ function ProjectFolderCard({ item,now }) {
     } finally { setBusy(false) }
   }
 
+  const hue = folderHueOf(item.id)
+  const glyph = titleGlyphOf(item.title)
   return <div ref={ref} className={`md-folder-item${renaming ? ' is-editing' : ''}`} role="button" tabIndex={0}
+    style={{ '--folder-hue': hue }}
     aria-label={item.title || t('未命名项目')}
     onClick={() => { if (!renaming) openItem(item.id) }}
     onKeyDown={event => { if (!renaming && event.target === ref.current && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openItem(item.id) } }}>
@@ -476,7 +492,7 @@ function ProjectFolderCard({ item,now }) {
         <span className="md-folder-cards">
           <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} />
           <FolderSheet entry={covers[1]} slotClass="is-mid" visible={visible} />
-          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} />
+          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} glyph={glyph} />
         </span>
         <span className="md-folder-flap">
           <span className="md-folder-flap-blur" />

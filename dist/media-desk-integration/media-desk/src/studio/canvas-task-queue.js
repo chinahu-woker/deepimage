@@ -48,6 +48,11 @@ function needsApplication(node) {
   return Boolean(node && !['failed','cancelled'].includes(node.state) && (node.state!=='succeeded' || !node.applied))
 }
 
+function canConfirmImageNotAccepted(job) {
+  return job?.kind === 'image' && job.status === 'unknown' && Boolean(job.request.nativeTaskId && job.request.dispatchStarted) &&
+    !job.request.providerTaskId && !job.request.replacedByJobId && !job.outputAssetId
+}
+
 export function canvasTaskRows(studio,projectId) {
   const db=studio.workspace.db,graph=savedGraph(studio,projectId),byId=new Map([...graph.history,...graph.tasks])
   const legacy=db.prepare(`SELECT id AS taskId,record_json->>'$.mediaType' AS kind,record_json->>'$.nodeId' AS nodeId,
@@ -56,9 +61,10 @@ export function canvasTaskRows(studio,projectId) {
     record_json->>'$.autoAbandoned' AS autoAbandoned
     FROM studio_legacy_tasks WHERE project_id=?`).all(projectId)
   for(const row of legacy)byId.set(row.taskId,{...byId.get(row.taskId),...row})
-  for(const job of db.prepare(`SELECT kind,model_id AS model,status AS state,error,updated_at AS updatedAt,
+  for(const job of db.prepare(`SELECT kind,model_id AS model,status AS state,error,updated_at AS updatedAt,output_asset_id AS outputAssetId,
     request_json->>'$.nativeTaskId' AS taskId,request_json->>'$.nativeInput.canvasPath' AS canvasId,
     request_json->>'$.nativeInput.nodeId' AS nodeId,substr(request_json->>'$.nativeInput.prompt',1,60) AS title,
+    request_json->>'$.dispatchStarted' AS dispatchStarted,request_json->>'$.providerTaskId' AS providerTaskId,request_json->>'$.replacedByJobId' AS replacedByJobId,
     request_json->>'$.cancelRequested' AS abandoned,request_json->>'$.autoAbandoned' AS autoAbandoned FROM generation_jobs
     WHERE project_id=? AND request_json->>'$.nativeTaskId' IS NOT NULL`).all(projectId))byId.set(job.taskId,job)
   return Array.from(byId.values()).flatMap(row=>{
@@ -70,10 +76,12 @@ export function canvasTaskRows(studio,projectId) {
     const abandoned=Boolean(row.abandoned || row.state==='cancelled' || saved?.state==='cancelled')
     const waitingForNode=['completed','succeeded'].includes(row.state) && needsApplication(saved)
     const status=abandoned ? 'abandoned' : waitingForNode ? 'attention' : states[row.state] || 'attention'
+    const canConfirmNotAccepted=canConfirmImageNotAccepted({kind:row.kind,status:row.state,outputAssetId:row.outputAssetId,
+      request:{nativeTaskId:row.taskId,dispatchStarted:row.dispatchStarted,providerTaskId:row.providerTaskId,replacedByJobId:row.replacedByJobId}})
     return [{taskId:row.taskId,nodeId,canvasId,title:saved?.title || row.title,kind,model:row.model || saved?.model,
       status,abandoned,autoAbandoned:Boolean(row.autoAbandoned),failed:row.state==='failed',waitingForNode,active:status==='active',done:status==='completed' ? 1 : 0,total:1,
-      canAbandon:!abandoned && status!=='completed',canLocate:Boolean(paths?.has(canvasId)),
-      error:waitingForNode && !abandoned ? '生成结果等待写入原节点。' : status==='attention' || row.autoAbandoned ? row.error || saved?.error || (row.state==='interrupted' ? '上次提交的结果待核对。' : undefined) : undefined,
+      canAbandon:!abandoned && status!=='completed',canConfirmNotAccepted,canLocate:Boolean(paths?.has(canvasId)),
+      error:waitingForNode && !abandoned ? '生成结果等待写入原节点。' : status==='attention' || row.autoAbandoned || canConfirmNotAccepted ? row.error || saved?.error || (row.state==='interrupted' ? '上次提交的结果待核对。' : undefined) : undefined,
       at:Date.parse(row.updatedAt || '') || 0}]
   })
 }
@@ -83,7 +91,7 @@ export async function abandonFailedCanvasTasks(api,projectId) {
     await abandonCanvasTask(api,projectId,row.taskId,{automatic:true})
 }
 
-export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false,automatic=false}={}) {
+export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false,automatic=false,confirmedNotAccepted=false}={}) {
   if(typeof taskId!=='string' || !taskId || taskId.length>256)throw studioError('TASK_REQUIRED','请选择要放弃的生成任务。',400)
   const {studio,workspace}=api,db=workspace.db
   if(!api.job(projectId,taskId))await studio.desk.toonflow.legacyTasks?.migrate(projectId)
@@ -100,6 +108,15 @@ export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false,au
     if(!job && !record && !saved && !archived)throw studioError('TASK_NOT_FOUND','此任务已不在当前项目中。',404)
     const origin=job?.request.nativeInput || record || saved || archived || {}
     const receipt={projectId,taskId,canvasId:saved?.canvasId || origin.canvasPath || origin.canvasId,nodeId:origin.nodeId}
+    if (confirmedNotAccepted) {
+      if (!fromQueue || !job || (job.request.confirmedNotAccepted !== true && !canConfirmImageNotAccepted(job)))
+        throw studioError('TASK_NOT_RECONCILABLE','当前任务无法标记为服务商未受理。',409)
+      if (job.request.confirmedNotAccepted === true) return {...receipt,retryAllowed:true}
+      workspace.updateJob(job.id,{status:'cancelled',request:{...job.request,cancelRequested:true,confirmedNotAccepted:true}})
+      studio.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id,error:job.error,confirmedNotAccepted:true},'cancelled')
+      studio.repository.event(projectId,'canvas.task-abandoned',receipt)
+      return {...receipt,retryAllowed:true}
+    }
     if(job?.request.cancelRequested || record?.cancelRequested)return receipt
     const state=job?.status || origin.state
     if(automatic && state!=='failed')return receipt
@@ -110,6 +127,8 @@ export async function abandonCanvasTask(api,projectId,taskId,{fromQueue=false,au
     if(job) {
       if(job.status==='awaiting_approval' && ['pending','approved'].includes(studio.repository.approval(projectId,job.request.approvalId)?.status))
         studio.repository.decideApproval(projectId,job.request.approvalId,false)
+      if (job.status === 'queued' && job.request.dispatchStarted === false)
+        studio.repository.settleApproval(projectId,job.request.approvalId,{jobId:job.id},'cancelled')
       const keepTracking=job.outputAssetId || ['completed','failed','needs_attention','unknown'].includes(job.status) || job.request.providerTaskId || job.request.dispatchStarted
       workspace.updateJob(job.id,{status:keepTracking ? job.status : 'cancelled',request:{...job.request,cancelRequested:true,...(automatic && {autoAbandoned:true})}})
     } else {

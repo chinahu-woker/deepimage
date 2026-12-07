@@ -67,6 +67,56 @@ function fixture(t, modelStream) {
 
 const done = { type: 'finish', reason: { kind: 'stop' } }
 
+test('director skills are selected before the first creation call and persist with the run',async t=>{
+  let requests=0
+  const f=fixture(t,async function*(request){
+    requests++
+    assert.match(request.system,/dramake/)
+    assert.match(request.system,/speakerId/)
+    assert.match(request.system,/generation-blocks-and-edit-beats/)
+    assert.match(request.system,/当前选定模型/)
+    assert.ok(!request.system.includes('Module: Brand Promo'))
+    yield {type:'text-delta',index:0,text:'雨巷动作分镜方案：动作因果、湿地反馈和连续性已列明，尚未生成视频。'}
+    yield done
+  })
+  const result=await f.run('director-route','只输出15秒雨巷动作片的分镜方案，不要生成视频')
+  assert.ok(!result.errors?.length)
+  const saved=JSON.parse(f.db.prepare("SELECT state_json FROM studio_agent_loops WHERE run_id='director-route' AND lane='main'").get().state_json)
+  assert.equal(saved.directorWorkflow.primaryId,'dramake')
+  assert.equal(saved.directorWorkflow.mode,'plan')
+  assert.equal(f.repository.approvals('P').length,0)
+  await f.run('director-route','只输出15秒雨巷动作片的分镜方案，不要生成视频')
+  assert.equal(requests,1)
+})
+
+test('a model-selected semantic route replaces the suggested skill context on the next round',async t=>{
+  let requests=0
+  const f=fixture(t,async function*(request){
+    if(++requests===1)yield* call('studio_skill',{action:'route',request:'只输出这段短片的分镜方案',type:'emotional-performance'})
+    else {
+      assert.match(request.system,/Dramake/)
+      assert.match(request.system,/audio-and-dubbing/)
+      yield {type:'text-delta',index:0,text:'方案已写好，尚未生成。'};yield done
+    }
+  })
+  await f.run('semantic-route','只输出这段短片的分镜方案')
+  const saved=JSON.parse(f.db.prepare("SELECT state_json FROM studio_agent_loops WHERE run_id='semantic-route' AND lane='main'").get().state_json)
+  assert.equal(saved.directorWorkflow.type,'emotional-performance')
+  assert.equal(requests,2);assert.equal(f.repository.approvals('P').length,0)
+})
+
+test('reply-only planning exposes reference tools but excludes plan writes, canvas changes and charged generation',async t=>{
+  const f=fixture(t,async function*(request){
+    const names=request.tools.map(tool=>tool.name)
+    assert.ok(names.includes('studio_skill'))
+    for(const name of ['studio_plan','studio_canvas','studio_generate','studio_delegate','studio_web','studio_document'])assert.ok(!names.includes(name),name)
+    assert.match(request.system,/仅开放资料查询/)
+    yield {type:'text-delta',index:0,text:'分镜方案已在本回复中给出。'};yield done
+  })
+  const result=await f.run('reply-plan','本次仅做15秒动作片的制作方案，直接在回复中给出，不要保存画布或制作节点。')
+  assert.ok(!result.errors?.length);assert.equal(f.repository.approvals('P').length,0)
+})
+
 function canvasWork(f,writes) {
   f.studio.creativeTools.set('studio_canvas',defineTool({name:'studio_canvas',description:'更新镜头配置',
     parameters:{action:{type:'string'},index:{type:'integer'}},output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
