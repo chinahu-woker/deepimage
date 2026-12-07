@@ -1,8 +1,9 @@
 import {locateWebSelection} from './web-selection.js'
 import { randomUUID,createHash } from 'node:crypto'
-import { readFileSync,statSync } from 'node:fs'
+import { readFileSync,statSync,openSync,readSync,closeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fingerprint, studioError } from './repository.js'
+import {fileDigest,rememberedDigest,rememberDigest} from '../media-storage.js'
 
 const parse = value => JSON.parse(value)
 const now = () => new Date().toISOString()
@@ -41,7 +42,13 @@ export class StudioObjects {
       const info=statSync(path),signature=[info.ino,info.size,info.mtimeMs,info.ctimeMs].join(':')
       const cached=this.fileHashes.get(path)
       if(cached?.signature === signature)return cached.sha256
-      const sha256=hash(readFileSync(path))
+      const recorded=rememberedDigest(this.db,path)
+      if(recorded){this.fileHashes.set(path,{signature,sha256:recorded});return recorded}
+      // Legacy synchronous indexes must never allocate the entire media file.
+      const digest=createHash('sha256'),fd=openSync(path,'r'),chunk=Buffer.allocUnsafe(256*1024)
+      try{let bytes;while((bytes=readSync(fd,chunk,0,chunk.length,null)))digest.update(chunk.subarray(0,bytes))}finally{closeSync(fd)}
+      const sha256=digest.digest('hex')
+      rememberDigest(this.db,path,sha256)
       this.fileHashes.set(path,{signature,sha256})
       return sha256
     }catch{return undefined}
@@ -297,9 +304,9 @@ export class StudioObjects {
       const path=this.studio.workspace.localFilePath(asset.filePath)
       if(!path)throw studioError('MISSING_ASSET','找不到本地素材。',404)
       if(!snapshot.sha256)throw studioError('VERSION_NOT_VERIFIABLE','原素材版本缺少可核对的内容记录，请重新读取当前素材。',409)
-      const body=await readFile(path)
-      if(hash(body) !== snapshot.sha256)throw studioError('VERSION_NOT_FOUND','原素材文件已变化，未使用新内容替代历史版本。',404)
-      return {body,mimeType:asset.mimeType || ({mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime',m4v:'video/x-m4v',mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[asset.filePath.split('.').pop().toLowerCase()] || 'application/octet-stream'}
+      if(await fileDigest(path) !== snapshot.sha256)throw studioError('VERSION_NOT_FOUND','原素材文件已变化，未使用新内容替代历史版本。',404)
+      const body=statSync(path).size>32*1024*1024 ? null : await readFile(path)
+      return {...(body ? {body}:{path}),mimeType:asset.mimeType || ({mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime',m4v:'video/x-m4v',mkv:'video/x-matroska',avi:'video/x-msvideo',mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[asset.filePath.split('.').pop().toLowerCase()] || 'application/octet-stream'}
     }
     if(snapshot.document)return {body:Buffer.from(JSON.stringify(snapshot.document,null,2)),mimeType:'application/json; charset=utf-8'}
     if(snapshot.plan)return {body:Buffer.from(JSON.stringify(snapshot.plan,null,2)),mimeType:'application/json; charset=utf-8'}
@@ -320,12 +327,14 @@ export class StudioObjects {
     if(!file.sha256)throw studioError('VERSION_NOT_VERIFIABLE','原素材版本缺少可核对的内容记录，请重新读取当前素材。',409)
     const current=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=? AND revision=?').get(projectId,file.path,file.storageRevision)
     if(current) {
-      const result=await this.studio.canvasFiles.read(projectId,file.path)
+      let result=await this.studio.canvasFiles.descriptor(projectId,file.path)
+      if(result.size<=32*1024*1024)result=await this.studio.canvasFiles.read(projectId,file.path)
       const latest=this.db.prepare('SELECT revision FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,file.path)
       if(latest?.revision === file.storageRevision && result.revision === file.sha256)return result
     }
-    const candidates=this.db.prepare('SELECT body FROM studio_canvas_file_history WHERE project_id=? AND path=? AND revision=? AND body IS NOT NULL ORDER BY id').all(projectId,file.path,file.storageRevision)
-    const archived=candidates.find(row=>hash(row.body) === file.sha256)
+    const candidates=this.db.prepare('SELECT body,source_path FROM studio_canvas_file_history WHERE project_id=? AND path=? AND revision=? ORDER BY id').all(projectId,file.path,file.storageRevision)
+    for(const candidate of candidates)if(candidate.source_path && candidate.body===null && await fileDigest(candidate.source_path).catch(()=>null)===file.sha256)return {path:candidate.source_path,mimeType:({mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm',mkv:'video/x-matroska',avi:'video/x-msvideo'})[file.path.split('.').pop().toLowerCase()] || 'application/octet-stream'}
+    const archived=candidates.find(row=>row.body && hash(row.body) === file.sha256)
     if(!archived)throw studioError('VERSION_NOT_FOUND','找不到该素材的原始版本，未使用新版本替代。',404)
     const ext=file.path.split('.').pop().toLowerCase()
     return {body:Buffer.from(archived.body),mimeType:({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',mp4:'video/mp4',webm:'video/webm',mp3:'audio/mpeg',wav:'audio/wav'}[ext] || 'application/octet-stream')}

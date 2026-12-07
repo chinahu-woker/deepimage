@@ -14,6 +14,7 @@ import { coverDataUrl } from './cover.js'
 import { chatKey, conversationCursor, inConversation, findTurnAnswer, matchesTaskDestination } from '../src/project-chat.js'
 import { lang, plural, setLanguagePreference, t } from './i18n.js'
 import { DOCUMENT_TYPES, uploadLimit, uploadSizeMessage } from '../src/upload-limits.js'
+import {uploadLargeMedia} from './media-import-queue.js'
 
 const BASE = 'media-desk/'
 
@@ -700,13 +701,14 @@ export async function captureUrl(url, extra = {}) {
 
 export function uploadFileType(file) {
   const extension = file.name?.split('.').at(-1)?.toLowerCase()
-  const videoType = { mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm' }[extension]
+  const videoType = { mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm',mkv:'video/x-matroska',avi:'video/x-msvideo',mts:'video/mp2t',m2ts:'video/mp2t' }[extension]
   return DOCUMENT_TYPES['.' + extension] || videoType || file.type || 'application/octet-stream'
 }
 
-export async function uploadFile(file) {
+export async function uploadFile(file,options={}) {
   const type = uploadFileType(file)
   if (file.size > uploadLimit(type)) throw new Error(t(uploadSizeMessage(type)))
+  if(type.startsWith('video/'))return uploadLargeMedia(file,options)
   const res = await fetch(`${BASE}upload`, { method: 'POST', headers: { 'content-type': type, 'x-media-desk-lang': lang() }, body: file })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || t('上传失败'))
@@ -714,7 +716,7 @@ export async function uploadFile(file) {
 }
 
 export async function captureFiles(files) {
-  for (const file of files) {
+  await Promise.all([...files].map(async file=>{
     try {
       const material = await uploadFile(file)
       const { src, kind } = material
@@ -724,7 +726,7 @@ export async function captureFiles(files) {
     } catch (err) {
       report(err)
     }
-  }
+  }))
 }
 
 export async function refreshAccount(payload) {

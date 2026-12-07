@@ -1,3 +1,4 @@
+import { copyMediaFile } from '../media-storage.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -274,7 +275,7 @@ export class StudioCreativeDirector {
     const media = await this.studio.objects.media(projectId, ref.resourceId, ref.versionId)
     const ext = ({ 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/flac': 'flac' })[media.mimeType] || 'mp3'
     const name = `director-music-${fingerprint([ref.resourceId, ref.versionId])}.${ext}`, path = join(this.studio.workspace.filesDir, name)
-    try { await writeFile(path, media.body, { flag: 'wx' }) } catch (error) {
+    try { if(media.path)await copyMediaFile(media.path,path,{signal});else await writeFile(path, media.body, { flag: 'wx' }) } catch (error) {
       if (error.code !== 'EEXIST') throw error
       if (!(await readFile(path)).equals(media.body)) throw studioError('MUSIC_CACHE_CHANGED', '本地分析副本已变化，请核对原音轨。', 409)
     }

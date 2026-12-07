@@ -79,9 +79,9 @@ test('local FreeCut imports preserve videos over 100 MB on disk without putting 
   assert.equal(await f.files.fileRevision('P',imported.path),expected)
   assert.deepEqual(await f.files.materializeAsset('P',asset.id),imported)
   assert.equal(f.workspace.db.prepare('SELECT body FROM studio_canvas_files WHERE project_id=? AND path=?').get('P',imported.path).body,null)
-  // The larger local-media allowance does not change ordinary upload limits
-  // or allow another principal to write into the project.
-  assert.equal((await f.request('write',{scope:'workspaces/files',method:'PUT',raw:true,body:source(),params:{path:'ordinary.mp4'}})).statusCode,413)
+  // Ordinary local video writes use the same streaming path. Other principals
+  // still cannot write into the project.
+  assert.equal((await f.request('write',{scope:'workspaces/files',method:'PUT',raw:true,body:source(),params:{path:'ordinary.mp4'}})).statusCode,200)
   assert.equal((await f.request('write',{scope:'workspaces/files',method:'PUT',raw:true,body:Buffer.from('no'),owner:false,params:{path,editorDraft:'true'}})).statusCode,403)
 })
 

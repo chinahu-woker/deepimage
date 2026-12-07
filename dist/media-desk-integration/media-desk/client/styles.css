@@ -993,8 +993,8 @@ body[data-ds-dark-theme] .md-folder-grid {
 .md-canvas-project-bar > :is(button,a) { border-radius: 999px; transition: transform .18s cubic-bezier(.22, 1, .36, 1), background-color .15s ease; will-change: transform; }
 .md-canvas-project-bar > :is(button,a):hover { transform: translateY(-2px) scale(1.06); }
 .md-canvas-project-bar > :is(button,a):active { transform: scale(0.96); }
-.md-canvas-homebar { display: flex; align-items: center; gap: 14px; flex: none; min-height: 48px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--card); }
-.md-canvas-homebar > .md-btn { flex: none; }
+.md-canvas-homebar { position: relative; z-index: 6; display: flex; align-items: center; gap: 14px; flex: none; min-height: 48px; padding: 6px 14px 6px max(14px, var(--dsh-frame-leading-clearance, 0px)); border-bottom: 1px solid var(--line); background: var(--card); }
+.md-canvas-homebar > .md-btn { flex: none; -webkit-app-region: no-drag; }
 .md-canvas-homebar > .md-creative-tasks-trigger { margin-inline-start:auto; }
 .md-task-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; max-width:18rem; }
 .md-task-actions small { flex-basis:100%; color:var(--ink2); }
@@ -1519,3 +1519,13 @@ button.md-receipt.md-action-pill.is-clickable:hover { background: color-mix(in s
 .md-attachment-dialog audio { width:100%; }
 .md-attachment-dialog a { align-self:flex-end; font-size:12px; color:var(--ink2); }
 .md-project-composer .md-mention-editor { min-height:90px; max-height:280px; padding:4px 4px 6px; font-size:15px; line-height:24px; }
+
+.md-media-imports { position:fixed; bottom:16px; right:16px; z-index:90; width:min(380px,calc(100vw - 100px)); border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--ink); box-shadow:0 8px 28px #0002; }
+.md-media-imports summary { cursor:pointer; padding:12px 16px; font-size:13px; }
+.md-media-import-list { max-height:min(380px,50vh); overflow:auto; padding:0 14px 10px; }
+.md-media-import-list article { padding:10px 0; border-top:1px solid var(--line); display:grid; gap:6px; font-size:12px; }
+.md-media-import-list strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.md-media-import-list progress { width:100%; height:5px; accent-color:var(--md-accent,#487cff); }
+.md-media-import-list button { border:0; padding:4px 8px; margin-right:5px; border-radius:6px; background:var(--md-hover,#8882); color:inherit; cursor:pointer; }
+
+.md-import-reselect{position:relative;display:inline-flex;padding:4px 8px;cursor:pointer;border:1px solid var(--line);border-radius:6px;font-size:12px}.md-import-reselect input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}

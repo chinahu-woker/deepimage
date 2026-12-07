@@ -12,6 +12,7 @@ import { studioStaticRoot } from './static-assets.js'
 import { nativeGenerationInput } from './generation-source.js'
 import { createStudioMediaPreview } from './media-preview.js'
 import { canvasLibraryOperation } from '../asset-library.js'
+import {join} from 'node:path'
 
 const ok=data => ({code:200,message:'成功',data})
 
@@ -258,6 +259,18 @@ export class StudioCanvasApi {
         res.writeHead(200,{'content-type':preview.mimeType,'cache-control':'no-store'});res.end(preview.body)
       }finally{req.off('aborted',cancel);res.off('close',cancel)}
     }
+    else if(path==='media/analysis' && ['GET','POST'].includes(method)) {
+      const params=method==='GET'?Object.fromEntries(url.searchParams):body
+      const file=await files.descriptor(projectId,params.path)
+      if(!file.path)throw studioError('INVALID_MEDIA','请先保存本地视频素材。',422)
+      send(await this.studio.desk.mediaImports.analysis.request(file.path,params,{retry:params.retry==='true',cancel:params.cancel===true}))
+    }
+    else if(path==='media/proxy' && method==='GET') {
+      const file=await files.descriptor(projectId,url.searchParams.get('path'))
+      if(!file.path)throw studioError('INVALID_MEDIA','请先保存本地视频素材。',422)
+      const proxy=await this.studio.desk.mediaImports.proxies.request(file.path,{force:url.searchParams.get('force')==='true',retry:url.searchParams.get('retry')==='true'})
+      send(proxy.original ? {...proxy,previewSrc:'/media-desk/v2/projects/'+encodeURIComponent(projectId)+'/canvas-api/workspaces/files/read?path='+encodeURIComponent(url.searchParams.get('path'))} : proxy)
+    }
     else if(path.startsWith('assets/')) {
       const action=path.slice(7),methods={list:'GET',read:'GET',save:'PUT',mkdir:'POST',rename:'POST',remove:'DELETE'}
       if(methods[action]!==method)throw studioError('INVALID_METHOD','不支持的素材库操作。',405)
@@ -271,17 +284,26 @@ export class StudioCanvasApi {
       } else send(result)
     }
     else if (path.startsWith('workspaces/files/')) {
-      const action=path.slice('workspaces/files/'.length),params=method === 'GET' ? Object.fromEntries(url.searchParams) : body
+      const action=path.slice('workspaces/files/'.length),params=['GET','HEAD'].includes(method) ? Object.fromEntries(url.searchParams) : body
       if (action === 'list') {await files.syncDirectory(projectId,params.path);send({directory:files.directory(projectId),empty:!files.list(projectId).length,entries:files.list(projectId,params.path)})}
       else if (action === 'read') {
-        const file=await files.read(projectId,params.path)
-        if (params.snapshot === 'true') send({text:file.body.toString('utf8'),revision:file.revision,encoding:'utf-8'})
-        else {res.writeHead(200,{'content-type':file.mimeType,'cache-control':'no-store','x-studio-revision':file.revision});res.end(file.body)}
+        const file=await files.descriptor(projectId,params.path)
+        res.setHeader('x-studio-revision',file.revision)
+        if (params.snapshot === 'true') {
+          if(file.size>32*1024*1024)throw studioError('TEXT_TOO_LARGE','文本快照超过 32 MB。',413)
+          send({text:(file.body || await readFile(file.path)).toString('utf8'),revision:file.revision,encoding:'utf-8'})
+        } else if(file.path)await sendFile(req,res,file.path,file.mimeType)
+        else {res.writeHead(200,{'content-type':file.mimeType,'cache-control':'no-store'});res.end(file.body)}
       } else if (action === 'write' && method === 'PUT') {
         const path=files.path(url.searchParams.get('path')),expectedRevision=url.searchParams.get('expectedRevision') ?? undefined
         if(path.endsWith('.json') && expectedRevision === undefined && files.db.prepare('SELECT path FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path))throw studioError('REVISION_REQUIRED','请先读取文件的版本，再保存修改。',409)
         const options={exclusive:url.searchParams.get('exclusive') === 'true',expectedRevision}
         send(await (body===req ? files.writeStream(projectId,path,req,options) : files.write(projectId,path,body,options)))
+      }
+      else if(action==='importMedia' && method==='POST') {
+        const name=/^media-desk\/files\/([\w.-]+)$/.exec(params.src || '')?.[1]
+        if(!name)throw studioError('INVALID_MEDIA','请选择已导入的本地素材。',422)
+        send(await files.writeStream(projectId,params.path,null,{exclusive:params.exclusive===true,sourceFile:join(this.studio.legacy.filesDir,name)}))
       }
       else if (action === 'mkdir') {await files.mkdir(projectId,params.path);send({})}
       else if (action === 'remove') {await files.remove(projectId,params.path,params.recursive);send({})}
@@ -308,7 +330,7 @@ export class StudioCanvasApi {
       else if(action === 'export' && method === 'GET') {
         const zip=new ZipFile()
         const rows=files.db.prepare("SELECT path FROM studio_canvas_files WHERE project_id=? AND kind='file' ORDER BY path").all(projectId)
-        for(const row of rows){const file=await files.read(projectId,row.path);zip.addBuffer(file.body,files.path(row.path))}
+        for(const row of rows){const file=await files.descriptor(projectId,row.path);if(file.path)zip.addFile(file.path,files.path(row.path));else zip.addBuffer(file.body,files.path(row.path))}
         res.writeHead(200,{'content-type':'application/zip','content-disposition':'attachment; filename="creation-project.zip"','cache-control':'no-store'})
         zip.outputStream.on('error',error => res.destroy(error));zip.outputStream.pipe(res);zip.end()
       }

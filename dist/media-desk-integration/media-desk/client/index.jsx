@@ -19,6 +19,7 @@ import { CreativeTasks, CreativeTasksButton, useCreativeTasks } from './creative
 import { hideCanvasSessions } from './harness-workspace-list.js'
 import { Loading } from './loading.jsx'
 import {useBackgroundTasks} from './backgroundTasks.js'
+import {MediaImportProgress} from './MediaImportProgress.jsx'
 
 export { relayVideoInputs } from '../../src/video-pricing.js'
 export { connectErrorNotices } from './desk.js'
@@ -268,6 +269,7 @@ function Desk({ DefaultModels, PublishWorkspace, PlatformPost, OperationTools, O
         <CreativeSkillDraftDialog />
       </div>
       <Toast />
+      {ready && !isLogin ? <MediaImportProgress/> : null}
       {ready ? <CreativeBatchCanvas /> : null}
     </div>
   )

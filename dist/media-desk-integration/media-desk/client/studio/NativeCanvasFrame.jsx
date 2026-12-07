@@ -35,6 +35,10 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
       if(!ok)throw new Error('入库请求未能发送，请重试。')
       toast('AI 正在整理发布文案，完成后会保存到内容库。')
     }
+    const onAddToDraft=async ({canvasId,nodeId})=>{
+      const saved=await request(base+'content/draft',{canvasId,nodeId})
+      toast(saved?.replayed ? '该素材已在发布草稿中。' : '已直接添加到发布草稿。')
+    }
     const disconnect=()=>navigator.sendBeacon(new URL('media-desk/'+base+'canvas/disconnect',document.baseURI),JSON.stringify({connectionId}))
     window.addEventListener('pagehide',disconnect)
     const announce=state => {
@@ -158,7 +162,7 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
           let result,error
           try {
             result=await instance.call(call.name,call.args,call.canvasId,controller.signal)
-            if(call.name === 'studio:reload') {await instance.dispose(!result.discardPending);instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish,onAddToContent});mounted.current=instance;instance.setActive(active.current);documentsKey='';lastDocumentsCanvas='';void publish(instance.state());void syncDocuments(true)}
+            if(call.name === 'studio:reload') {await instance.dispose(!result.discardPending);instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish,onAddToContent,onAddToDraft});mounted.current=instance;instance.setActive(active.current);documentsKey='';lastDocumentsCanvas='';void publish(instance.state());void syncDocuments(true)}
           } catch(cause) {
             const code=cause.code || /^([A-Z_]+):/.exec(cause.message)?.[1]
             error={message:cause.message,code,status:cause.status || (code === 'REVISION_CONFLICT' ? 409 : 422)}
@@ -167,7 +171,7 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
           await request(base+'canvas/reply',{connectionId,requestId:call.requestId,result,error,state:instance.state()})
         })().catch(error => {if(!stopped && !controller.signal.aborted)setError(error.message)}).finally(()=>calls.delete(call.requestId))
       })
-      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish,onAddToContent})
+      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish,onAddToContent,onAddToDraft})
       if(stopped){await instance.dispose();return}
       mounted.current=instance
       instance.setActive(active.current)

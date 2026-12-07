@@ -2,7 +2,7 @@ import { DOCUMENT_TYPES } from './upload-limits.js'
 
 export const COMPOSER_FILE_TYPES = {
   image:'image/jpeg,image/png,image/webp,image/gif',
-  video:'video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm',
+  video:'video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts',
   text:Object.keys(DOCUMENT_TYPES).join(','),
   audio:'audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/ogg,.mp3,.wav,.m4a,.ogg',
 }

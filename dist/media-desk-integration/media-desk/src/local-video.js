@@ -1,3 +1,5 @@
+import {fileDigest} from './media-storage.js'
+import {prepareMediaTools,ffprobePath,ffmpegPath,openFilmEnv} from './openfilm-runtime.js'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -12,7 +14,7 @@ import { MAX_VIDEO_BYTES } from './upload-limits.js'
 import { videoScreenText } from './video-evidence.js'
 
 const exec = promisify(execFile)
-const LOCAL_VIDEO_EXTENSION = /\.(?:mp4|mov|m4v|webm)$/i
+const LOCAL_VIDEO_EXTENSION = /\.(?:mp4|mov|m4v|webm|mkv|avi|mts|m2ts)$/i
 
 export function isConversationVideoAttachment(part) {
   return part.type === 'file' && LOCAL_VIDEO_EXTENSION.test(part.attachment?.name || '')
@@ -53,25 +55,26 @@ export function conversationVideo(agent, name) {
 }
 
 export async function digestVideo(path, signal) {
-  let handle
-  try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const info = await handle.stat()
-    if (!info.isFile() || !info.size) throw new Error('视频文件为空或无法读取。')
-    if (info.size > MAX_VIDEO_BYTES) throw new Error('请选择 1 GB 以内的视频。')
-    const header = Buffer.alloc(12)
-    const { bytesRead } = await handle.read(header, 0, header.length, 0)
-    const atom = header.toString('ascii', 4, 8)
-    if (bytesRead < 8 || !['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(atom)) {
-      throw new Error('文件内容不是支持的视频格式，请使用 MP4 或 MOV。')
+  return fileDigest(path,signal)
+}
+
+async function portableEvidence(path,scratch,metadata,signal,analysis) {
+  let scan
+  if(analysis) {
+    for(;;){
+      signal?.throwIfAborted();scan=await analysis.request(path)
+      if(scan.state==='ready')break
+      if(scan.state==='error')throw new Error(scan.error)
+      await new Promise(resolve=>setTimeout(resolve,500))
     }
-    const hash = createHash('sha256')
-    for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk)
-    return hash.digest('hex')
-  } catch (error) {
-    if (['ENOENT', 'ELOOP', 'EACCES'].includes(error.code)) throw new Error('视频文件不可用，请重新上传。')
-    throw error
-  } finally { await handle?.close() }
+  }
+  const duration=Number(metadata.format.duration),frames=[]
+  for(const [index,fraction] of [.05,.23,.41,.59,.77,.95].entries()) {
+    const time=Math.max(0,Math.min(duration-.01,duration*fraction)),file=index+'.jpg'
+    await exec(ffmpegPath,['-nostdin','-v','error','-ss',String(time),'-i',path,'-map','0:v:0','-frames:v','1','-vf','scale=1280:720:force_original_aspect_ratio=decrease','-q:v','3',join(scratch,file)],{signal,timeout:30000,maxBuffer:1024*1024,windowsHide:true,env:openFilmEnv()})
+    frames.push({ms:time*1000,file})
+  }
+  return {durationMs:duration*1000,frames,segments:[],screenText:[],audio:'not-transcribed',scan:scan?.result}
 }
 
 export async function visionRoute(ctx, preferred, { acrossProviders = false } = {}) {
@@ -92,13 +95,11 @@ export async function visionRoute(ctx, preferred, { acrossProviders = false } = 
   return null
 }
 
-export async function analyzeLocalVideo(ctx, store, { path, title, selection, signal,lockedRoute,beforeStream, language = currentLang() === 'en' ? 'en-US' : 'zh-CN' }) {
-  if (process.platform !== 'darwin') throw new Error('本地视频分析目前需要 macOS。')
-  if (/\.webm$/i.test(path)) throw new Error('当前无法分析 WebM 视频，请转换为 MP4 后重新上传。')
+export async function analyzeLocalVideo(ctx, store, { path, title, selection, signal,lockedRoute,beforeStream,analysis, language = currentLang() === 'en' ? 'en-US' : 'zh-CN' }) {
   if (!['zh-CN', 'en-US'].includes(language)) throw new Error('请选择中文或英文音频转写。')
   const hash = await digestVideo(path, signal)
   const route = lockedRoute === undefined ? await visionRoute(ctx, selection) : lockedRoute
-  const key = createHash('sha256').update(JSON.stringify([2, hash, language, route?.provider, route?.model])).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify([3, hash, language, route?.provider, route?.model])).digest('hex')
   const cacheDir = join(store.root, 'local-video-analysis')
   const cache = join(cacheDir, key + '.json')
   let material
@@ -109,9 +110,14 @@ export async function analyzeLocalVideo(ctx, store, { path, title, selection, si
 
   const scratch = await mkdtemp(join(tmpdir(), 'deepoperation-local-video-'))
   try {
-    const bin = await transcriptionTool(scratch, signal)
+    await prepareMediaTools()
+    const probed=await exec(ffprobePath,['-v','error','-show_format','-of','json',path],{signal,timeout:30000,maxBuffer:1024*1024,windowsHide:true})
+    const metadata=JSON.parse(probed.stdout)
+    if(!(Number(metadata.format?.duration)>0))throw new Error('无法读取视频时长，请检查素材。')
     let data
-    try {
+    if(process.platform!=='darwin' || Number(metadata.format.duration)>300 || !/\.(mp4|mov|m4v)$/i.test(path))data=await portableEvidence(path,scratch,metadata,signal,analysis)
+    else try {
+      const bin = await transcriptionTool(scratch, signal)
       const { stdout } = await exec(bin, ['--video', path, scratch, language], { signal, timeout: 210_000, maxBuffer: 2_000_000 })
       data = JSON.parse(stdout)
     } catch (error) {
@@ -148,15 +154,17 @@ export async function analyzeLocalVideo(ctx, store, { path, title, selection, si
     const audioNotice = {
       missing: '视频没有音轨。', failed: '本机音频转写未完成。',
       'no-speech': '音轨中没有转写出可辨识的语音。',
+      'not-transcribed':'长视频与兼容格式的本次分析未转写音轨，不能据此判断对白、歌词或音乐。',
       transcript: '音频依据本机语音转写，低置信片段已标为听不清。',
     }[data.audio]
     if (!visual && !transcript && !screenText.length) throw new Error([frameNotice, audioNotice].filter(Boolean).join(' '))
     material = {
       durationMs: data.durationMs,
+      ...(data.scan && {segments:data.scan.segments,sceneCuts:data.scan.cuts,analysisCoverage:data.scan.notice}),
       ...(visual ? { visual, sampledFrames: frames.length, visionModel: route.model } : {}),
       ...(transcript ? { transcript } : {}),
       ...(screenText.length ? { screenText } : {}),
-      notice: [visual ? `画面依据 ${route.model} 分析的 ${frames.length} 张关键帧。` : frameNotice, audioNotice, screenText.length ? '附带可按时间核对的画面文字。' : ''].filter(Boolean).join(' '),
+      notice: [data.scan?.notice,visual ? `画面依据 ${route.model} 分析的 ${frames.length} 张关键帧。` : frameNotice, audioNotice, screenText.length ? '附带可按时间核对的画面文字。' : ''].filter(Boolean).join(' '),
     }
     if (visual && data.audio !== 'failed') {
       await mkdir(cacheDir, { recursive: true, mode: 0o700 })

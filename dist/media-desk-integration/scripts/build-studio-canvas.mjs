@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path'
 import { cp, mkdir, readFile, writeFile, readdir, rename, rm } from 'node:fs/promises'
 import {studioCanvasStartupPlugin} from './studio-canvas-startup.mjs'
 import {scopedNodeBundle} from './studio-node-runtime.mjs'
+import {studioMediaFiles} from './studio-media-files.mjs'
 
 const root=fileURLToPath(new URL('..',import.meta.url))
 const canvas=process.env.DEEP_OPERATION_TOONFLOW_ROOT || resolve(root,'../toonflow-integration')
@@ -28,6 +29,7 @@ for(const name of (await readdir(resolve(canvas,'packages/nodes'),{withFileTypes
   await build({...config,configFile:false,plugins:[studioCanvasStartupPlugin(),{
     name:'studio-canvas-history',enforce:'pre',
     transform(code,id) {
+      code=studioMediaFiles(code,id)
       if(id.endsWith('/videoGenerationNode/src/index.vue'))code=code
         .replace('<template #bottom>','<template #bottom="{ popupTarget }">')
         .replace('<el-popover v-model:visible="settingsVisible"','<el-popover :appendTo="popupTarget" :popperOptions="{ modifiers:[{name:\'preventOverflow\',options:{altAxis:true,tether:false,padding:8,boundary:popupTarget?.closest(\'.canvasRuntime\')}},{name:\'flip\',options:{boundary:popupTarget?.closest(\'.canvasRuntime\')}}] }" v-model:visible="settingsVisible"')
@@ -86,15 +88,23 @@ function followAnchor(){
         .replace('onMounted(() => {\n  updatePosition();','onMounted(() => {\n  updatePosition();\n  anchorFrame=requestAnimationFrame(followAnchor);')
         .replace('onBeforeUnmount(() => {\n  resizeObserver?.disconnect();','onBeforeUnmount(() => {\n  cancelAnimationFrame(anchorFrame);\n  resizeObserver?.disconnect();')
       if(id.endsWith('/nodeScaffold/src/nodeSkeleton.vue')){
-        code=code.replace('<slot name="topActions" />','<el-button v-if="studioAddToContent" text :icon="IconFolderPlus" :loading="studioSavingContent" :disabled="!assetOutputs.length" @click.stop="studioSaveContent">添加到内容库</el-button>\n          <slot name="topActions" />')
-          .replace('<el-dropdown-item :divided=', '<el-dropdown-item v-if="studioAddToContent && assetOutputs.length" :disabled="studioSavingContent" command="saveContent" :icon="IconFolderPlus">添加到内容库</el-dropdown-item>\n          <el-dropdown-item :divided=')
-          .replace('async function handleCommand(command: string) {','async function handleCommand(command: string) {\n  if(command === "saveContent"){await studioSaveContent();return;}')
+        code=code.replace('IconFolderPlus,','IconFolderPlus,\n  IconFilePlus,')
+          .replace('<slot name="topActions" />','<el-button v-if="studioAddToContent" text :icon="IconFolderPlus" :loading="studioSavingContent" :disabled="!assetOutputs.length" @click.stop="studioSaveContent">添加到内容库</el-button>\n          <el-button v-if="studioAddToDraft" text :icon="IconFilePlus" :loading="studioSavingDraft" :disabled="!assetOutputs.length" @click.stop="studioSaveDraft">添加到发布草稿</el-button>\n          <slot name="topActions" />')
+          .replace('<el-dropdown-item :divided=', '<el-dropdown-item v-if="studioAddToContent && assetOutputs.length" :disabled="studioSavingContent" command="saveContent" :icon="IconFolderPlus">添加到内容库</el-dropdown-item>\n          <el-dropdown-item v-if="studioAddToDraft && assetOutputs.length" :disabled="studioSavingDraft" command="saveDraft" :icon="IconFilePlus">添加到发布草稿</el-dropdown-item>\n          <el-dropdown-item :divided=')
+          .replace('async function handleCommand(command: string) {','async function handleCommand(command: string) {\n  if(command === "saveContent"){await studioSaveContent();return;}\n  if(command === "saveDraft"){await studioSaveDraft();return;}')
           .replace('const nodeEvent = useNodeEvent();',`const studioAddToContent=inject<any>("studioAddToContent",undefined);
 const studioSavingContent=ref(false);
 async function studioSaveContent(){
   if(studioSavingContent.value)return;
   studioSavingContent.value=true;
   try{await studioAddToContent(nodeId);}catch(error){ElMessage.error(error instanceof Error ? error.message : "入库失败，请重试。");}finally{studioSavingContent.value=false;}
+}
+const studioAddToDraft=inject<any>("studioAddToDraft",undefined);
+const studioSavingDraft=ref(false);
+async function studioSaveDraft(){
+  if(studioSavingDraft.value)return;
+  studioSavingDraft.value=true;
+  try{await studioAddToDraft(nodeId);}catch(error){ElMessage.error(error instanceof Error ? error.message : "添加到发布草稿失败，请重试。");}finally{studioSavingDraft.value=false;}
 }
 const nodeEvent = useNodeEvent();`)
         code=code.replace('import { computed, inject,','import { computed, provide, inject,')
@@ -163,6 +173,7 @@ await build({configFile:false,root:resolve(canvas,'apps/web'),base:'./',
   plugins:[studioCanvasStartupPlugin(),i18nPlugin(),vue(),components({dts:false,resolvers:[ElementPlusResolver(),name => name.startsWith('Icon') ? {name,from:'@tabler/icons-vue'} : undefined]}),{
     name:'studio-full-node-catalog',enforce:'pre',
     async transform(code,id) {
+      code=studioMediaFiles(code,id)
       // Native img/video/audio src attributes bypass the Axios/fetch adapter.
       if(id.endsWith('/canvas/components/assetLibrary.vue') || id.endsWith('/components/agent/mentionThumbnail.vue'))return code.replaceAll('`/api/assets/read?path=${encodeURIComponent(path)}`','(window as any).__deepOperationCanvasApi(`/api/assets/read?path=${encodeURIComponent(path)}`)')
       if(id.endsWith('/canvas/components/nodeMenu.vue'))return code.replace('const mediaEntries = [','const mediaEntries = [{type:"studio-web",label:"网页 / UI"},')
@@ -253,6 +264,7 @@ watch([remoteNodeTypes,nodeOptions,assetSelection], ([types,options,selection]) 
 async function loadRemoteNodes(`)
         .replace('enabledNodes.map(async (node) =>', 'enabledNodes.filter(node => reloadNames.has(node.name)).map(async (node) =>')
         .replace('(!workbenchEmbedded || workbenchResourceTypes.has("remote-" + node.name))','true')
+      return code
     },
   }],
   build:{outDir,emptyOutDir:true,lib:{entry:resolve(root,'media-desk/canvas/entry.ts'),formats:['es'],fileName:() => 'canvas.js'},sourcemap:false,minify:true,cssCodeSplit:false},

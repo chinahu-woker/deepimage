@@ -1,6 +1,7 @@
 import { previewUrl } from './material-mention.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
+import {copyMediaFile} from './media-storage.js'
 import { copyFile, link, lstat, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
@@ -12,7 +13,7 @@ import { MAX_VIDEO_BYTES } from './upload-limits.js'
 
 export const workflowMimes = { '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp', '.mp4':'video/mp4', '.webm':'video/webm', '.wav':'audio/wav', '.mp3':'audio/mpeg', '.flac':'audio/flac' }
 export const workflowFileLimit = 100 * 1024 * 1024
-export const canvasMimes = { ...workflowMimes, '.gif':'image/gif', '.mov':'video/quicktime', '.m4v':'video/mp4', '.m4a':'audio/mp4', '.aac':'audio/aac', '.ogg':'audio/ogg', '.opus':'audio/ogg' }
+export const canvasMimes = { ...workflowMimes, '.gif':'image/gif', '.mov':'video/quicktime', '.m4v':'video/mp4','.mkv':'video/x-matroska','.avi':'video/x-msvideo','.mts':'video/mp2t','.m2ts':'video/mp2t', '.m4a':'audio/mp4', '.aac':'audio/aac', '.ogg':'audio/ogg', '.opus':'audio/ogg' }
 const assetDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,32)
 const invalid = message => Object.assign(new Error(message), {status:400})
@@ -111,9 +112,9 @@ export async function pinSelectedCanvasMedia(store,item,target,nodes,kind,{editi
   if (!unique.length) throw invalid('选区没有符合要求的素材，请重新选择。')
   const issue = !library && !analysis && referenceLimitError(unique,{requireDuration:false,requireVisual:!selectedKinds.includes('audio')})
   if (issue) throw invalid(issue)
-  if (unique.some(row=>row.bytes > workflowFileLimit)) throw invalid('单个画布参考素材最多 100 MB。')
+  if (!library && !analysis && unique.some(row=>row.bytes > workflowFileLimit)) throw invalid('单个画布参考素材最多 100 MB。')
   if (keepBinding) return rows
-  return Promise.all(unique.map(async row=>({...await importCanvasMaterial(store,row),canvasMediaPath:row.path})))
+  return Promise.all(unique.map(async row=>({...await importCanvasMaterial(store,row,library || analysis ? MAX_VIDEO_BYTES : workflowFileLimit),canvasMediaPath:row.path})))
 }
 
 // Only expose actual outputs belonging to saved canvases in this project.
@@ -184,10 +185,10 @@ export async function importCanvasMaterial(store,row,limit = workflowFileLimit) 
   if (!(await stat(dest).catch(() => null))?.isFile()) {
     const before = await stat(row.file)
     const unchanged = info=> info.size === row.bytes && info.mtimeMs === row.mtimeMs
-    if (before.size > limit) throw invalid(limit === MAX_VIDEO_BYTES ? '视频文件超过 1 GB。' : '单个工作流素材最多 100 MB。')
+    if (before.size > limit) throw invalid(limit === MAX_VIDEO_BYTES ? '素材大小无效。' : '单个工作流素材最多 100 MB。')
     if (!unchanged(before)) throw invalid('画布素材已更新，请重新选择。')
     try {
-      await copyFile(row.file,tmp,constants.COPYFILE_EXCL)
+      await copyMediaFile(row.file,tmp)
       if (!unchanged(await stat(row.file))) throw invalid('画布素材已更新，请重新选择。')
       await rename(tmp,dest)
     }

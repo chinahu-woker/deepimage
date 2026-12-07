@@ -430,17 +430,17 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
     async flush() {
       const target = frame.current?.contentWindow
       if (!hasWorkspace || !target || !canvas) return
-      const id = crypto.randomUUID()
+      const requestId = crypto.randomUUID()
       return new Promise((resolve, reject) => {
         const finish = error => {
           clearTimeout(timeout)
-          reply.current.delete(id)
+          reply.current.delete(requestId)
           if (error) reject(new Error(error))
           else resolve()
         }
         const timeout = setTimeout(() => finish(t('保存画布超时，请重试。')), 8000)
-        reply.current.set(id, { id, finish })
-        target.postMessage({ type: 'deepoperation:flush-canvas', id }, new URL(canvas).origin)
+        reply.current.set(requestId, { id: requestId, finish })
+        target.postMessage({ type: 'deepoperation:flush-canvas', id: requestId, projectId: id }, new URL(canvas).origin)
       })
     },
   }), [canvas, hasWorkspace])

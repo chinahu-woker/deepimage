@@ -11,6 +11,7 @@ import { DOCUMENT_TYPES, uploadLimit } from './upload-limits.js'
 import { extractDocumentText } from './document-text.js'
 import { findTurnAnswer, trimConversation } from './project-chat.js'
 import { newId } from './ops.js'
+import {writeMediaStream} from './media-storage.js'
 
 const failure = (message,status=400)=>Object.assign(new Error(message),{status})
 const stale = ()=>failure('素材库中的文件已变化，请刷新素材后重新选择。',409)
@@ -59,9 +60,16 @@ export function canvasLibraryOperation(store,action,params={},body) {
       return {file:source.file,mimeType:DOCUMENT_TYPES[extname(params.path).toLowerCase()] || libraryMimes[extname(params.path).toLowerCase()] || canvasMimes[extname(params.path).toLowerCase()] || 'application/octet-stream'}
     }
     if(action==='save') {
-      if(!Buffer.isBuffer(body))throw failure('请发送文件原始内容。')
+      if(!Buffer.isBuffer(body) && !body?.[Symbol.asyncIterator])throw failure('请发送文件原始内容。')
       const limit=DOCUMENT_TYPES[extname(params.path).toLowerCase()]
-      if(!body.length || body.length>(limit ? uploadLimit(limit) : workflowFileLimit))throw failure('素材为空或超过允许的文件大小。',413)
+      const maximum=limit ? uploadLimit(limit) : /\.(?:mp4|mov|m4v|webm|mkv|avi|mts|m2ts)$/i.test(params.path) ? Number.MAX_SAFE_INTEGER : workflowFileLimit
+      if(Buffer.isBuffer(body) && (!body.length || body.length>maximum))throw failure('素材为空或超过允许的文件大小。',413)
+      if(!Buffer.isBuffer(body)) {
+        const path=join(dirname(source.file),'.asset-'+randomUUID()+'.part')
+        const staged=await writeMediaStream(path,body,{maxBytes:maximum})
+        try{await installFile({...staged,sha256:staged.sha256},source.file)}finally{await rm(path,{force:true})}
+        return {}
+      }
       const path=join(dirname(source.file),'.asset-'+randomUUID()+'.part'),handle=await open(path,'wx',0o600)
       try {await handle.writeFile(body)}catch(error){await rm(path,{force:true});throw error}finally{await handle.close()}
       const staged={path,sha256:createHash('sha256').update(body).digest('hex'),bytes:body.length}
@@ -122,7 +130,7 @@ async function entryAt(root,itemId,path) {
   const file=join(root,...path.split('/'))
   if (await realpath(file).catch(()=>null) !== file) return
   const info=await lstat(file).catch(()=>null)
-  if (!info?.isFile() || !info.size || info.size > (document ? uploadLimit(document) : workflowFileLimit)) return
+  if (!info?.isFile() || !info.size || info.size > (document ? uploadLimit(document) : mime?.startsWith('video/') ? Number.MAX_SAFE_INTEGER : workflowFileLimit)) return
   const revision=stamp(info)
   const id=createHash('sha256').update(JSON.stringify(['asset-library',path,revision])).digest('hex').slice(0,32)
   return {id,itemId,kind:document ? 'text' : mime.split('/',1)[0],mime,title:basename(path),project:'素材库',libraryPath:path,
@@ -191,7 +199,7 @@ async function stageFile(file,dir,signal,expected,document) {
   const hash=createHash('sha256')
   try {
     const before=await handle.stat()
-    if (!before.isFile() || !before.size || before.size > (document ? uploadLimit(document) : workflowFileLimit)) {
+    if (!before.isFile() || !before.size || before.size > (document ? uploadLimit(document) : /\.(mp4|mov|m4v|webm|mkv|avi|mts|m2ts)$/i.test(file) ? Number.MAX_SAFE_INTEGER : workflowFileLimit)) {
       throw failure(document ? '请选择 20 MB 以内的非空文档。' : '单个素材须为 100 MB 以内的非空文件。')
     }
     if (expected && stamp(before) !== expected) throw stale()

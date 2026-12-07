@@ -3,9 +3,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { newId } from '../ops.js'
 import { studioError } from './repository.js'
+import {fileDigest,copyMediaFile,regularMediaFile} from '../media-storage.js'
 
 const digest = body => createHash('sha256').update(body).digest('hex')
-const extensions = { 'image/png':'png', 'image/jpeg':'jpg', 'image/webp':'webp', 'image/gif':'gif', 'video/mp4':'mp4', 'video/webm':'webm', 'video/quicktime':'mov', 'audio/mpeg':'mp3', 'audio/wav':'wav', 'audio/mp4':'m4a' }
+const extensions = { 'image/png':'png', 'image/jpeg':'jpg', 'image/webp':'webp', 'image/gif':'gif', 'video/mp4':'mp4', 'video/x-m4v':'m4v', 'video/x-matroska':'mkv', 'video/x-msvideo':'avi', 'video/mp2t':'mts', 'video/webm':'webm', 'video/quicktime':'mov', 'audio/mpeg':'mp3', 'audio/wav':'wav', 'audio/mp4':'m4a' }
 const copyFields = input => {
   if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 180 || typeof input.body !== 'string' || !input.body.trim() || input.body.length > 40000)
     throw studioError('INVALID_COPY','请先写好标题和正文（标题最多 180 字，正文最多 40000 字）。')
@@ -53,18 +54,21 @@ export class StudioContentLibrary {
   }
   async save(projectId,input) {
     const copy=copyFields(input),{resource,kind,text}=await this.source(projectId,input)
-    let body,ext
+    let body,ext,source
     if(kind === 'text' && !resource.snapshot.textFile) {
       body=Buffer.from(resource.snapshot.data?.outputs?.text?.value || resource.snapshot.data?.text || text);ext='txt'
     } else {
       const file=await this.studio.objects.media(projectId,resource.resourceId,resource.versionId)
-      body=file.body || await readFile(file.path);ext=kind === 'text' ? 'txt' : extensions[file.mimeType?.split(';')[0]]
+      body=file.body;source=file.path;ext=kind === 'text' ? 'txt' : extensions[file.mimeType?.split(';')[0]]
     }
-    if (!ext || !body.length) throw studioError('CONTENT_MEDIA_UNSUPPORTED','成品素材为空或格式不受支持。')
-    const hash=digest(body),name=`content-${hash}.${ext}`,path=join(this.store.filesDir,name)
+    if (!ext || !(body?.length || source && (await regularMediaFile(source)).size)) throw studioError('CONTENT_MEDIA_UNSUPPORTED','成品素材为空或格式不受支持。')
+    const hash=body ? digest(body) : await fileDigest(source),name=`content-${hash}.${ext}`,path=join(this.store.filesDir,name)
     await mkdir(this.store.filesDir,{recursive:true})
-    try { await writeFile(path,body,{flag:'wx',mode:0o600}) }
-    catch(error) { if(error.code !== 'EEXIST')throw error; if(digest(await readFile(path)) !== hash)throw studioError('CONTENT_MEDIA_CHANGED','内容库素材校验失败，请重试。',409) }
+    if(source)await copyMediaFile(source,path,{hash})
+    else {
+      try { await writeFile(path,body,{flag:'wx',mode:0o600}) }
+      catch(error) { if(error.code !== 'EEXIST')throw error; if(await fileDigest(path) !== hash)throw studioError('CONTENT_MEDIA_CHANGED','内容库素材校验失败，请重试。',409) }
+    }
     const media={src:'media-desk/files/'+name}
     const key=digest(JSON.stringify([projectId,resource.resourceId,hash]))
     return this.store.mutate('添加到内容库',state=>{

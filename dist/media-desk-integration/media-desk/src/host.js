@@ -130,6 +130,8 @@ import { creativeSkillFromRun, draftCreativeSkill, saveCreativeSkill } from './c
 import { isVideoMaterialUrl, readVideoMaterial } from './video-material.js'
 import { extractDocumentText } from './document-text.js'
 import { DOCUMENT_TYPES, isDocumentType, uploadLimit, uploadSizeMessage } from './upload-limits.js'
+import {connectMediaImportDestinations} from './media-import-destinations.js'
+import {MediaImports} from './media-imports.js'
 import { saveConversationIdea, videoScriptTarget } from './idea-create.js'
 import { referenceScript, storyboardScript } from './reference-script.js'
 import { scriptSourceUrl } from './video-source-url.js'
@@ -142,7 +144,7 @@ import { chatKey, conversationCursor, trimConversation, inConversation, findTurn
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const OPERATION_ART = new Set(['mobile-binding-cover.webp', 'gateway.jpg', 'workspace.jpg', 'tool-model-engine.jpg', 'tool-mobile-sync.jpg', 'platform-xiaohongshu.jpg', 'platform-douyin.jpg', 'login-glass-ribbon.webp', 'login-glass-ribbon.mp4'])
 const MAX_JSON = 4_000_000
-const MIME = { ...DOCUMENT_TYPES, '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aac': 'audio/aac', '.flac': 'audio/flac', '.pcm': 'application/octet-stream' }
+const MIME = { ...DOCUMENT_TYPES, '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v', '.mkv':'video/x-matroska','.avi':'video/x-msvideo','.mts':'video/mp2t','.m2ts':'video/mp2t','.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aac': 'audio/aac', '.flac': 'audio/flac', '.pcm': 'application/octet-stream' }
 const UPLOAD_EXT = { ...Object.fromEntries(Object.entries(MIME).filter(([ext]) => !['.jpeg', '.opus', '.pcm', '.markdown', '.lrc', '.json'].includes(ext)).map(([ext, type]) => [type, ext])), 'audio/x-wav': '.wav', 'audio/x-m4a': '.m4a' }
 
 function json(res, status, body, replacer) {
@@ -1634,6 +1636,29 @@ async function routeAction(ctx, store, desk, req, res, url, path, method) {
     return
   }
   const localCanvas = isLoopbackRequest(req) || principal?.kind === 'owner'
+  if(path.startsWith('media/imports') || path.startsWith('media/proxy')) {
+    requireOwner()
+    if(!localCanvas)return json(res,403,{error:'请在本机导入素材。'})
+    if(!['GET','HEAD'].includes(method) && req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))return json(res,403,{error:'拒绝跨站请求'})
+    const imports=desk.mediaImports,id=path.split('/')[2]
+    if(path==='media/imports' && method==='GET')return json(res,200,imports.list())
+    if(path==='media/imports' && method==='POST')return json(res,200,await imports.start(await readJson(req)))
+    if(path.startsWith('media/imports/') && method==='GET')return json(res,200,imports.status(id))
+    if(path.endsWith('/chunk') && method==='PUT')return json(res,200,await imports.chunk(id,req,req.headers['content-range']))
+    if(path.endsWith('/ack') && method==='POST'){imports.acknowledge(id);return json(res,200,{ok:true})}
+    if(path.endsWith('/finish') && method==='POST')return json(res,200,await imports.finish(id,await readJson(req)))
+    if(path.startsWith('media/imports/') && method==='DELETE')return json(res,200,await imports.cancel(id))
+    if(path==='media/proxy/file' && ['GET','HEAD'].includes(method)) {
+      const file=await imports.proxies.file(url.searchParams.get('id'),{original:url.searchParams.get('original')==='true'})
+      return sendFile(req,res,file,MIME[extname(file).toLowerCase()] || 'video/mp4')
+    }
+    if(path==='media/proxy' && method==='GET') {
+      const name=/^\/?media-desk\/files\/([\w.-]+)$/.exec(url.searchParams.get('src') || '')?.[1]
+      if(!name)return json(res,400,{error:'请选择本地素材。'})
+      return json(res,200,await imports.proxies.request(join(store.filesDir,name),{retry:url.searchParams.get('retry')==='true'}))
+    }
+    return json(res,405,{error:'不支持的导入操作。'})
+  }
   if ((method === 'GET' || method === 'HEAD') && path === 'chat/timeline/project-handoff') {
     requireOwner('剪辑工程包仅对本机所有者开放。')
     if (!localCanvas) return json(res,403,{error:'请在本机创作工作台操作。'})
@@ -2787,8 +2812,10 @@ export default {
     store.useWorkspace(workspaceStore)
     ctx.reflect?.provide('deepOperationContent',{store})
     const desk = { activeCatalog: config.activeCatalog, settings, producer, monid, toonflow, workspaceStore, video, styleSamples, planning: new Map(), chatTurns: new Map(), projectTurns: new ProjectTurnQueue(), videoRecovered: new Set(), imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, vocalAdapter:config.vocalAdapter }
+    desk.mediaImports=new MediaImports(store,workspaceStore.db)
     desk.canvasEngine = new CanvasEngine(workspaceStore, desk, store)
     desk.studio = new StudioService(ctx,store,desk)
+    connectMediaImportDestinations(desk.mediaImports,desk.studio,store)
     desk.projectTurns.persistence={
       save:(id,line) => desk.studio.repository.saveQueue(id,line),
       assertOwner:(id,thread,turn) => desk.studio.repository.assertTurnOwner(id,thread,turn),
@@ -2986,7 +3013,7 @@ export default {
     ctx.effect(() => async () => {
       desk.creativeImageSets.stop();desk.creativeAudioProductions.stop();desk.freeCutDeliveryExports.stop();desk.creativeBriefRenders.stop()
       desk.workflowChains.close();toonflow.stop()
-      await Promise.allSettled([desk.creativeRuns.stop(),desk.studio.stop(),desk.projectTurns.stop(),desk.workflows.stop(),video.stop(),toonflow.canvasVideo?.stop(),styleSamples.video.stop()])
+      await Promise.allSettled([desk.mediaImports.stop(),desk.creativeRuns.stop(),desk.studio.stop(),desk.projectTurns.stop(),desk.workflows.stop(),video.stop(),toonflow.canvasVideo?.stop(),styleSamples.video.stop()])
       await Promise.allSettled([...desk.creativeImageSets.workers.values(),...desk.creativeAudioProductions.workers?.values?.() || []])
       await store.queue
       desk.workspaceStore?.close()

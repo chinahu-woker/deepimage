@@ -9,7 +9,7 @@ import { deliveryPackagePath, writeDeliveryArchive } from './creative-delivery-p
 import { toOtio } from './freecut-otio.js'
 import { inConversation } from './project-chat.js'
 
-const maxBytes = 224 * 1024 * 1024
+const maxBytes = Number.MAX_SAFE_INTEGER
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
 const digest = value => createHash('sha256').update(value).digest('hex')
 const failure = (message,status=422)=>Object.assign(new Error(message),{status})
@@ -76,7 +76,7 @@ function zipIndex(file,signal) {
       zip.on('entry',entry=>{
         if (signal.aborted) return fail(signal.reason)
         bytes += entry.uncompressedSize
-        if (entries.has(entry.fileName) || bytes > maxBytes + 20 * 1024 * 1024 || entries.size > 3000) {
+        if (entries.has(entry.fileName) || !Number.isSafeInteger(bytes) || entries.size > 3000) {
           return fail(failure('工程包内的文件目录无效。'))
         }
         entries.set(entry.fileName,entry)

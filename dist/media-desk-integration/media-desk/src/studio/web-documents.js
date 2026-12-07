@@ -96,6 +96,7 @@ export class StudioWebDocuments {
     for(const ref of doc.assets || []) {
       const file=await this.studio.objects.media(projectId,ref.resourceId,ref.versionId)
       if(!file.mimeType?.startsWith('image/'))throw studioError('INVALID_WEB_ASSETS','引用的网页素材不是图片。')
+      if(!file.body)throw studioError('WEB_ASSETS_TOO_LARGE','网页引用图片合计超过 20 MB，请使用较小的素材。',413)
       size+=file.body.length
       if(size>20*1024*1024)throw studioError('WEB_ASSETS_TOO_LARGE','网页引用图片合计超过 20 MB，请使用较小的素材。',413)
       assets[`studio-resource://${ref.resourceId}/${ref.versionId}`]=`data:${file.mimeType};base64,${file.body.toString('base64')}`

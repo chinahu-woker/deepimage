@@ -1,4 +1,6 @@
-export const MAX_VIDEO_BYTES = 1_000_000_000
+// Local video bytes are streamed to disk. Model reference limits are enforced
+// separately when preparing the actual provider request.
+export const MAX_VIDEO_BYTES = Number.MAX_SAFE_INTEGER
 export const MAX_DOCUMENT_TEXT = 8000
 const MAX_OTHER_UPLOAD_BYTES = 250_000_000
 const MAX_DOCUMENT_BYTES = 20_000_000
@@ -23,5 +25,5 @@ export function uploadLimit(type) {
 
 export function uploadSizeMessage(type) {
   if (isDocumentType(type)) return '请选择 20 MB 以内的文档。'
-  return type.startsWith('video/') ? '请选择 1 GB 以内的视频。' : '请选择 250 MB 以内的文件。'
+  return type.startsWith('video/') ? '视频文件大小无效或超出本机文件系统支持范围。' : '请选择 250 MB 以内的文件。'
 }

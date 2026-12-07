@@ -377,7 +377,7 @@ export async function creativeChatTurn(ctx, store, desk, { focusId, threadId, me
       const language = /英文(?:音轨|语音|旁白)|英语(?:音轨|语音|旁白)|spoken (?:language is |in )?English|English (?:audio|speech|narration)/i.test(message) ? 'en-US'
         : /中文(?:音轨|语音|旁白)|普通话|spoken (?:language is |in )?(?:Chinese|Mandarin)|(?:Chinese|Mandarin) (?:audio|speech|narration)/i.test(message) ? 'zh-CN' : undefined
       const analyzed = await Promise.allSettled(selected.map(video => analyzeLocalVideo(ctx, store, {
-        ...video, selection, signal: analysisSignal, language,
+        ...video, selection, signal: analysisSignal, language,analysis:desk.mediaImports?.analysis,
       })))
       signal?.throwIfAborted()
       for (const [index, outcome] of analyzed.entries()) {

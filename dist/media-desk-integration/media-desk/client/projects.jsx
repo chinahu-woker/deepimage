@@ -69,7 +69,7 @@ function uploadSession(key) {
   return composerUploads.get(key)
 }
 
-export function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBriefForLink, editor, children,onImport,onReference,onPasteText,scopeKey }) {
+export function MaterialInput({ materials, onChange, busy, setBusy, disabled, focusBriefForLink, editor, children,onImport,onReference,onPasteText,scopeKey,importDestination }) {
   const fileInput = React.useRef(null)
   const linkInput = React.useRef(null)
   const localKey=React.useId()
@@ -102,9 +102,10 @@ export function MaterialInput({ materials, onChange, busy, setBusy, disabled, fo
     const errors = []
     const pending=retry ? [{...retry,error:undefined}] : files.map(file=>{
       const src=URL.createObjectURL(file);objectUrls.current.add(src)
-      return {id:crypto.randomUUID(),file,title:file.name,src,kind:file.type.startsWith('video/') || /\.(?:mp4|mov|m4v|webm)$/i.test(file.name) ? 'video' : file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio' : 'text'}
+      return {id:crypto.randomUUID(),file,title:file.name,src,kind:file.type.startsWith('video/') || /\.(?:mp4|mov|m4v|webm|mkv|avi|mts|m2ts)$/i.test(file.name) ? 'video' : file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio' : 'text'}
     })
     setUploads(rows=>[...rows.filter(row=>!pending.some(next=>next.id === row.id)),...pending])
+    for(const row of pending)if(!row.material){row.upload=uploadFile(row.file,{destination:importDestination});void row.upload.catch(()=>{})}
     session.queue.push(...pending)
     if(uploading.current)return
     uploading.current = true
@@ -114,7 +115,7 @@ export function MaterialInput({ materials, onChange, busy, setBusy, disabled, fo
       while(session.queue.length) {
         const row=session.queue.shift()
         try {
-          const material=row.material || {...await uploadFile(row.file),title:row.file.name}
+          const material=row.material || {...await (row.upload || uploadFile(row.file)),title:row.file.name}
           row.material=material
           const imported=await current.current.onImport?.([material]) || [material]
           const existing=current.current.materials

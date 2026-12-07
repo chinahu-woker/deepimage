@@ -597,11 +597,16 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
     if (leaving.current) return
     leaving.current = true
     try {
-      await canvas.current?.flush()
-      if (getDesk().focusId === item.id) { closeItem(); setDesk({ view:'home' }) }
+      await Promise.race([
+        canvas.current?.flush(),
+        new Promise(resolve => setTimeout(resolve, 1500)),
+      ])
     } catch (error) {
       toast(error.message, { error: true, title: t('保存画布失败') })
-    } finally { leaving.current = false }
+    } finally {
+      if (getDesk().focusId === item.id) { closeItem(); setDesk({ view:'home' }) }
+      leaving.current = false
+    }
   }, [item.id])
   React.useEffect(() => {
     if (!foreground) return

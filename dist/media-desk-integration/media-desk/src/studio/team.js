@@ -79,10 +79,10 @@ export class StudioCreativeTeam {
         }
       } else if(resource.snapshot.webDocument)images=[await screenshotWeb(this.studio,projectId,resource.snapshot.webDocument,signal)]
       else if(resource.kind === 'image')images=[await this.studio.objects.media(projectId,ref.resourceId,ref.versionId)]
-      else if(resource.kind === 'video')images=await sampleVideo((await this.studio.objects.media(projectId,ref.resourceId,ref.versionId)).body,input.frameTimes,signal)
+      else if(resource.kind === 'video')images=await sampleVideo(await this.studio.objects.media(projectId,ref.resourceId,ref.versionId),input.frameTimes,signal)
       else throw studioError('REVIEW_MEDIA_UNSUPPORTED','此评审入口支持图片、页面、视频采样帧和网页首屏。',422)
       for(const image of images) {
-        if(content.length>=12 || image.body.length>8*1024*1024)throw studioError('REVIEW_SCOPE_REQUIRED','评审画面超过单次容量，请缩小范围。')
+        if(content.length>=12 || !image.body || image.body.length>8*1024*1024)throw studioError('REVIEW_SCOPE_REQUIRED','评审画面超过单次容量，请缩小范围。')
         const mediaType=sniffImage(image.body)
         if(!mediaType)throw studioError('UNDECODABLE_MEDIA','评审图片不可解码。',422)
         const attachment=await attachments.saveImage({data:image.body,mediaType,name:'creative-review'})

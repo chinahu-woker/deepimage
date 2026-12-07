@@ -6,16 +6,15 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fingerprint, studioError } from './repository.js'
+import {fileDigest,regularMediaFile,assertDiskSpace,rememberDigest,rememberedDigest,copyMediaFile} from '../media-storage.js'
 
-const mime = path => ({'.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.txt':'text/plain','.md':'text/plain','.srt':'application/x-subrip','.zip':'application/zip','.woff2':'font/woff2'}[extname(path).toLowerCase()] || 'application/octet-stream')
+const mime = path => ({'.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.mp4':'video/mp4','.m4v':'video/x-m4v','.mkv':'video/x-matroska','.avi':'video/x-msvideo','.mts':'video/mp2t','.m2ts':'video/mp2t','.webm':'video/webm','.mov':'video/quicktime','.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.txt':'text/plain','.md':'text/plain','.srt':'application/x-subrip','.zip':'application/zip','.woff2':'font/woff2'}[extname(path).toLowerCase()] || 'application/octet-stream')
 
 const HISTORY_BINARY_LIMIT = 64 * 1024 * 1024
-const LOCAL_MEDIA_LIMIT = 1024 * 1024 * 1024
+const LOCAL_MEDIA_LIMIT = Number.MAX_SAFE_INTEGER
 
 async function diskRevision(path) {
-  const hash=createHash('sha256')
-  for await(const chunk of createReadStream(path))hash.update(chunk)
-  return hash.digest('hex')
+  return fileDigest(path)
 }
 
 export class StudioCanvasFiles {
@@ -32,7 +31,7 @@ export class StudioCanvasFiles {
     this.pending=new Set();this.operations=new AsyncLocalStorage();this.closed=false
     // A save includes its SQLite transaction and filesystem projection. Drain
     // every public file operation before the host closes the shared database.
-    for(const name of ['migrate','syncDirectory','read','fileRevision','write','writeStream','mkdir','versions','restore','remove','copy','materializeAsset']) {
+    for(const name of ['migrate','syncDirectory','read','descriptor','fileRevision','write','writeStream','mkdir','versions','restore','remove','copy','materializeAsset']) {
       const operation=this[name].bind(this)
       this[name]=(...args)=>{
         const inherited=this.operations.getStore(),nested=inherited?.active
@@ -57,15 +56,14 @@ export class StudioCanvasFiles {
     const path=`03-参考与素材/${hash.slice(0,16)}-${basename(asset.filePath)}`
     // Content-addressed copies preserve any manually edited project file and
     // allow old global-library receipts to resolve without crossing projects.
-    const stream=createReadStream(source)
     try {
-      const saved=await this.writeStream(projectId,path,stream,{exclusive:true})
+      const saved=await this.writeStream(projectId,path,null,{exclusive:true,sourceFile:source})
       if(saved.revision!==hash)throw studioError('ASSET_CONFLICT','源素材在导入时已变化，请重新选择素材。',409)
     }
     catch(error) {
       if(error.code !== 'EEXIST')throw error
       if(await this.fileRevision(projectId,path) !== hash)throw studioError('ASSET_CONFLICT','已导入的项目素材已被修改，请保留现有文件并重新选择素材。',409)
-    } finally {stream.destroy()}
+    }
     return {path,mimeType:asset.mimeType || mime(path),filePath:asset.filePath}
   }
 
@@ -179,11 +177,17 @@ export class StudioCanvasFiles {
     this.db.prepare('INSERT INTO studio_canvas_file_history(project_id,path,body,source_path,revision,created_at) VALUES(?,?,?,?,?,?)').run(projectId,path,row.body,row.source_path,row.revision,new Date().toISOString())
   }
 
-  // 超过上限的大文件不整份读入内存或写入数据库；其旧版本无法再被资源版本校验找回。
+  // Binary history retains independent disk copies; documents remain bounded BLOBs.
   async historyRow(row) {
     if(row?.kind === 'file' && row.body === null && row.source_path) {
       const info=await lstat(row.source_path).catch(() => null)
-      if(!info?.isFile() || info.size > HISTORY_BINARY_LIMIT)return undefined
+      if(!info?.isFile())return undefined
+      if(info.size>HISTORY_BINARY_LIMIT) {
+        const hash=rememberedDigest(this.db,row.source_path) || await diskRevision(row.source_path)
+        const archived=resolve(this.workspace.root,'media-history',hash+extname(row.source_path))
+        await copyMediaFile(row.source_path,archived,{hash})
+        return {...row,body:null,source_path:archived}
+      }
       return {...row,body:await readFile(row.source_path),source_path:null}
     }
     return row
@@ -195,6 +199,20 @@ export class StudioCanvasFiles {
     if (!row || row.kind !== 'file') throw studioError('ENOENT',`找不到项目文件：${this.path(path)}`,404)
     const body=row.body !== null ? Buffer.from(row.body) : await readFile(row.source_path)
     return {body,revision:createHash('sha256').update(body).digest('hex'),mimeType:mime(path)}
+  }
+
+  async descriptor(projectId,path) {
+    path=this.path(path)
+    await this.syncDirectory(projectId,dirname(path)==='.' ? '' : dirname(path))
+    const row=this.db.prepare('SELECT * FROM studio_canvas_files WHERE project_id=? AND path=?').get(projectId,path)
+    if(!row || row.kind!=='file')throw studioError('ENOENT','找不到项目文件。',404)
+    if(row.source_path && row.body===null) {
+      const info=await regularMediaFile(row.source_path)
+      const revision=rememberedDigest(this.db,row.source_path) || await diskRevision(row.source_path);rememberDigest(this.db,row.source_path,revision)
+      return {path:row.source_path,size:info.size,mimeType:mime(path),revision}
+    }
+    const file=await this.read(projectId,path)
+    return {...file,size:file.body.length}
   }
 
   async fileRevision(projectId,path) {
@@ -217,7 +235,7 @@ export class StudioCanvasFiles {
 
   // Editor media is a local disk copy, not an editable document BLOB. Stream
   // it through the same per-file queue so a large video never fills SQLite.
-  async writeStream(projectId,path,stream,{exclusive=false,expectedRevision,maxBytes=LOCAL_MEDIA_LIMIT}={}) {
+  async writeStream(projectId,path,stream,{exclusive=false,expectedRevision,maxBytes=LOCAL_MEDIA_LIMIT,sourceFile}={}) {
     path=this.path(path)
     if(!path)throw studioError('INVALID_PATH','请选择文件。')
     return this.queueWrite(projectId,path,async()=>{
@@ -226,9 +244,14 @@ export class StudioCanvasFiles {
       if(expectedRevision!==undefined && (old ? await this.fileRevision(projectId,path) : undefined)!==expectedRevision)throw studioError('REVISION_CONFLICT','文件已被修改，请读取最新版本。',409)
       const physical=resolve(this.directory(projectId),path),temporary=physical+'.'+randomUUID()+'.tmp',backup=temporary+'.previous.tmp'
       await mkdir(dirname(physical),{recursive:true})
-      const hash=createHash('sha256');let size=0
+      await assertDiskSpace(dirname(physical))
+      const hash=createHash('sha256');let size=0,sourceRevision
       try {
-        await pipeline(stream,new Transform({transform(chunk,_encoding,done){
+        if(sourceFile) {
+          const info=await regularMediaFile(sourceFile);if(info.size>maxBytes)throw studioError('BODY_TOO_LARGE','素材超过允许大小。',413)
+          const copied=await copyMediaFile(sourceFile,temporary,{hash:rememberedDigest(this.db,sourceFile)})
+          sourceRevision=copied.sha256
+        } else await pipeline(stream,new Transform({transform(chunk,_encoding,done){
           size+=chunk.length
           if(size>maxBytes)return done(studioError('BODY_TOO_LARGE',`本地剪辑素材超过 ${Math.floor(maxBytes/1024/1024)} MB。`,413))
           hash.update(chunk);done(null,chunk)
@@ -255,7 +278,8 @@ export class StudioCanvasFiles {
           if(replaced) {if(backedUp)renameSync(backup,physical);else rmSync(physical,{force:true})}
           throw error
         }
-        return {revision:hash.digest('hex')}
+        const revision=sourceRevision || hash.digest('hex');rememberDigest(this.db,physical,revision)
+        return {revision}
       } finally {await Promise.all([rm(temporary,{force:true}),rm(backup,{force:true})])}
     })
   }
@@ -311,16 +335,16 @@ export class StudioCanvasFiles {
 
   async versions(projectId,path) {
     path=this.path(path)
-    const current=await this.read(projectId,path)
-    return {path,revision:current.revision,versions:this.db.prepare('SELECT id,revision,created_at AS createdAt FROM studio_canvas_file_history WHERE project_id=? AND path=? AND body IS NOT NULL ORDER BY id DESC LIMIT 80').all(projectId,path)}
+    const current=await this.descriptor(projectId,path)
+    return {path,revision:current.revision,versions:this.db.prepare('SELECT id,revision,created_at AS createdAt FROM studio_canvas_file_history WHERE project_id=? AND path=? AND (body IS NOT NULL OR source_path IS NOT NULL) ORDER BY id DESC LIMIT 80').all(projectId,path)}
   }
 
   async restore(projectId,path,versionId,baseRevision) {
     if(typeof baseRevision !== 'string')throw studioError('REVISION_REQUIRED','请先读取当前画布版本。',409)
     path=this.path(path)
-    const version=this.db.prepare('SELECT body FROM studio_canvas_file_history WHERE id=? AND project_id=? AND path=?').get(versionId,projectId,path)
-    if(!version?.body)throw studioError('VERSION_NOT_FOUND','找不到可恢复的原文件版本。',404)
-    return this.write(projectId,path,Buffer.from(version.body),{expectedRevision:baseRevision})
+    const version=this.db.prepare('SELECT body,source_path FROM studio_canvas_file_history WHERE id=? AND project_id=? AND path=?').get(versionId,projectId,path)
+    if(!version || !version.body && !version.source_path)throw studioError('VERSION_NOT_FOUND','找不到可恢复的原文件版本。',404)
+    return version.body ? this.write(projectId,path,Buffer.from(version.body),{expectedRevision:baseRevision}) : this.writeStream(projectId,path,null,{sourceFile:version.source_path,expectedRevision:baseRevision})
   }
 
   async remove(projectId,path,recursive = false) {

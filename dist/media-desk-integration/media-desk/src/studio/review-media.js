@@ -32,7 +32,7 @@ export async function sampleVideo(body,times,signal) {
   await prepareMediaTools();signal.throwIfAborted()
   const dir=await mkdtemp(join(tmpdir(),'studio-review-'))
   try {
-    const source=join(dir,'source.mp4');await writeFile(source,body)
+    const source=body?.path || join(dir,'source.mp4');if(!body?.path)await writeFile(source,body?.body || body)
     const {stdout}=await exec(ffprobePath,['-v','error','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm','-show_entries','format=duration','-of','json',source],{signal,timeout:20000,maxBuffer:1024*1024})
     const duration=Number(JSON.parse(stdout).format?.duration)
     if(!(duration>0))throw studioError('UNDECODABLE_MEDIA','视频没有有效时长。',422)

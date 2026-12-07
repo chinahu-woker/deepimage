@@ -1,8 +1,8 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-Qc3RJ26Q.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-_U8gl44_.js";
 import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-BCpYRq0v.js";
 import { i as u } from "./runtime-dom.esm-bundler-DJlltg8e.js";
-import { n as d, t as f } from "./workspace-BfYeaTWO.js";
-import { N as p, Y as m, o as h } from "./settings-CwkADdcS.js";
+import { n as d, t as f } from "./workspace-C-hsa5Bc.js";
+import { N as p, Y as m, o as h } from "./settings-Dz-6QU9j.js";
 import "./css-D1xJ0yp_.js";
 import { y as g } from "./schemas-UNls66sV.js";
 import { t as _ } from "./appearance-CNsKHgvp.js";
@@ -136,74 +136,94 @@ function w(e, t, n) {
 }
 //#endregion
 //#region media-desk/canvas/entry.ts
-var T;
-async function E(l, y) {
-	T = y, m(y.projectId, y.directory);
-	let x = c(!0), S = c(), C = u({ render: () => a(i, {
+var T = /* @__PURE__ */ new Map();
+window.__deepOperationCanvasImportDestination = (e, t) => T.get(e)?.(t);
+var E;
+async function D(l, y) {
+	E = y, m(y.projectId, y.directory);
+	let x = c(!0), S = c(), C = async (e) => {
+		let t = /^assets\/([^/]+)\//.exec(e)?.[1], n = (S.value?.studioRead?.())?.nodes?.find((e) => e.id === t);
+		if (n && S.value?.canvasId) return await S.value.flushSave(), {
+			kind: "canvas",
+			projectId: y.projectId,
+			canvasId: S.value.canvasId,
+			nodeId: t,
+			path: e,
+			previousUrl: n.data?.outputs?.video?.value?.url || ""
+		};
+	};
+	T.set(y.directory, C);
+	let D = u({ render: () => a(i, {
 		ref: S,
 		initialCanvasId: y.canvasId,
 		active: x.value,
 		settingsVisible: !1
 	}) });
-	C.provide("canvasOverlayTarget", l), C.provide("studioPositionNodeTools", v.bind(void 0, l)), C.provide("studioAddToContent", async (e) => {
+	D.provide("canvasOverlayTarget", l), D.provide("studioPositionNodeTools", v.bind(void 0, l)), D.provide("studioAddToContent", async (e) => {
 		if (!S.value?.canvasId || !y.onAddToContent) throw Error("画布尚未连接，请稍后再试。");
 		await S.value.flushSave(), await y.onAddToContent({
 			canvasId: S.value.canvasId,
 			nodeId: e
 		});
-	}), C.provide("studioMeasureWeb", async (e, t) => {
+	}), D.provide("studioAddToDraft", async (e) => {
+		if (!S.value?.canvasId || !y.onAddToDraft) throw Error("画布尚未连接，请稍后再试。");
+		await S.value.flushSave(), await y.onAddToDraft({
+			canvasId: S.value.canvasId,
+			nodeId: e
+		});
+	}), D.provide("studioMeasureWeb", async (e, t) => {
 		let { webViewport: n } = await import("./web-viewport-tryGH7ui.js");
 		return n({ html: e }, t);
-	}), C.provide("studioWebPreview", e), C.provide("studioWebViewportPicker", r), C.provide("studioArtworkToolbar", n), C.provide("studioArtworkContext", {
+	}), D.provide("studioWebPreview", e), D.provide("studioWebViewportPicker", r), D.provide("studioArtworkToolbar", n), D.provide("studioArtworkContext", {
 		projectId: y.projectId,
 		connectionId: y.connectionId,
 		canvasId: () => S.value?.canvasId,
 		focusNode: (e, t) => S.value?.focusDocumentNode(y.directory, e, t, !1),
 		flush: () => S.value?.flushSave()
 	});
-	let E = d();
-	C.use(E);
-	let D = f(E);
-	D.project = {
+	let O = d();
+	D.use(O);
+	let k = f(O);
+	k.project = {
 		directory: y.directory,
 		name: "创作项目",
 		lastOpenedAt: Date.now()
 	}, await h();
-	let O = !1, k = o(() => S.value?.canvasId, (e) => {
-		e && !O && (O = !0, y.onVisible?.());
+	let A = !1, j = o(() => S.value?.canvasId, (e) => {
+		e && !A && (A = !0, y.onVisible?.());
 	}, { flush: "post" });
-	C.mount(l);
+	D.mount(l);
 	try {
 		await s(), y.canvasId && await S.value?.activateCanvas(y.canvasId);
 	} catch (e) {
-		throw k(), C.unmount(), T === y && (T = void 0), e;
+		throw j(), D.unmount(), E === y && (E = void 0), e;
 	}
-	let A = () => ({
+	let M = () => ({
 		directory: y.directory,
 		canvasId: S.value?.canvasId || "",
 		ready: !!S.value?.canvasReady,
 		active: x.value,
 		panel: "canvas"
-	}), j = o(() => [
+	}), N = o(() => [
 		S.value?.canvasId,
 		S.value?.canvasReady,
 		x.value
-	], () => y.onState?.(A()), { flush: "post" }), M = window.setInterval(() => y.onState?.(A()), 9e4), N = (e) => {
+	], () => y.onState?.(M()), { flush: "post" }), P = window.setInterval(() => y.onState?.(M()), 9e4), F = (e) => {
 		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		let t = e.target?.closest?.(".contentCard, .groupNode");
 		if (!t) return;
 		let n = t.getBoundingClientRect();
 		t.style.setProperty("--spot-x", `${e.clientX - n.left}px`), t.style.setProperty("--spot-y", `${e.clientY - n.top}px`);
 	};
-	return l.addEventListener("pointermove", N, { passive: !0 }), {
-		state: A,
+	return l.addEventListener("pointermove", F, { passive: !0 }), {
+		state: M,
 		async openTask(e, t, n) {
 			let r = S.value;
 			if (!r) throw Error("画布尚未就绪。");
 			r.canvasId !== e && (await r.flushSave(), await r.activateCanvas(e, n)), n.throwIfAborted(), t && await r.focusDocumentNode(y.directory, e, t, !1);
 		},
 		setActive(e) {
-			x.value = e, e && (T = y, m(y.projectId));
+			x.value = e, e && (E = y, m(y.projectId));
 		},
 		appearance(e) {
 			_(l, e);
@@ -416,14 +436,14 @@ async function E(l, y) {
 			} : c;
 		},
 		async dispose(e = !0) {
-			l.removeEventListener("pointermove", N), window.clearInterval(M), k(), j();
+			l.removeEventListener("pointermove", F), window.clearInterval(P), T.get(y.directory) === C && T.delete(y.directory), j(), N();
 			try {
 				e ? await S.value?.flushSave() : S.value?.cancelSave();
 			} finally {
-				C.unmount(), T === y && (T = void 0);
+				D.unmount(), E === y && (E = void 0);
 			}
 		}
 	};
 }
 //#endregion
-export { E as mountCanvas };
+export { D as mountCanvas };

@@ -78,6 +78,13 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
     await studio.canvasFiles.migrate(id)
     if (method === 'GET' && !action) json(res,200,project)
     else if (method === 'POST' && action === 'content/source') json(res,200,await studio.content.inspect(id,await readBody(req)))
+    else if (method === 'POST' && action === 'content/draft') {
+      const input=await readBody(req)
+      const inspected=await studio.content.inspect(id,input)
+      const title=(typeof input.title === 'string' && input.title.trim()) || inspected.title || '未命名发布草稿'
+      const body=(typeof input.body === 'string' && input.body.trim()) || inspected.text || inspected.prompt || title
+      json(res,200,await studio.content.save(id,{resourceId:inspected.resourceId,versionId:inspected.versionId,title:title.slice(0,180),body:body.slice(0,40000),tags:Array.isArray(input.tags) ? input.tags : []}))
+    }
     else if(action === 'freecut/audio/models' && method === 'GET')await serveFreeCutAudio(desk.toonflow,'/freecut-audio/models',req,res,(status,value)=>json(res,status,value))
     else if(method === 'POST' && /^freecut\/audio\/(?:speech|transcriptions)$/.test(action)) {
       const operationId=req.headers['x-studio-operation-id']
@@ -139,8 +146,7 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       json(res,200,{ok:true})
     } else if (action.startsWith('canvas-api/')) {
       const filePath=url.searchParams.get('path') || ''
-      const editorMedia=method==='PUT' && action==='canvas-api/workspaces/files/write' &&
-        url.searchParams.get('editorDraft')==='true' && /^assets\/freecut\/[a-f0-9]{64}\/.+/i.test(filePath) &&
+      const editorMedia=method==='PUT' && (action==='canvas-api/workspaces/files/write' || action==='canvas-api/assets/save') &&
         !/\.(?:json|md|txt|srt)$/i.test(filePath) && (req.headers['content-type'] || '').startsWith('application/octet-stream')
       await studio.canvasApi.route(id,action.slice(11),method,editorMedia ? req : await readBody(req,method === 'PUT' && (action.endsWith('/write') || action==='canvas-api/assets/save') || action === 'canvas-api/media/preview'),url,req,res,sendFile)
     }

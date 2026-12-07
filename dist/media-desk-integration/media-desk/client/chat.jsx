@@ -865,7 +865,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         onUseOutput={creative && itemId ? useProjectReference : undefined} />
       {creative && <QueuedMessages threadId={threadId} key={key} itemId={itemId} activity={activity} />}
       <form className={`md-composer${creative ? ' has-actions' : ''}${canvasBound ? ' has-attachments' : ''}`} data-busy={busy} onSubmit={(event) => { event.preventDefault(); send() }}>
-        {canvasBound ? <MaterialInput scopeKey={key} materials={references} onChange={changeReferences} busy={addingFiles} setBusy={setAddingFiles} disabled={!canSend}
+        {canvasBound ? <MaterialInput importDestination={{kind:'material',projectId:itemId}} scopeKey={key} materials={references} onChange={changeReferences} busy={addingFiles} setBusy={setAddingFiles} disabled={!canSend}
           onReference={onReference && (()=>openReferences())} onPasteText={value=>input.current?.insertText(value)} onImport={importComposerMaterials}
           editor={composerEditor}>{composerControls}</MaterialInput> : <>{composerEditor}{composerControls}</>}
       </form>

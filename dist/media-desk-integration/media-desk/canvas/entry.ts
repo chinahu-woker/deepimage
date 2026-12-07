@@ -16,7 +16,9 @@ import { canvasOperations } from '@toonflow/tool-canvas/runtime'
 import { z } from '@toonflow/nodes-scaffold/runtime'
 import 'element-plus/theme-chalk/base.css'
 
-type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onVisible?:()=>void;onState?:(state:unknown)=>void;onAddToContent?:(source:{canvasId:string;nodeId:string})=>Promise<void>}
+type MountOptions={projectId:string;directory:string;connectionId:string;canvasId?:string;onVisible?:()=>void;onState?:(state:unknown)=>void;onAddToContent?:(source:{canvasId:string;nodeId:string})=>Promise<void>;onAddToDraft?:(source:{canvasId:string;nodeId:string})=>Promise<void>}
+const importDestinations=new Map<string,(path:string)=>Promise<unknown>>()
+;(window as any).__deepOperationCanvasImportDestination=(directory:string,path:string)=>importDestinations.get(directory)?.(path)
 let current:MountOptions | undefined
 
 export async function mountCanvas(element:HTMLElement,options:MountOptions) {
@@ -24,6 +26,13 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   activateProject(options.projectId,options.directory)
   const active=ref(true)
   const panel=ref<InstanceType<typeof CanvasHost>>()
+  const importDestination=async (path:string)=>{
+    const nodeId=/^assets\/([^/]+)\//.exec(path)?.[1],graph=(panel.value as any)?.studioRead?.(),node=graph?.nodes?.find((row:any)=>row.id===nodeId)
+    if(!node || !panel.value?.canvasId)return undefined
+    await panel.value.flushSave()
+    return {kind:'canvas',projectId:options.projectId,canvasId:panel.value.canvasId,nodeId,path,previousUrl:node.data?.outputs?.video?.value?.url || ''}
+  }
+  importDestinations.set(options.directory,importDestination)
   const app=createApp({render:() => h(CanvasHost,{ref:panel,initialCanvasId:options.canvasId,active:active.value,settingsVisible:false})})
   app.provide('canvasOverlayTarget',element)
   app.provide('studioPositionNodeTools',positionNodeTools.bind(undefined,element))
@@ -31,6 +40,11 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
     if(!panel.value?.canvasId || !options.onAddToContent)throw new Error('画布尚未连接，请稍后再试。')
     await panel.value.flushSave()
     await options.onAddToContent({canvasId:panel.value.canvasId,nodeId})
+  })
+  app.provide('studioAddToDraft',async (nodeId:string)=>{
+    if(!panel.value?.canvasId || !options.onAddToDraft)throw new Error('画布尚未连接，请稍后再试。')
+    await panel.value.flushSave()
+    await options.onAddToDraft({canvasId:panel.value.canvasId,nodeId})
   })
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
     const {webViewport}=await import('../src/studio/web-viewport.js')
@@ -188,6 +202,6 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       if(isReadOnlyCanvasTool(name,args))return {...result,revision:(panel.value as any).studioRead().revision}
       return result
     },
-    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);stopVisible();stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
+    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);if(importDestinations.get(options.directory)===importDestination)importDestinations.delete(options.directory);stopVisible();stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
   }
 }

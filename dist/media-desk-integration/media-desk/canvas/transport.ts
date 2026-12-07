@@ -7,6 +7,7 @@ export const editorHost=(directory:string) => [...document.querySelectorAll<HTML
 const revisions=new Map<string,string>()
 export const apiUrl=(path:string,projectId=currentProject!) => `/media-desk/v2/projects/${encodeURIComponent(projectId)}/canvas-api${path.replace(/^\/api/,'')}`
 ;(window as any).__deepOperationCanvasApi=apiUrl
+;(window as any).__deepOperationCanvasProjectForDirectory=projectForDirectory
 
 // This axios runtime belongs to the canvas library, not the host application.
 const createAxios=axios.create.bind(axios)

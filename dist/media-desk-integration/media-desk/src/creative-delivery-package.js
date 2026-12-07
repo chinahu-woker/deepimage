@@ -102,8 +102,8 @@ export async function buildDeliveryPackage(store,itemId,run,file,callerSignal) {
   try {
     const filename = basename(media.path)
     const info = await video.stat()
-    if (!info.isFile() || info.size > workflowFileLimit || mediaFingerprint(filename,info) !== fingerprint) {
-      throw failure('导出文件已变化或超过 100 MB，请重新检查。',409)
+    if (!info.isFile() || !Number.isSafeInteger(info.size) || mediaFingerprint(filename,info) !== fingerprint) {
+      throw failure('导出文件已变化，请重新检查。',409)
     }
     const hash = createHash('sha256')
     const source = () => video.createReadStream({start:0,end:info.size - 1,autoClose:false,signal})
@@ -155,7 +155,7 @@ async function archiveFile(path,label,signal,image=false) {
   const handle = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const info = await handle.stat()
-    if (!info.isFile() || !info.size || info.size > workflowFileLimit) throw failure(`「${label}」文件为空或超过 100 MB。`)
+    if (!info.isFile() || !info.size || (image ? info.size > workflowFileLimit : !Number.isSafeInteger(info.size))) throw failure(`「${label}」文件为空或超过 100 MB。`)
     if (image) {
       const header = Buffer.alloc(12)
       await handle.read(header,0,header.length,0)
