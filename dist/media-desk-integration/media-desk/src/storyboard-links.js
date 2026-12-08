@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { referenceLimitError } from '../../src/reference-limits.js'
+import { REFERENCE_SELECTION_LIMITS, referenceLimitError } from '../../src/reference-limits.js'
 
 const edgeKey = ({source,sourceHandle,target,targetHandle}) => JSON.stringify([source,sourceHandle,target,targetHandle])
 const accepts = (port,type) => port.type === 'target' && [port.dataType].flat().includes(type)
@@ -22,7 +22,7 @@ export async function syncStoryboardLinks({call,listEdges,save,nodeId,references
   const desired = storyboardLinkSelection(nodeId,references)
   const unchanged = desired === previous?.desired
   if (unchanged && !verify && !restoreMissing || !references?.length && !previous) return
-  const limit = targetHandle !== 'agentSources' && referenceLimitError(references || [],{requireDuration:false,requireVisual:false})
+  const limit = targetHandle !== 'agentSources' && referenceLimitError(references || [],{requireDuration:false,requireVisual:false,limits:REFERENCE_SELECTION_LIMITS})
   if (limit) throw new Error(limit)
   const sources = (references || []).map(row=>({...row,nodeId:mediaNode(row)}))
   const missing = sources.find(row=>!row.nodeId)

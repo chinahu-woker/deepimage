@@ -62,7 +62,8 @@ window.__ModuleLoader__.load({
     let hostDefaultForm
     let hostSupportsGoogle = () => false
     let videoInputTypes
-    const currentCatalogVersion = 7
+    let videoReferencePolicy
+    const currentCatalogVersion = 8
     const nonChatTypes = new Set([
       'embedding', 'embeddings', 'text-embedding', 'openai-embeddings', 'feature-extraction', 'sentence-similarity',
       'rerank', 'reranker', 'reranking', 'jina-rerank',
@@ -331,6 +332,8 @@ window.__ModuleLoader__.load({
       const status = statusResult.status === 'fulfilled' ? statusResult.value.data : null
       const videoBilling = new Map(videoModels.map(model => [`${prefix}video:${model.model_name}`, syncedVideoBilling(model, pricing, tokenGroup, self, status)]))
       for (const provider of videoProviders) {
+        const entry = videoModels.find(row => row.model_name === provider.model)
+        provider.referenceLimits = videoReferencePolicy?.(provider.model, entry?.reference_limits)
         if (videoBilling.has(provider.id)) {
           provider.billing = provider.endpoint === `${newApiBase}/v1/videos` && provider.protocol === 'newapi-video' ? videoBilling.get(provider.id) : null
         }
@@ -1637,7 +1640,7 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'm36 7 1.5 5L42 13.5 37.5 15 36 20l-1.5-5L30 13.5l4.5-1.5L36 7Z' }))))
     }
 
-    function SkillManager({ artwork = {}, active = true, reveal } = {}) {
+    function SkillManager({ artwork = {}, active = true, reveal, personal = false } = {}) {
       const [items, setItems] = React.useState([])
       const [detail, setDetail] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
@@ -1656,8 +1659,8 @@ window.__ModuleLoader__.load({
         try {
           const local = await skillRequest({ action: 'list' })
           if (!isCurrent()) return
-          setItems(local)
-          if (local.some(item => item.source === 'official') && officialSkillsRemote?.deepImageSkills) {
+          setItems(personal ? local.filter(item => item.source !== 'runtime') : local)
+          if (!personal && local.some(item => item.source === 'official') && officialSkillsRemote?.deepImageSkills) {
             void officialSkillsRequest({ action: 'list' }).then(catalog => {
               if (!isCurrent()) return
               setItems(current => current.map(item => {
@@ -1798,11 +1801,11 @@ window.__ModuleLoader__.load({
         detail
           ? h(React.Fragment, null,
               h('button', { type: 'button', className: 'md-btn is-small', onClick: () => setDetail(null) }, '关闭详情'),
-              h('h2', null, detail.name, help(detail.name, detail.description)),
+              h('h2', null, detail.label || detail.name, help(detail.label || detail.name, detail.description)),
               h('p', { className: 'skill-command' }, '对话中使用：', h('code', null, `/${detail.name}`)),
               h('pre', { className: 'skill-content' }, detail.content))
           : h(React.Fragment, null,
-              h('div', { className: 'skill-tabs' },
+              !personal && h('div', { className: 'skill-tabs' },
                 h('button', { type: 'button', 'aria-pressed': tab === 'installed', onClick: () => { setTab('installed'); setError(''); setMessage(''); void load() } }, '已安装'),
                 h('button', { type: 'button', 'aria-pressed': tab === 'catalog', onClick: () => { setTab('catalog'); setError(''); setMessage(''); if (!catalog) void search('') } }, '技能广场')),
               tab === 'installed'
@@ -1819,7 +1822,9 @@ window.__ModuleLoader__.load({
               tab === 'installed' && h('div', { className: 'skill-grid' }, ...items.map(item =>
                 h('button', { type: 'button', key: item.name, className: 'skill-card', disabled: busy, onClick: () => view(item.name) },
                   h(SkillPreview, { src: previewFor(item), icon: !!item.coverUrl && item.source === 'skillhub' }),
-                  h('div', { className: 'skill-card-body' }, h('strong', null, item.name))))),
+                  h('div', { className: 'skill-card-body' },
+                    h('strong', null, item.label || item.name),
+                    item.label && item.description && h('span', null, item.description))))),
               tab === 'catalog' && catalog && h(React.Fragment, null,
                 h('div', { className: 'skill-grid' }, ...catalog.items.map(item =>
                   h('article', { key: item.slug, className: 'skill-card' },
@@ -1841,8 +1846,8 @@ window.__ModuleLoader__.load({
         'deepoperation-xiaohongshu': platformImages.xiaohongshu,
         'deepoperation-douyin': platformImages.douyin,
       }
-      return function DeskSkillManager({ active = true, reveal } = {}) {
-        return h(SkillManager, { artwork, active, reveal })
+      return function DeskSkillManager({ active = true, reveal, personal } = {}) {
+        return h(SkillManager, { artwork, active, reveal, personal })
       }
     }
 

@@ -428,7 +428,7 @@ test('music analysis and character direction changes preserve an already complet
   assert.deepEqual(affectedCreativeSegments(old,next),['segment0','segment1'])
 })
 
-test('creative runtime preloads the genre method, persists the plan and keeps all supplied constraints without an extra model planning call',async t=>{
+test('creative runtime preloads the Varg method, persists the plan and keeps all supplied constraints without an extra model planning call',async t=>{
   const f=await fixture(t),requests=[]
   f.ctx.get=name=>name==='agentDefaultModel'?{currentSelection:()=>({provider:'test',model:'creative'})}:name==='llm'?{
     prepareCall:async config=>({config,stream:async function*(request){requests.push(request);yield {type:'text-delta',index:0,text:'需要实际歌曲后继续分镜。'};yield done}}),
@@ -443,7 +443,10 @@ test('creative runtime preloads the genre method, persists the plan and keeps al
   assert.equal(plans.length,1);assert.equal(plans[0].genre,'mv')
   assert.match(plans[0].brief.goal,/REWIND/)
   const context=JSON.parse(requests[0].messages[0].content[0].text.split('\n').slice(1).join('\n'))
-  assert.equal(context.method.id,'mv');assert.equal(context.creativePlan.planId,plans[0].id)
+  assert.equal(context.directorWorkflow.primaryId,'varg-music-video')
+  assert.equal(context.method,undefined)
+  assert.equal(context.creativePlan.planId,plans[0].id)
+  assert.match(requests[0].system,/先以原歌确定时间/)
   assert.ok(requests[0].tools.some(row=>row.name==='studio_plan'))
   assert.ok(requests[0].tools.some(row=>row.name==='studio_music'))
   assert.equal(f.service.repository.approvals('P').length,0)

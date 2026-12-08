@@ -318,3 +318,5 @@ export function apply(ctx, { DefaultModels, PublishWorkspace, PlatformPost, Oper
     return () => { off(); release?.() }
   }, 'dsh-media-desk: sidebar entry')
 }
+
+export { syncedVideoReferenceLimits } from '../../src/reference-limits.js'

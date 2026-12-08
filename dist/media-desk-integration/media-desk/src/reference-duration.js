@@ -1,3 +1,4 @@
+import { referenceLimitError, videoReferenceLimits, referenceVideoBudget } from '../../src/reference-limits.js'
 import { execFile } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { copyFile, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -6,7 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { responseFor } from './openfilm-reference.js'
-import { prepareMediaTools, ffprobePath, openFilmEnv } from './openfilm-runtime.js'
+import { prepareMediaTools, ffprobePath, ffmpegPath, openFilmEnv } from './openfilm-runtime.js'
 
 const exec = promisify(execFile)
 const maxRemoteBytes = 100 * 1024 * 1024
@@ -24,7 +25,7 @@ async function inspect(path, kind, signal) {
     await prepareMediaTools()
     const { stdout } = await exec(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file',
       '-format_whitelist', 'mov,matroska,webm,mp3,wav,aac,ogg,flac,aiff,ac3,amr', '-show_entries',
-      'stream=codec_type,codec_name,start_time,duration,r_frame_rate:stream_disposition=attached_pic:format=start_time,duration,format_name:format_tags=major_brand', '-of', 'json', path],
+      'stream=codec_type,codec_name,width,height,start_time,duration,r_frame_rate:stream_disposition=attached_pic:format=start_time,duration,format_name:format_tags=major_brand', '-of', 'json', path],
     { env:openFilmEnv(), signal, timeout:15000, windowsHide:true })
     const { format, streams } = JSON.parse(stdout)
     const tracks = streams.filter(s => s.codec_type === kind && !s.disposition?.attached_pic)
@@ -95,32 +96,36 @@ export async function imagePixelSize(path) {
 export async function prepareVideoReference(reference, maxSeconds, signal) {
   return withReferenceFile('video', reference, async source => {
     const info = await inspect(source, 'video', signal)
-    if (info.duration <= maxSeconds) return { data:reference.data, duration:info.duration }
-    const output = join(dirname(source), 'reference.mp4')
     const [picture] = info.tracks
+    const resize = Math.min(picture.width, picture.height) > 480
+    if (info.duration <= maxSeconds && !resize) return { duration:info.duration }
+    const output = join(dirname(source), 'reference.mp4')
+    const targetSeconds = Math.min(info.duration,maxSeconds)
     const origin = Number(info.format?.start_time ?? 0)
     const pictureDuration = Number(picture.duration)
     const pictureEnd = Math.max(pictureDuration, Number(picture.start_time ?? origin) - origin + pictureDuration)
-    const copyPicture = info.tracks.length === 1 && picture.codec_name === 'h264' && pictureDuration > 0 && pictureEnd <= maxSeconds
+    const copyPicture = !resize && info.tracks.length === 1 && picture.codec_name === 'h264' && pictureDuration > 0 && pictureEnd <= targetSeconds
     const [frames, seconds] = String(picture.r_frame_rate).split('/').map(Number)
     const frameLength = frames > 0 && seconds > 0 ? seconds / frames : 0.1
 
     async function trim(end, encodePicture) {
-      const codec = encodePicture ? ['-c:v','libx264','-preset','veryfast','-crf','18'] : ['-c:v','copy']
-      await exec('ffmpeg', ['-v','error','-nostdin','-y','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm','-i',source,
-        '-map','0:V:0','-map','0:a?', ...codec, '-c:a','aac','-af',`atrim=end=${end}`,
-        '-t',String(end),'-movflags','+faststart',output], { env:mediaEnv(), signal, timeout:30000, windowsHide:true })
+      const codec = encodePicture ? ['-c:v','libx264','-preset','veryfast','-crf',resize ? '23' : '18','-pix_fmt','yuv420p','-threads','2'] : ['-c:v','copy']
+      const scale = resize ? ['-vf',"scale='if(gte(iw,ih),-2,480)':'if(gte(iw,ih),480,-2)'"] : []
+      await exec(ffmpegPath, ['-v','error','-nostdin','-y','-filter_threads','1','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm','-i',source,
+        '-map','0:V:0','-map','0:a?', ...scale, ...codec, '-c:a','aac','-af',`atrim=end=${end}`,
+        '-t',String(end),'-movflags','+faststart',output], { env:openFilmEnv(), signal, timeout:120000, windowsHide:true })
       return inspect(output, 'video', signal)
     }
     try {
-      let normalized = await trim(maxSeconds, !copyPicture)
+      let normalized = await trim(targetSeconds, !copyPicture)
       // Container rounding can keep the last frame past the requested end.
-      if (normalized.duration > maxSeconds) normalized = await trim(maxSeconds - Math.min(frameLength, maxSeconds / 2), true)
-      if (normalized.duration > maxSeconds) throw new Error('自动截取结果仍超出时长上限')
+      if (normalized.duration > targetSeconds) normalized = await trim(targetSeconds - Math.min(frameLength, targetSeconds / 2), true)
+      if (normalized.duration > targetSeconds) throw new Error('自动截取结果仍超出时长上限')
+      if (resize && Math.min(normalized.tracks[0].width,normalized.tracks[0].height) > 480) throw new Error('参考视频仍超过 480P')
       return { data:await readFile(output, { signal }), duration:normalized.duration }
     } catch (cause) {
       signal?.throwIfAborted()
-      throw Object.assign(new Error(`无法修整参考视频的结尾，请将参考视频裁到 ${maxSeconds} 秒以内。`, { cause }), { status:422 })
+      throw Object.assign(new Error('无法准备参考视频的 480P 副本或自动截取片段，请检查素材后重试。', { cause }), { status:422 })
     }
   }, signal)
 }
@@ -173,15 +178,44 @@ export async function renderVideoEditFrame(file,at,signal) {
 
 export async function fitReferenceVideos(rows, maxSeconds, signal) {
   const results = new Map()
-  if (rows.reduce((sum,row) => sum + row.entry.duration,0) - maxSeconds <= Number.EPSILON * maxSeconds) return results
   // Keep shorter sources intact and share what remains between longer ones.
   const byLength = [...rows].sort((a,b) => a.entry.duration - b.entry.duration)
   let remaining = maxSeconds
   for (const [index,row] of byLength.entries()) {
     const limit = remaining / (byLength.length - index)
-    const trimmed = row.entry.duration > limit && await prepareVideoReference(row.source,limit,signal)
+    // Even clips within the duration budget must be checked for oversized pixels.
+    // Resize and trim in one encode; leave the original project file untouched.
+    const trimmed = await prepareVideoReference(row.source,limit,signal)
     if (trimmed?.data) results.set(row,trimmed)
     remaining -= trimmed ? trimmed.duration : row.entry.duration
   }
   return results
+}
+
+// Shared preparation for canvas and Agent submissions. Work on a copy so the
+// original project assets and already-running tasks remain unchanged.
+export async function prepareModelVideoReferences(provider, references, duration, signal) {
+  const limits = videoReferenceLimits(provider)
+  const shape = referenceLimitError(references.map(({kind})=>({kind})),{limits,requireDuration:false,videoBudget:referenceVideoBudget(provider,duration)})
+  if (shape) throw Object.assign(new Error(shape),{definiteRejection:true})
+  const prepared = references.map(row=>({...row}))
+  const videos = []
+  for (const entry of prepared) {
+    if (!['video','audio'].includes(entry.kind)) continue
+    const inline = /^data:[^;,]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(entry.url || '')
+    const source = inline ? {data:Buffer.from(inline[1],'base64')} : {url:entry.url}
+    entry.duration = await measureReference(entry.kind,source,signal)
+    if (entry.kind === 'video') videos.push({entry,source})
+  }
+  const budget = referenceVideoBudget(provider,duration)
+  const measuredIssue=referenceLimitError(prepared,{limits,allowVideoTrim:true,videoBudget:budget})
+  if (measuredIssue) throw Object.assign(new Error(measuredIssue),{definiteRejection:true})
+  if (videos.length && !(budget > 0)) throw Object.assign(new Error('参考视频与输出视频合计超过该模型的时长上限，请缩短输出时长。'),{definiteRejection:true})
+  for (const [{entry}, trimmed] of await fitReferenceVideos(videos,budget,signal)) {
+    entry.duration=trimmed.duration
+    entry.url=`data:video/mp4;base64,${trimmed.data.toString('base64')}`
+  }
+  const issue=referenceLimitError(prepared,{limits})
+  if (issue) throw Object.assign(new Error(issue),{definiteRejection:true})
+  return prepared
 }

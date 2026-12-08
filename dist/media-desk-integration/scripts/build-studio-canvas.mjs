@@ -1,3 +1,4 @@
+import {studioReferenceLimits} from './studio-reference-limits.mjs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +30,7 @@ for(const name of (await readdir(resolve(canvas,'packages/nodes'),{withFileTypes
   await build({...config,configFile:false,plugins:[studioCanvasStartupPlugin(),{
     name:'studio-canvas-history',enforce:'pre',
     transform(code,id) {
-      code=studioMediaFiles(code,id)
+      code=studioReferenceLimits(studioMediaFiles(code,id),id)
       if(id.endsWith('/videoGenerationNode/src/index.vue'))code=code
         .replace('<template #bottom>','<template #bottom="{ popupTarget }">')
         .replace('<el-popover v-model:visible="settingsVisible"','<el-popover :appendTo="popupTarget" :popperOptions="{ modifiers:[{name:\'preventOverflow\',options:{altAxis:true,tether:false,padding:8,boundary:popupTarget?.closest(\'.canvasRuntime\')}},{name:\'flip\',options:{boundary:popupTarget?.closest(\'.canvasRuntime\')}}] }" v-model:visible="settingsVisible"')
@@ -120,10 +121,13 @@ provide("studioNodeToolsVisible",studioTools?.visible);
 provide("studioNodePopupTarget",toolsElement);
 onSelectionStart(() => {`)
       }
-      if(id.endsWith('/textNode/src/index.vue'))return code.replace(
-        'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    if (!textReady.value) throw new Error("文本尚未加载");',
-        'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    await textLoading;\n    if (!textReady.value) throw new Error("文本尚未加载");'
-      )
+      if(id.endsWith('/textNode/src/index.vue'))return code
+        // An unreadable legacy text node must preserve its original data, but
+        // should only block saving the canvas when it has unsaved edits.
+        .replace('await textLoading;\n  if (!textReady.value) throw new Error("文本尚未加载，无法保存");',
+          'await textLoading;\n  if (!textReady.value && !documentState.dirty && !generating.value && textRevision === 0) return;\n  if (!textReady.value) throw new Error("文本尚未加载，无法保存");')
+        .replace('if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    if (!textReady.value) throw new Error("文本尚未加载");',
+          'if (projectedText.value !== undefined) throw new Error("请通过项目文档编辑器修改正文。");\n    await textLoading;\n    if (!textReady.value) throw new Error("文本尚未加载");')
       if(id.endsWith('/useNodeGeneration.ts'))return code.replace('  function needsRecovery() {',`  nodeTools.register({
     name: "resumeGeneration",
     description: "只恢复指定的已有任务并回填结果，不创建或重新提交生成请求",
@@ -173,7 +177,7 @@ await build({configFile:false,root:resolve(canvas,'apps/web'),base:'./',
   plugins:[studioCanvasStartupPlugin(),i18nPlugin(),vue(),components({dts:false,resolvers:[ElementPlusResolver(),name => name.startsWith('Icon') ? {name,from:'@tabler/icons-vue'} : undefined]}),{
     name:'studio-full-node-catalog',enforce:'pre',
     async transform(code,id) {
-      code=studioMediaFiles(code,id)
+      code=studioReferenceLimits(studioMediaFiles(code,id),id)
       // Native img/video/audio src attributes bypass the Axios/fetch adapter.
       if(id.endsWith('/canvas/components/assetLibrary.vue') || id.endsWith('/components/agent/mentionThumbnail.vue'))return code.replaceAll('`/api/assets/read?path=${encodeURIComponent(path)}`','(window as any).__deepOperationCanvasApi(`/api/assets/read?path=${encodeURIComponent(path)}`)')
       if(id.endsWith('/canvas/components/nodeMenu.vue'))return code.replace('const mediaEntries = [','const mediaEntries = [{type:"studio-web",label:"网页 / UI"},')

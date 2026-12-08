@@ -9,9 +9,10 @@ import { registerStudioTools } from '../media-desk/src/studio/tools.js'
 import { ProjectTurnQueue } from '../media-desk/src/project-turn-queue.js'
 import { resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { CINEMATIC_DIRECTION_GUIDE } from '../media-desk/src/cinematic-direction.js'
+import { DIRECTOR_METHODS } from '../media-desk/src/studio/director-skills.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
-function fixture(t, modelStream) {
+function fixture(t, modelStream, skillLibrary) {
   const db = new DatabaseSync(':memory:')
   db.exec("CREATE TABLE projects(id TEXT PRIMARY KEY); INSERT INTO projects VALUES('P')")
   t.after(() => db.close())
@@ -46,7 +47,7 @@ function fixture(t, modelStream) {
       approvals: repository.approvals('P')
     }),
     inspect: async () => ({ ok: true, issues: [] }),
-    desk: { video: { adapter }, canvasEngine: { resolveNodeInputs: () => ({}) } },
+    desk: { video: { adapter }, canvasEngine: { resolveNodeInputs: () => ({}) }, skillLibrary },
     configuration:async()=> 'fixture-configuration',
     checkedCanvas: StudioService.prototype.checkedCanvas,
     generate: StudioService.prototype.generate
@@ -71,18 +72,19 @@ test('director skills are selected before the first creation call and persist wi
   let requests=0
   const f=fixture(t,async function*(request){
     requests++
-    assert.match(request.system,/dramake/)
-    assert.match(request.system,/speakerId/)
-    assert.match(request.system,/generation-blocks-and-edit-beats/)
+    assert.match(request.system,/varg-cinematic/)
+    assert.match(request.system,/shots.dialogue/)
+    assert.match(request.system,/剧本与声音节拍/)
+    assert.match(request.system,/逐项说明实际连接的参考用于身份/)
     assert.match(request.system,/当前选定模型/)
-    assert.ok(!request.system.includes('Module: Brand Promo'))
+    assert.ok(!request.system.includes('锁定产品外观'))
     yield {type:'text-delta',index:0,text:'雨巷动作分镜方案：动作因果、湿地反馈和连续性已列明，尚未生成视频。'}
     yield done
   })
   const result=await f.run('director-route','只输出15秒雨巷动作片的分镜方案，不要生成视频')
   assert.ok(!result.errors?.length)
   const saved=JSON.parse(f.db.prepare("SELECT state_json FROM studio_agent_loops WHERE run_id='director-route' AND lane='main'").get().state_json)
-  assert.equal(saved.directorWorkflow.primaryId,'dramake')
+  assert.equal(saved.directorWorkflow.primaryId,'varg-cinematic')
   assert.equal(saved.directorWorkflow.mode,'plan')
   assert.equal(f.repository.approvals('P').length,0)
   await f.run('director-route','只输出15秒雨巷动作片的分镜方案，不要生成视频')
@@ -94,8 +96,8 @@ test('a model-selected semantic route replaces the suggested skill context on th
   const f=fixture(t,async function*(request){
     if(++requests===1)yield* call('studio_skill',{action:'route',request:'只输出这段短片的分镜方案',type:'emotional-performance'})
     else {
-      assert.match(request.system,/Dramake/)
-      assert.match(request.system,/audio-and-dubbing/)
+      assert.match(request.system,/varg-cinematic/)
+      assert.match(request.system,/可复用的视觉设定/)
       yield {type:'text-delta',index:0,text:'方案已写好，尚未生成。'};yield done
     }
   })
@@ -103,6 +105,30 @@ test('a model-selected semantic route replaces the suggested skill context on th
   const saved=JSON.parse(f.db.prepare("SELECT state_json FROM studio_agent_loops WHERE run_id='semantic-route' AND lane='main'").get().state_json)
   assert.equal(saved.directorWorkflow.type,'emotional-performance')
   assert.equal(requests,2);assert.equal(f.repository.approvals('P').length,0)
+})
+
+test('the first creation call uses the matched relay skill rather than requesting every body',async t=>{
+  const requested=[]
+  const row={id:'relay-unboxing',label:'快递开箱制作',description:'以拆箱动作展示卖点',category:'ads',kind:'video',
+    keywords:['快递拆箱'],documents:[{path:'SKILL.md',chars:100}]}
+  const entries=[...DIRECTOR_METHODS,row]
+  const library={
+    catalogue:async()=>entries,
+    entry:id=>entries.find(skill=>skill.id===id),
+    document:async id=>{
+      requested.push(id)
+      return {content:'按到货、拆封、拿起商品、演示的动作顺序组织。'}
+    },
+  }
+  const f=fixture(t,async function*(request){
+    assert.match(request.system,/relay-unboxing/)
+    assert.match(request.system,/按到货、拆封、拿起商品、演示的动作顺序/)
+    yield {type:'text-delta',index:0,text:'快递开箱分镜方案已列出。'}
+    yield done
+  },library)
+  const result=await f.run('relay-route','只输出一份快递拆箱视频分镜方案，不要生成')
+  assert.ok(!result.errors?.length)
+  assert.deepEqual(requested,['relay-unboxing'])
 })
 
 test('reply-only planning exposes reference tools but excludes plan writes, canvas changes and charged generation',async t=>{

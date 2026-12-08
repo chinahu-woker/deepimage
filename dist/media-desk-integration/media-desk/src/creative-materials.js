@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { assertPublicUrl } from './harvest.js'
 import { directMediaKind, projectOriginalMedia } from './project-board.js'
 import { getShotVideoVersions } from './video-versions.js'
-import { documentReferenceError, referenceChangeError, referenceLimitError, REFERENCE_LIMITS, selectionLimitError } from '../../src/reference-limits.js'
+import { documentReferenceError, referenceChangeError, referenceLimitError, REFERENCE_SELECTION_LIMITS, selectionLimitError } from '../../src/reference-limits.js'
 import { measureReference } from './reference-duration.js'
 import { DOCUMENT_TYPES, MAX_DOCUMENT_TEXT } from './upload-limits.js'
 
@@ -153,13 +153,13 @@ function uniqueMaterialIds(materialIds) {
 }
 
 async function measuredSelection(store, rows) {
-  const issue = selectionLimitError(rows, { requireDuration: false })
+  const issue = selectionLimitError(rows, { requireDuration: false, limits:REFERENCE_SELECTION_LIMITS })
   if (issue) throw badSelection(issue)
   const selected = []
   for (const row of rows) {
     selected.push(timed(row) && !(row.duration > 0) ? { ...row, duration: await durationOf(store, row) } : row)
   }
-  const error = selectionLimitError(selected)
+  const error = selectionLimitError(selected,{limits:REFERENCE_SELECTION_LIMITS})
   if (error) throw badSelection(error)
   return selected
 }
@@ -185,13 +185,13 @@ export async function turnMaterials(store, state, itemId, materialIds, {fileLimi
 
 export async function generationMaterials(store, state, itemId, materialIds, pinned = []) {
   const ids = uniqueMaterialIds(materialIds)
-  if (ids.length > REFERENCE_LIMITS.media) throw badSelection('图像、视频和音频合计最多 12 个。')
+  if (ids.length > REFERENCE_SELECTION_LIMITS.media) throw badSelection(`图像、视频和音频合计最多 ${REFERENCE_SELECTION_LIMITS.media} 个。`)
   const known = new Map(pinned.map(row=>[row.id,row]))
   const fresh = await turnMaterials(store,state,itemId,ids.filter(id=>!known.has(id)))
   for (const row of fresh) known.set(row.id,row)
   const rows = ids.map(id=>known.get(id))
   if (rows.some(row=>!isGenerationMaterial(row) || !row.src)) throw badSelection('生成引用只能选择已保存的图片、视频或音频。')
-  const error = referenceLimitError(rows.map(({kind})=>({kind})),{requireDuration:false,requireVisual:false})
+  const error = referenceLimitError(rows.map(({kind})=>({kind})),{requireDuration:false,requireVisual:false,limits:REFERENCE_SELECTION_LIMITS})
   if (error) throw badSelection(error)
   return rows
 }
@@ -206,7 +206,7 @@ export async function setCreativeReferences(store, itemId, materialIds, expected
   const before = existing.map(row => row.id)
   if (expectedIds && !sameIds(expectedIds, before)) throw changedSelection()
   const removal = ids.length < before.length && ids.every(id => before.includes(id))
-  const error = referenceChangeError(existing, rows, removal)
+  const error = referenceChangeError(existing, rows, removal,{limits:REFERENCE_SELECTION_LIMITS})
   if (error) throw badSelection(error)
   const measuredRows = removal ? rows : await measuredSelection(store, rows)
   const measured = new Map(measuredRows.filter(timed).map(row => [row.id, row.duration]))
@@ -343,9 +343,9 @@ export async function readCreativeReferenceImage(store, row) {
   return loadImage(store, local)
 }
 
-export async function creativeVideoMedia(store, item) {
+export async function creativeVideoMedia(store, item, limits) {
   const references = item?.creativeReferences || []
-  const shapeError = referenceLimitError(references.map(row => ({ kind: row.kind })), { requireDuration: false })
+  const shapeError = referenceLimitError(references.map(row => ({ kind: row.kind })), { requireDuration: false, limits })
   if (shapeError) throw badSelection(shapeError)
   const referenceMedia = []
   let total = 0
@@ -372,7 +372,7 @@ export async function creativeVideoMedia(store, item) {
       throw referenceError(reference, error)
     }
   }
-  const limitError = referenceLimitError(referenceMedia)
+  const limitError = referenceLimitError(referenceMedia,{limits,allowVideoTrim:true})
   if (limitError) throw badSelection(limitError)
   return referenceMedia.length ? { referenceMedia } : {}
 }

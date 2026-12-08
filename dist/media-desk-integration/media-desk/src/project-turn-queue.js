@@ -37,6 +37,7 @@ function editMessage(job, message, materials) {
   if (removed.size) {
     job.editedReferences = true
     next.materialIds = body.materialIds.filter(id => !removed.has(id))
+    if(body.frozenMaterials)next.frozenMaterials=body.frozenMaterials.filter(row=>!removed.has(row.id))
     if (body.shotReference && materials.some(row => removed.has(row.id) && row.itemId === body.focusId &&
         row.shotIndex === body.shotReference.index && row.versionId === body.shotReference.versionId)) {
       next.shotReference = undefined

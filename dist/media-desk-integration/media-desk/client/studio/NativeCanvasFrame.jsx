@@ -20,14 +20,24 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
   const [error,setError]=React.useState('')
   const [attempt,retry]=React.useState(0)
   const recoverOnActivate=React.useRef(null)
+  const cleanupWork=React.useRef(Promise.resolve())
   React.useImperativeHandle(forwarded,() => element.current)
   const active=React.useRef(foreground)
   React.useEffect(() => {active.current=foreground;mounted.current?.setActive(foreground);if(foreground)void recoverOnActivate.current?.()},[foreground])
   React.useEffect(() => {
-    let stopped=false,events,instance,connecting=false,announced=false,lastState='',documentsKey='',syncing=false,resync=false,lastDocumentsCanvas='',lastSentAt=0,pendingState=null,streamReady=false,revealed=false
+    let stopped=false,events,instance,publishedState='',announcedState='',documentsKey='',syncing=false,resync=false,lastDocumentsCanvas='',lastSentAt=0,streamReady=false,revealed=false
+    let mounting,remounting,publishing=Promise.resolve(),sequence=0,streamEpoch=0
+    const host=element.current
+    const rendererWork=new Set()
+    const useRenderer=async action=>{
+      const pending=action()
+      rendererWork.add(pending)
+      try{return await pending}finally{rendererWork.delete(pending)}
+    }
     const reveal=()=>{if(!stopped && !revealed){revealed=true;loaded.current?.()}}
     const calls=new Map()
     const connectionId=crypto.randomUUID(),base=`v2/projects/${encodeURIComponent(projectId)}/`
+    host.getStudioBinding=()=>({canvasId:instance?.state().canvasId,connectionId})
     const onAddToContent=async ({canvasId,nodeId})=>{
       const source=await request(base+'content/source',{canvasId,nodeId})
       setDesk({studioDock:true})
@@ -47,34 +57,49 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
       post({type:'deepoperation:canvas-workspace',directory:element.current?.dataset.directory})
       if(state?.canvasId)post({type:'deepoperation:active-canvas',...state})
     }
-    const publish=async state => {
-      if(stopped || !streamReady)return
-      if(connecting){pendingState=state;return}
+    const publish=(state,announceAgain=false) => {
       const serialized=JSON.stringify(state)
-      if(serialized === lastState && Date.now()-lastSentAt < 60000)return
-      connecting=true
-      try {
-        await request(base+'canvas/connect',{connectionId,state})
-        if(stopped)return
-        lastSentAt=Date.now()
-        if(!announced || serialized !== lastState) {announce(state);announced=true;lastState=serialized}
+      const next=++sequence
+      publishing=publishing.then(async()=>{
+        if(stopped || !streamReady || next !== sequence)return false
+        if(serialized !== publishedState || Date.now()-lastSentAt >= 60000) {
+          const epoch=streamEpoch
+          publishedState=''
+          await request(base+'canvas/connect',{connectionId,state:{...state,sequence:next}})
+          if(stopped || !streamReady || epoch !== streamEpoch)return false
+          publishedState=serialized
+          lastSentAt=Date.now()
+        }
+        if(next !== sequence)return false
+        if(announceAgain || serialized !== announcedState) {announce(state);announcedState=serialized}
         if(state.ready && state.canvasId !== lastDocumentsCanvas)void syncDocuments()
-      } catch(error) {if(!stopped)setError(error.message)}
-      finally {connecting=false;if(pendingState){const next=pendingState;pendingState=null;void publish(next)}}
+        return true
+      }).catch(error=>{if(!stopped)setError(error.message);return false})
+      return publishing
+    }
+    host.syncStudioBinding=async canvasId=>{
+      const renderer=instance
+      const state=renderer?.state()
+      if(!state?.ready || !state.active || state.canvasId !== canvasId || !streamReady) return false
+      await publish(state)
+      await publishing
+      const current=renderer.state()
+      return !stopped && streamReady && renderer===instance && current.ready && current.active &&
+        current.canvasId===canvasId && publishedState===JSON.stringify(current)
     }
     async function syncDocuments(force=false) {
-      if(stopped || !instance?.state().ready)return
+      if(stopped || remounting || !instance?.state().ready)return
       if(syncing){if(force)resync=true;return}
       const canvasId=instance.state().canvasId
       syncing=true
       try {
         const {documents,compositions=[],webDocuments=[]}=await request(base+'canvas/documents?preview=frame')
         if(stopped)return
-        if(instance.state().canvasId !== canvasId){resync=true;return}
+        if(remounting || instance?.state().canvasId !== canvasId){resync=true;return}
         const key=JSON.stringify([canvasId,documents.map(doc => [doc.id,doc.revision,doc.canvasId,doc.nodeId]),compositions.map(row=>[row.id,row.revision,row.canvasId,row.nodeId,row.members]),webDocuments.map(row=>[row.id,row.revision,row.canvasId,row.nodeId,row.viewport])])
         if(key === documentsKey){lastDocumentsCanvas=canvasId;return}
         if(documents.length || compositions.length || webDocuments.length) {
-          const result=await instance.call('studio:documents',{documents,compositions,webDocuments})
+          const result=await useRenderer(()=>instance.call('studio:documents',{documents,compositions,webDocuments},canvasId))
           if(!stopped)await request(base+'canvas/documents',result)
         }
         lastDocumentsCanvas=canvasId
@@ -84,13 +109,13 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
     let navigation,recovery,recoveryAgain=false
     const recoveryController=new AbortController()
     async function recoverTasks() {
-      if(stopped || !active.current || !instance?.state().ready)return
+      if(stopped || remounting || !active.current || !instance?.state().ready)return
       if(recovery){recoveryAgain=true;return recovery}
       const canvasId=instance.state().canvasId
       recovery=(async()=>{
         for(let round=0;round<3;round++) {
-          if(stopped || !active.current || instance.state().canvasId!==canvasId)return
-          const result=await instance.call('studio:recover-generations',{},canvasId,recoveryController.signal)
+          if(stopped || remounting || !active.current || instance?.state().canvasId!==canvasId)return
+          const result=await useRenderer(()=>instance.call('studio:recover-generations',{},canvasId,recoveryController.signal))
           if(!result.pending)return
           if(recoveryController.signal.aborted)return
           await new Promise(resolve=>{const finish=()=>{clearTimeout(timer);recoveryController.signal.removeEventListener('abort',finish);resolve()};const timer=setTimeout(finish,1000);recoveryController.signal.addEventListener('abort',finish,{once:true})})
@@ -103,7 +128,7 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
     recoverOnActivate.current=recoverTasks
     window.addEventListener('studio:recover-generations',recoverFromQueue)
     const receive=event => {
-      if(event.source !== window || event.origin !== window.location.origin || !instance)return
+      if(event.source !== window || event.origin !== window.location.origin || !instance || remounting)return
       if(event.data?.projectId && event.data.projectId !== projectId)return
       if(event.data?.type==='deepoperation:cancel-task-canvas' && navigation?.id===event.data.requestId)navigation.controller.abort()
       if(event.data?.type==='deepoperation:open-task-canvas' && active.current && event.data.directory===instance.state().directory) {
@@ -112,17 +137,19 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
         const controller=new AbortController()
         navigation={id:requestId,controller}
         const finish=error=>{if(!stopped && !controller.signal.aborted)window.postMessage({type:'deepoperation:task-canvas-opened',requestId,canvasId,directory,projectId,error},location.origin)}
-        void instance.openTask(canvasId,nodeId,controller.signal).then(()=>finish(),error=>finish(error.message))
+        void useRenderer(()=>instance.openTask(canvasId,nodeId,controller.signal)).then(()=>finish(),error=>finish(error.message))
       }
-      if(event.data?.type === 'deepoperation:request-connection')announce(instance.state())
+      if(event.data?.type === 'deepoperation:request-connection')void publish(instance.state(),true)
       if(event.data?.type === 'deepoperation:appearance')instance.appearance(event.data)
       if(event.data?.type === 'deepoperation:flush-canvas') {
-        void instance.call('studio:flush').then(() => window.postMessage({type:'deepoperation:canvas-flushed',id:event.data.id,projectId},window.location.origin))
+        void useRenderer(()=>instance.call('studio:flush')).then(() => window.postMessage({type:'deepoperation:canvas-flushed',id:event.data.id,projectId},window.location.origin))
           .catch(error => window.postMessage({type:'deepoperation:canvas-flushed',id:event.data.id,projectId,error:error.message},window.location.origin))
       }
     }
     window.addEventListener('message',receive)
     const run=async () => {
+      await cleanupWork.current
+      if(stopped)return
       const opened=await request(base+'canvas/open',{})
       if(stopped)return
       const module=await loadLibrary(opened.version)
@@ -130,7 +157,10 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
       element.current.dataset.directory=opened.directory
       Object.defineProperty(element.current,'contentWindow',{value:window,configurable:true})
       events=new EventSource(new URL('media-desk/'+base+'events?after=now',document.baseURI))
-      events.addEventListener('error',() => {streamReady=false})
+      events.addEventListener('error',() => {
+        streamReady=false;streamEpoch++;publishedState='';announcedState=''
+        window.postMessage({type:'deepoperation:canvas-disconnected',projectId,connectionId},location.origin)
+      })
       events.addEventListener('ready',() => {
         streamReady=true;lastSentAt=0
         if(instance){void publish(instance.state());void syncDocuments(true);void recoverTasks()}
@@ -157,21 +187,45 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
         const controller=new AbortController()
         calls.set(call.requestId,controller)
         void (async () => {
-          while(!instance && !stopped && !controller.signal.aborted)await new Promise(resolve => setTimeout(resolve,30))
-          if(stopped || controller.signal.aborted)return
           let result,error
           try {
-            result=await instance.call(call.name,call.args,call.canvasId,controller.signal)
-            if(call.name === 'studio:reload') {await instance.dispose(!result.discardPending);instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish,onAddToContent,onAddToDraft});mounted.current=instance;instance.setActive(active.current);documentsKey='';lastDocumentsCanvas='';void publish(instance.state());void syncDocuments(true)}
+            if(remounting)await remounting
+            while(!instance && !stopped && !controller.signal.aborted && !remounting)await new Promise(resolve => setTimeout(resolve,30))
+            if(stopped || controller.signal.aborted)return
+            if(remounting)await remounting
+            const renderer=instance
+            if(!renderer)throw Object.assign(new Error('画布正在重新连接。'),{code:'CANVAS_UNAVAILABLE',status:503})
+            if(call.name !== 'studio:reload') result=await useRenderer(()=>renderer.call(call.name,call.args,call.canvasId,controller.signal))
+            else {
+              remounting=(async()=>{
+                await Promise.allSettled([...rendererWork])
+                controller.signal.throwIfAborted()
+                result=await renderer.call(call.name,call.args,call.canvasId,controller.signal)
+                instance=null;mounted.current=null
+                await publish({...renderer.state(),ready:false})
+                await renderer.dispose(false)
+                if(stopped)return
+                const replacement=await module.mountCanvas(host,{projectId,connectionId,directory:opened.directory,canvasId:result.canvasId,onState:publish,onAddToContent,onAddToDraft})
+                if(stopped){await replacement.dispose();return}
+                instance=replacement;mounted.current=replacement;replacement.setActive(active.current)
+                documentsKey='';lastDocumentsCanvas=''
+                await publish(replacement.state())
+              })().finally(()=>{remounting=null})
+              await remounting
+              void syncDocuments(true)
+            }
           } catch(cause) {
             const code=cause.code || /^([A-Z_]+):/.exec(cause.message)?.[1]
-            error={message:cause.message,code,status:cause.status || (code === 'REVISION_CONFLICT' ? 409 : 422)}
+            error={message:call.name === 'studio:reload' && !code ? '画布渲染器暂时无法重新挂载。' : cause.message,
+              code:code || (call.name === 'studio:reload' ? 'CANVAS_RENDERER_RESTART_FAILED' : undefined),status:cause.status || (code === 'REVISION_CONFLICT' ? 409 : 422)}
+            if(call.name === 'studio:reload' && !instance && !stopped)setError(error.message)
           }
           if(stopped || controller.signal.aborted)return
-          await request(base+'canvas/reply',{connectionId,requestId:call.requestId,result,error,state:instance.state()})
+          await request(base+'canvas/reply',{connectionId,requestId:call.requestId,result,error})
         })().catch(error => {if(!stopped && !controller.signal.aborted)setError(error.message)}).finally(()=>calls.delete(call.requestId))
       })
-      instance=await module.mountCanvas(element.current,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish,onAddToContent,onAddToDraft})
+      mounting=module.mountCanvas(host,{projectId,connectionId,directory:opened.directory,canvasId:opened.canvasId,onVisible:reveal,onState:publish,onAddToContent,onAddToDraft})
+      instance=await mounting
       if(stopped){await instance.dispose();return}
       mounted.current=instance
       instance.setActive(active.current)
@@ -182,8 +236,11 @@ export const NativeCanvasFrame=React.forwardRef(function NativeCanvasFrame({proj
     }
     void run().catch(error => {events?.close();console.error('Studio canvas startup',error);if(!stopped)setError(error.message)})
     return () => {
+      delete host.syncStudioBinding
+      delete host.getStudioBinding
       stopped=true;navigation?.controller.abort();recoveryController.abort();if(recoverOnActivate.current===recoverTasks)recoverOnActivate.current=null;window.removeEventListener('studio:recover-generations',recoverFromQueue);for(const controller of calls.values())controller.abort();events?.close();window.removeEventListener('message',receive);window.removeEventListener('pagehide',disconnect);mounted.current=null
-      void instance?.dispose().catch(error => toast(error.message,{error:true,title:'保存画布失败'}))
+      cleanupWork.current=Promise.allSettled([mounting,remounting,...rendererWork]).then(()=>instance?.dispose())
+        .catch(error => toast(error.message,{error:true,title:'保存画布失败'}))
       void request(base+'canvas/disconnect',{connectionId}).catch(() => {})
     }
   },[projectId,attempt])

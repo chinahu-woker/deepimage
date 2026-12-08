@@ -9,6 +9,7 @@ import {execFile} from 'node:child_process'
 import {WorkspaceStore} from '../media-desk/src/db/workspace-store.js'
 import {MediaImports,IMPORT_CHUNK_BYTES} from '../media-desk/src/media-imports.js'
 import {StudioCanvasFiles} from '../media-desk/src/studio/canvas-files.js'
+import {CanvasProjectOperations} from '../media-desk/src/canvas-project.js'
 import {connectMediaImportDestinations} from '../media-desk/src/media-import-destinations.js'
 import {MediaSegments} from '../media-desk/src/media-segments.js'
 import {createHash} from 'node:crypto'
@@ -63,7 +64,7 @@ test('forty queued imports survive restart and identical resume requests reserve
   await assert.rejects(f.imports.start({name:'too-large.mp4',size:Number.MAX_SAFE_INTEGER}),error=>error.status===507)
 })
 
-test('more than one GiB uploads in bounded chunks and preserves a restorable disk version',async t=>{
+test('more than one GiB uploads in bounded chunks, attaches to the canvas, and preserves its versions',async t=>{
   const f=await fixture(t),chunk=Buffer.alloc(IMPORT_CHUNK_BYTES,33),size=1024**3+IMPORT_CHUNK_BYTES,hash=createHash('sha256'),before=process.memoryUsage().rss
   const row=await f.imports.start({name:'large.mp4',size})
   for(let start=0;start<size;start+=chunk.length){hash.update(chunk);await f.imports.chunk(row.id,Readable.from([chunk]),`bytes ${start}-${start+chunk.length-1}/${size}`)}
@@ -71,6 +72,34 @@ test('more than one GiB uploads in bounded chunks and preserves a restorable dis
   assert.ok(process.memoryUsage().rss-before<256*1024**2,'upload must not allocate a whole video')
   const files=new StudioCanvasFiles(f.workspace,f.store);t.after(()=>files.stop())
   const source=join(f.store.filesDir,result.src.split('/').at(-1)),path='assets/large.mp4'
+  const canvas=new CanvasProjectOperations(f.root,{store:f.store})
+  const target={directory:files.directory('P'),canvasId:'film.json'}
+  const attached=[]
+  canvas.call=async (tool,args)=>{
+    if(tool==='addNode')return {details:{node:{id:'original'}}}
+    if(tool==='getNodeTools')return {details:{nodeTools:[{name:'node:setVideo'}]}}
+    assert.equal(tool,'nodeTools')
+    assert.equal(args.name,'node:setVideo')
+    const imported=await files.descriptor('P',args.args.path)
+    assert.equal(imported.size,size)
+    assert.equal(imported.body,undefined)
+    assert.equal(imported.revision,result.sha256)
+    attached.push(args.nodeId)
+  }
+  const node=await canvas.writeCanvasAsset(f.store,target,{...result,title:row.name},{x:0,y:0},undefined,id=>assert.equal(id,'original'))
+  assert.deepEqual(attached,[node])
+  assert.ok(process.memoryUsage().rss-before<256*1024**2,'canvas attachment must not allocate a whole video')
+  let versionsApplied=false
+  canvas.call=async (tool,args)=>{
+    assert.equal(tool,'nodeTools')
+    assert.equal(args.name,'node:setVideoVersions')
+    assert.equal(args.args.versions[0].url,'deepoperation/'+result.src.split('/').at(-1))
+    assert.equal(args.args.versions[0].unavailable,undefined)
+    versionsApplied=true
+  }
+  const shot={activeVideoVersionId:'take',videoVersions:[{id:'take',src:result.src}]}
+  await canvas.syncCanvasVideoHistory(f.store,{id:'P'},shot,0,'generator',target)
+  assert.ok(versionsApplied)
   const first=await files.writeStream('P',path,null,{sourceFile:source})
   await files.writeStream('P',path,Readable.from([Buffer.from('replacement')]))
   const versions=await files.versions('P',path);assert.ok(versions.versions.length>0)

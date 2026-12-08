@@ -4,7 +4,7 @@ import { extname, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { workflowQuote } from '../../src/comfyui.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
-import { referenceLimitError, soundtrackFileType } from '../../src/reference-limits.js'
+import { REFERENCE_SELECTION_LIMITS, referenceLimitError, soundtrackFileType } from '../../src/reference-limits.js'
 import { matchesVideoQuote } from '../../src/video-pricing.js'
 import { mediaModelId } from './toonflow.js'
 import { creativeShotAsset, expectedShotVideo, extractCreativeTail, localClipPreview, mediaFingerprint, renderLocalClip } from './creative-quality.js'
@@ -604,7 +604,7 @@ export function createCreativeVideoTools(store, desk) {
           const refs = continuationInput ? [continuationInput,...sourceRefs] : sourceRefs
           const withDesign = [...refs, ...designRefs.map(asset => asset.file || asset)]
           const inputs = [...refs,...designRefs]
-          const countIssue = referenceLimitError(withDesign, {requireDuration:false, requireVisual:false})
+          const countIssue = referenceLimitError(withDesign, {requireDuration:false, requireVisual:false,limits:REFERENCE_SELECTION_LIMITS})
           if (countIssue) return {routeError:countIssue}
           const prerequisites = [...(continuationInput ? [continuationInput.title + '作为首帧'] : []),
             ...designRefs.filter(asset => !asset.file).map(asset => asset.title + ' · ' +
@@ -616,7 +616,7 @@ export function createCreativeVideoTools(store, desk) {
             model.mode?.some(value => typeof value === 'string' && value !== 'text')) ? await inputImageSize(frame) : undefined
           const totalBytes = withDesign.reduce((sum, ref) => sum + (ref.archiveReplay || ref.publicSource ? 0 : ref.bytes || 0),0)
           const mediaIssue = totalBytes > clipSize ? '视频模型的本地参考素材合计最多 24 MB。'
-            : referenceLimitError(withDesign)
+            : referenceLimitError(withDesign,{limits:REFERENCE_SELECTION_LIMITS,requireDuration:false})
           const native = models.map(model => {
             const match = mediaIssue ? {reason:mediaIssue}
               : matchVideoRoute(model,{duration,ratio,resolution:required?.resolution || originalRecipe?.resolution || live?.config?.resolution,
@@ -1028,7 +1028,7 @@ export function createCreativeVideoTools(store, desk) {
         for (const {id,src,comparisonOnly} of versions.values()) {
           if (saved.has(id)) continue
           try {
-            const file = await canvas.importCreativeMedia(target,src,'video',undefined,100 * 1024 * 1024)
+            const file = await canvas.importCreativeMedia(target,src,'video')
             added.push({id,url:file.path,mimeType:file.mimeType,...(comparisonOnly && {comparisonOnly:true})})
           } catch (error) {
             warnings.push(`历史成片未同步：${error.message}`)

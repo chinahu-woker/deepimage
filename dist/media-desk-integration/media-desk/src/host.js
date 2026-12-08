@@ -4,7 +4,9 @@ import { fingerprint } from './studio/repository.js'
 import { MAX_PROJECT_MESSAGE, MESSAGE_LIMIT_ERROR } from './prompt-document.js'
 import {canvasTaskRows,abandonCanvasTask,abandonFailedCanvasTasks} from './studio/canvas-task-queue.js'
 import { styleCover } from './style-cover-catalog.js'
-import { studioSkillExamples, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
+import { directorSkillId, isProjectCreativeSkill, isCreativeStyleSkill, isRetiredCreativeStyle } from './studio/skill-labels.js'
+import { DIRECTOR_METHODS, directorDocument } from './studio/director-skills.js'
+import { SkillLibrary } from './studio/skill-library.js'
 import { WorkspaceStore } from './db/workspace-store.js'
 import { CanvasEngine } from './engine/canvas-engine.js'
 import { routeUnifiedV2 } from './v2-routes.js'
@@ -85,8 +87,8 @@ import { createStudioAgent } from './studio/creative-agent.js'
 import { createHarnessSessions } from './harness-sessions.js'
 import { explicitHarness } from './harness-delegate.js'
 import { bindHarnessTurn } from './harness-sessions.js'
-import { canvasMaterials, pinSelectedCanvasMedia, visibleMaterial, workflowFileLimit, workflowMimes } from './workflow-materials.js'
-import { REFERENCE_LIMITS } from '../../src/reference-limits.js'
+import { canvasMaterials, pinnedCanvasReferences, pinSelectedCanvasMedia, visibleMaterial, workflowFileLimit, workflowMimes } from './workflow-materials.js'
+import { REFERENCE_SELECTION_LIMITS } from '../../src/reference-limits.js'
 import { WorkflowRunner } from './workflow-runner.js'
 import { registerWorkbenchTools } from './workbench-tools.js'
 import { draftEditorialProfile, findPublishingEditorialTarget, generateEditorialTopics, publishingEditorialAccounts, saveEditorialProfile } from './editorial-planning.js'
@@ -106,8 +108,6 @@ import { localIntent, quickWorkbenchIntent, resolveWorkbenchActions } from './in
 import { PublishingInsights } from './publishing-insights.js'
 import { computeInsights, exportSkill, proposeRules } from './learn.js'
 import { createMonidRunner, fetchAccount, importPosts, monidStatus, postsToMaterial, resolveAccount, saveCovers } from './monid.js'
-import { fetchMiniMaxSkillCatalogue, fetchMiniMaxSkillDocuments } from './minimax-skill-market.js'
-import { readMiniMaxLocalSkills, syncMiniMaxSkillStyles } from './minimax-skill-styles.js'
 import { applyOps, newId } from './ops.js'
 import { applyRevision, Producer } from './produce.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
@@ -293,7 +293,7 @@ async function captureChatSelection(canvas, id, canvasId, connectionId, selected
       if (reference.editing && mediaIds.length && !reference.outputs) throw new Error('所选视频的版本尚未同步，请重新选中后发送。')
       if (reference.library && !reference.outputs) throw new Error('所选素材的版本尚未同步，请重新选中后发送。')
       if (reference.kinds && mediaIds.length && !reference.outputs) throw new Error(`所选${reference.kinds.includes('audio') ? '音频' : '画布素材'}的版本尚未同步，请重新选中后发送。`)
-      if (!reference.editing && mediaIds.length > REFERENCE_LIMITS.media) throw new Error('选中的参考素材最多 12 个节点，请缩小选区。')
+      if (!reference.editing && mediaIds.length > REFERENCE_SELECTION_LIMITS.media) throw new Error(`选中的参考素材最多 ${REFERENCE_SELECTION_LIMITS.media} 个节点，请缩小选区。`)
       const savedOutputs = reference.outputs && new Map(reference.outputs.map(node=>[node.nodeId,node.outputs]))
       const fields = reference.library ? ['type','label','outputs','data']
         : savedOutputs && !reference.photo && !reference.pinned ? ['type','label'] : ['type','label','outputs']
@@ -397,7 +397,7 @@ const photoRequest = body => body.creative && !body.timeline && !body.workflow &
 function validSelectedMedia(value,nodeIds) {
   if (!Array.isArray(value) || !Array.isArray(nodeIds) || value.length !== new Set(nodeIds).size) return false
   const known = new Set(nodeIds)
-  return value.every(row=>known.delete(row?.nodeId) && Array.isArray(row.outputs) && row.outputs.length <= REFERENCE_LIMITS.media + 1 &&
+  return value.every(row=>known.delete(row?.nodeId) && Array.isArray(row.outputs) && row.outputs.length <= REFERENCE_SELECTION_LIMITS.media + 1 &&
     (row.versionId == null || typeof row.versionId === 'string' && /^[\w.-]{1,128}$/.test(row.versionId)) &&
     new Set(row.outputs.map(output=>output?.id)).size === row.outputs.length && row.outputs.every(output=>
       typeof output?.id === 'string' && output.id.length > 0 && output.id.length <= 256 && ['IMAGE','VIDEO','AUDIO'].includes(output.dataType) &&
@@ -517,9 +517,12 @@ function guidedRequest(body, parent, job) {
   if (!parent) return body
   const previous = parent.body
   const sameCanvas = !body.canvasId || !previous.canvasId || body.canvasId === previous.canvasId
+  const inheritMaterials=!job.editedReferences && !body.materialIds?.length && !body.frozenMaterials?.length
   const request = { ...body, canvasId: body.canvasId || previous.canvasId,
     shotReference: body.shotReference || (sameCanvas && !job.removedShot ? previous.shotReference : undefined),
-    materialIds: job.editedReferences || body.materialIds?.length ? body.materialIds : previous.materialIds,
+    materialIds: inheritMaterials ? previous.materialIds : body.materialIds,
+    frozenMaterials: inheritMaterials ? (sameCanvas ? previous.frozenMaterials : previous.frozenMaterials?.filter(row=>previous.materialIds?.includes(row.id))) : body.frozenMaterials,
+    resourceReferences: sameCanvas && !body.resourceReferences?.length ? previous.resourceReferences : body.resourceReferences,
     turn: { models: { ...previous.turn?.models, ...body.turn?.models }, skill: body.turn?.skill || previous.turn?.skill } }
   return request
 }
@@ -689,9 +692,19 @@ async function chatTurn(ctx, store, desk, body, loadCreativeSkill, localCanvas, 
     if(desk.studio && !nativeCaller) {
       // Capture before joining the queue. A later edit or selection change must
       // not silently change the input of an already admitted user instruction.
-      const saved=desk.studio.repository.queuedTurns(focusId).find(row=>row.id === turnId)?.body.resourceReferences || desk.studio.repository.getRun(turnId)?.input.resourceReferences
-      const adopted=original?.resourceReferences ?? (original?.turnId ? desk.studio.repository.turnBody(focusId,original.turnId)?.resourceReferences : undefined)
-      body={...body,resourceReferences:saved || adopted || await desk.studio.objects.selection(focusId,body)}
+      const saved=desk.studio.repository.turnBody(focusId,turnId)
+      const previous=desk.studio.repository.getRun(turnId)?.input
+      const originalTurn=original?.turnId && desk.studio.repository.turnBody(focusId,original.turnId)
+      const resourceReferences=saved?.resourceReferences || previous?.resourceReferences || original?.resourceReferences ||
+        originalTurn?.resourceReferences || await desk.studio.objects.selection(focusId,body)
+      const useSelection=body.selectedNodeIds?.length && /@画布选区|(?:选中|当前画布).{0,8}(?:参考|素材|音轨|音频|视频|图片)/.test(body.message)
+      let frozenMaterials=saved?.frozenMaterials ?? previous?.materials ?? originalTurn?.frozenMaterials
+      if(!frozenMaterials && (Array.isArray(body.materialIds) || useSelection)) {
+        const captured=useSelection ? await pinnedCanvasReferences(store,item,desk.studio.objects,resourceReferences,body) : []
+        frozenMaterials=[...await turnMaterials(store,state,focusId,body.materialIds || []),...captured]
+      }
+      if(/@画布选区/.test(body.message) && !resourceReferences.length)throw Object.assign(new Error('请选中当前画布上的素材或节点。'),{status:409})
+      body={...body,resourceReferences,frozenMaterials}
     }
     const done = desk.projectTurns.submit(focusId, body, async (signal, parent, job) => {
       const request = { ...guidedRequest(job.body, parent, job), workflowTurn: parent?.body.workflowTurn || job.body.turnId }
@@ -1517,41 +1530,19 @@ async function planProjectStoryboard(ctx, store, desk, options, loadCreativeSkil
   } finally { desk.planning.delete(id) }
 }
 
-const MINIMAX_SYNC_INTERVAL = 30 * 60_000
-const MINIMAX_SYNC_RETRY = 5 * 60_000
-const isMiniMaxStyle = row => row.source === 'MiniMax Design' && row.sourceSkill
-
-async function syncMiniMaxStyles(store) {
-  const [market, local, state] = await Promise.all([
-    fetchMiniMaxSkillCatalogue().then(rows => ({ rows })).catch(() => ({ rows: [], unavailable: true })),
-    readMiniMaxLocalSkills().then(rows => ({ rows })).catch(() => ({ rows: [], unavailable: true })),
-    store.read(),
-  ])
-  if (market.unavailable && !local.rows.length) return false
-  const installed = new Map(local.rows.map(row => [row.slug, row.version]))
-  const current = new Map((state.styles || []).filter(isMiniMaxStyle).map(row => [row.sourceSkill.slug, row.sourceSkill]))
-  const needed = market.rows.filter(row => {
-    const existing = current.get(row.name)
-    const matchingLocal = installed.has(row.name) && installed.get(row.name) === row.version
-    // The market repacks previews, so their advertised archive hashes may change within one skill version.
-    const matchingDownload = existing?.origin === 'download' && existing.documentVersion === row.version
-    return !matchingLocal && !matchingDownload
-  })
-  const { documents, failures } = await fetchMiniMaxSkillDocuments(needed)
-  await syncMiniMaxSkillStyles(store, market.rows, { localRows: local.rows, documents })
-  return !market.unavailable && !local.unavailable && !failures.length
-}
-
-async function refreshMiniMaxStyles(store, desk) {
-  if (!desk.minimaxSync && Date.now() >= (desk.minimaxNextSync || 0)) {
-    desk.minimaxSync = syncMiniMaxStyles(store).catch(() => false).then(ok => {
-      desk.minimaxSyncOk = ok
-      desk.minimaxNextSync = Date.now() + (ok ? MINIMAX_SYNC_INTERVAL : MINIMAX_SYNC_RETRY)
-    }).finally(() => { desk.minimaxSync = null })
+const vargSkillCatalogue = new Map(DIRECTOR_METHODS.map(skill => ['deepoperation-director-'+skill.id,skill]))
+async function loadDeskCreativeSkill(desk, registry, name, automatic = false) {
+  const id=directorSkillId(name)
+  if (id && desk.skillLibrary) {
+    await desk.skillLibrary.catalogue()
+    const entry=desk.skillLibrary.entry(id)
+    if (entry) {
+      const file=await desk.skillLibrary.document(id).catch(()=>null)
+      return {name,label:entry.label,description:entry.description,
+        body:file?.content.trim().replace(/^---[\s\S]*?\n---\s*/,'').slice(0,4800) || entry.description}
+    }
   }
-  await desk.minimaxSync
-  const { styles } = await store.read()
-  return { styles: styles.filter(isMiniMaxStyle), ok: desk.minimaxSyncOk, retryIn: Math.max(1000, desk.minimaxNextSync - Date.now()) }
+  return loadProjectCreativeSkill(registry,name,automatic)
 }
 
 const isLoopbackRequest = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)
@@ -1605,6 +1596,11 @@ async function route(ctx, store, desk, req, res) {
   })
 }
 
+function creativeSkillChoice(library,row) {
+  return {kind:'skill',id:'deepoperation-director-'+row.id,label:row.label,description:row.description,
+    source:'varg',category:row.category,documents:row.documents.map(({path,chars})=>({path,chars})),cover:library ? library.cover(row) : row.cover}
+}
+
 function trendFailure(reply, error) {
   if (error.retryAt > Date.now()) return reply(429, { error: tr('账号验证过于频繁，请在 {seconds} 秒后重试。', { seconds: Math.ceil((error.retryAt - Date.now()) / 1000) }) })
   return reply(error.status === 401 ? 401 : 502, { error: tr(error.status === 401 ? '请先登录模型服务账户。' : '中转热点暂时不可用，请稍后重试。') })
@@ -1615,6 +1611,39 @@ async function routeAction(ctx, store, desk, req, res, url, path, method) {
   const requireOwner = (message = tr('对话技能仅对本机所有者开放。')) => {
     if (principal?.kind !== 'owner') throw Object.assign(new Error(message), { status: 403 })
     return principal
+  }
+  const skillMedia=/^project\/creative-skill-media\/([a-f0-9]{64})$/.exec(path)
+  if (skillMedia && ['GET','HEAD'].includes(method) && desk.skillLibrary) {
+    requireOwner()
+    return desk.skillLibrary.media(req,res,skillMedia[1],sendFile)
+  }
+  if (method === 'GET' && path === 'project/creative-skills' && req.headers.accept?.includes('application/x-ndjson')) {
+    requireOwner()
+    const library=desk.skillLibrary, controller=new AbortController()
+    const disconnect=()=>controller.abort()
+    res.once('close',disconnect)
+    res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+    res.flushHeaders?.()
+    const write=event=>{if (!res.destroyed) res.write(JSON.stringify(event)+'\n')}
+    try {
+      const events=library ? library.streamCatalogue({force:url.searchParams.get('refresh')==='1',signal:controller.signal})
+        : [{rows:DIRECTOR_METHODS},{done:true,ids:DIRECTOR_METHODS.map(row=>row.id)}]
+      for await (const event of events) {
+        controller.signal.throwIfAborted()
+        if (event.rows) for (let offset=0;offset<event.rows.length;offset+=24) {
+          controller.signal.throwIfAborted()
+          write({choices:event.rows.slice(offset,offset+24).map(row=>creativeSkillChoice(library,row))})
+          await new Promise(resolve=>setImmediate(resolve))
+        }
+        else write({...event,ids:event.ids.map(id=>'deepoperation-director-'+id)})
+      }
+    } catch {
+      write({done:true,error:'技能目录暂时无法加载，请重试。'})
+    } finally {
+      res.off('close',disconnect)
+      if (!res.destroyed) res.end()
+    }
+    return
   }
   if (method === 'GET' && path === 'planning/trends' && req.headers.accept?.includes('application/x-ndjson')) {
     const owner = requireOwner(tr('选题策划仅对本机所有者开放。'))
@@ -1856,7 +1885,7 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
     if (item.creativeSkillName == null) return undefined
     requireOwner()
     try {
-      return await loadProjectCreativeSkill(ctx.get('skills'), item.creativeSkillName, automatic)
+      return await loadDeskCreativeSkill(desk,ctx.get('skills'),item.creativeSkillName,automatic)
     } catch (error) {
       if ((allowUnavailable && error.status === 409) || (item.id && error.code === 'CREATIVE_SKILL_REQUIRED')) return undefined
       throw error
@@ -2055,8 +2084,26 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
       const state = await store.read()
       const item = state.items.find(row => row.id === id)
       if (!item) return reply(404, { error: tr('找不到这条灵感') })
-      const outputs = localCanvas ? await canvasMaterials(store,item) : []
+      const scoped=url.searchParams.get('scope') === 'canvas-references'
+      const canvasId=scoped && url.searchParams.get('canvasId')
+      if(scoped && (!localCanvas || !canvasId || canvasId.length>256)) return reply(400,{error:'请打开要引用素材的画布。'})
+      if(scoped && desk.studio?.canvasFiles) {
+        // The picker uses the saved canvas, including outputs just created by
+        // the renderer. An unavailable connection can still use that file.
+        try {
+          const target=await desk.toonflow.canvasTarget(id,canvasId,undefined,url.searchParams.get('connectionId') || undefined)
+          await desk.toonflow.call('studio:flush',{},target,{signal:AbortSignal.timeout(3000)})
+        } catch(error) {
+          if(!['CANVAS_CHANGED','CANVAS_UNAVAILABLE','CANVAS_DISCONNECTED','CANVAS_TIMEOUT'].includes(error.code) && error.name !== 'TimeoutError')throw error
+        }
+      }
+      const outputs = localCanvas ? await canvasMaterials(store,item,scoped ? {onlyCanvas:canvasId} : {}) : []
       indexCanvasPreviews(store,item,outputs)
+      if(scoped)return reply(200,{materials:outputs.map(visibleMaterial)})
+      if (url.searchParams.get('scope') === 'canvas') {
+        const visuals = outputs.filter(row => row.kind === 'image' || row.kind === 'video')
+        return reply(200, { materials: [...new Map(visuals.map(row => [row.file, row])).values()].map(visibleMaterial) })
+      }
       const canvas = outputs.map(visibleMaterial)
       const selected = new Set((item.creativeReferences || []).map(row => row.id))
       return reply(200, { materials: [...withShotPreviews(listCreativeMaterials(state,id),canvas), ...canvas.filter(row => !selected.has(row.id))], references: withShotPreviews(item.creativeReferences || [],canvas) })
@@ -2083,25 +2130,36 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
     }
     if (path === 'project/creative-skill-preview') {
       requireOwner()
-      const {skill} = await getProjectCreativeSkill(ctx.get('skills'), url.searchParams.get('id'), {maxLength:256 * 1024})
-      const body = skill.content.replace(/^---[\s\S]*?\n---(?:\n|$)/,'').replace(/```[\s\S]*?```/g,'')
-      const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const name=url.searchParams.get('id')
+      const id=directorSkillId(name)
+      if (id) await desk.skillLibrary?.catalogue()
+      const method=desk.skillLibrary?.entry(id) || vargSkillCatalogue.get(name)
+      const documentPath=url.searchParams.get('path') || 'SKILL.md'
+      const file=method && (desk.skillLibrary ? await desk.skillLibrary.document(id,documentPath) : directorDocument(id,documentPath))
+      const body=file?.content || (await getProjectCreativeSkill(ctx.get('skills'), name, {maxLength:256 * 1024})).skill.content
+      const summary = body.replace(/^---[\s\S]*?\n---(?:\n|$)/,'').replace(/```[\s\S]*?```/g,'')
+      const lines = summary.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
       const shots = lines.filter(line => /^- 第\s*\d+\s*镜/.test(line))
       const sections = lines.filter(line => /^#{2,4}\s+/.test(line))
       const sample = shots.length ? shots : sections.length ? sections : lines.filter(line => !line.startsWith('#'))
-      return reply(200,{ steps:sample.slice(0,4).map(line => line.replace(/^(?:#{1,4}|[-*])\s+/,'').slice(0,120)) })
+      return reply(200,{ steps:sample.slice(0,4).map(line => line.replace(/^(?:#{1,4}|[-*])\s+/,'').slice(0,120)),
+        ...(file && {body,provenance:file.provenance,documents:method.documents.map(({path,chars})=>({path,chars}))}) })
     }
     if (path === 'project/creative-skills') {
       requireOwner()
-      const entries = (await listUserInvocableSkills(ctx.get('skills'))).filter(isProjectCreativeSkill)
+      const library=desk.skillLibrary
+      const methods=library ? await library.catalogue({fresh:true}) : DIRECTOR_METHODS
+      const entries = (await listUserInvocableSkills(ctx.get('skills'))).filter(entry=>isProjectCreativeSkill(entry) && !directorSkillId(entry.name))
       const state = await store.read()
-      const skills = entries.map(({ name, description, label }) => ({ name, description, ...(label && {label}) }))
+      const skills = [...methods.map(({id,label,description})=>({name:'deepoperation-director-'+id,label,description})),
+        ...entries.map(({ name, description, label }) => ({ name, description, ...(label && {label}) }))]
       const choices = [
+        ...methods.map(row=>creativeSkillChoice(library,row)),
         ...entries.map(({ name, description, label, coverUrl, preview }) => {
-          const cover = preview || (coverUrl ? {kind:'image',src:coverUrl} : styleCover({id:studioSkillExamples[name] || name}))
+          const cover = preview || (coverUrl ? {kind:'image',src:coverUrl} : null)
           return {kind:'skill',id:name,label:label || name,description,...(cover && {cover})}
         }),
-        ...(state.styles || []).filter(isCreativeStyleSkill).map(style => ({
+        ...(state.styles || []).filter(style => isCreativeStyleSkill(style) && !isRetiredCreativeStyle(style)).map(style => ({
           kind: 'style', id: style.id, label: style.name, description: [style.category, style.summary].filter(Boolean).join(' · '), cover: styleCover(style),
         })),
       ]
@@ -2559,7 +2617,7 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
           throw Object.assign(new Error('工作流操作请保留在等待队列。'),{status:400})
         }
         if (action === 'steer' && pending.turn) await resolveTurn(ctx, store, desk, pending.turn, loadCreativeSkill)
-        return pending.materialIds?.length ? turnMaterials(store, await store.read(), body.focusId, pending.materialIds) : []
+        return pending.frozenMaterials ?? (pending.materialIds?.length ? turnMaterials(store, await store.read(), body.focusId, pending.materialIds) : [])
       }, async (pending,_message,edited) => {
         if (!localCanvas) return
         if (taskProgressTurn(edited)) return {selection:undefined}
@@ -2667,7 +2725,6 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
       requireOwner('风格样片仅由本机所有者生成。')
       return reply(200, await desk.styleSamples.resume(body?.id))
     }
-    case 'style/sync-minimax': return reply(200, await refreshMiniMaxStyles(store, desk))
     case 'insights/sync': {
       requireOwner()
       if (!desk.review) return reply(503, { error: tr('账号服务尚未就绪。') })
@@ -2710,7 +2767,15 @@ async function performDeskActionInner(ctx, store, desk, { path, method, body, ur
     }
     case 'project/creative-skill': {
       requireOwner()
-      const state = await setProjectCreativeSkill(store, ctx.get('skills'), body?.id, body?.name)
+      const state = await setProjectCreativeSkill(store, ctx.get('skills'), body?.id, body?.name,
+        async name=>{
+          const id=directorSkillId(name)
+          if (id && desk.skillLibrary) {
+            await desk.skillLibrary.catalogue()
+            if (desk.skillLibrary.entry(id)) return
+          }
+          await getProjectCreativeSkill(ctx.get('skills'),name)
+        })
       return reply(200, { state, canUndo: store.undo.length > 0 })
     }
     case 'project/link-material': {
@@ -2819,6 +2884,7 @@ export default {
     store.useWorkspace(workspaceStore)
     ctx.reflect?.provide('deepOperationContent',{store})
     const desk = { activeCatalog: config.activeCatalog, settings, producer, monid, toonflow, workspaceStore, video, styleSamples, planning: new Map(), chatTurns: new Map(), projectTurns: new ProjectTurnQueue(), videoRecovered: new Set(), imageAdapter: config.imageAdapter, audioAdapter: config.audioAdapter, vocalAdapter:config.vocalAdapter }
+    desk.skillLibrary=config.skillLibrary || new SkillLibrary(store.root)
     desk.mediaImports=new MediaImports(store,workspaceStore.db)
     desk.canvasEngine = new CanvasEngine(workspaceStore, desk, store)
     desk.studio = new StudioService(ctx,store,desk)
@@ -2861,7 +2927,7 @@ export default {
               void desk.harness({...body,projectId}).catch(error=>console.error('恢复创作请求失败：',error.message))
               continue
             }
-            const loadSkill=item => item.creativeSkillName ? loadProjectCreativeSkill(ctx.get('skills'),item.creativeSkillName) : undefined
+            const loadSkill=item => item.creativeSkillName ? loadDeskCreativeSkill(desk,ctx.get('skills'),item.creativeSkillName) : undefined
             try {
               await chatTurn(ctx,store,desk,body,loadSkill,true,desk.harness,desk.workflows,true)
             } catch (error) {

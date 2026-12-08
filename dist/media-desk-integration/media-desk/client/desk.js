@@ -502,7 +502,17 @@ export async function sendChat(text, { creative = false, turn, tags, workflow, r
     body.materialIds = references.map(row => row.id)
     if (mentionOffsets) body.mentionOffsets = Object.fromEntries(Object.entries(offsets).map(([id, offset]) => [id, offset - (echoed.length - message.length)]))
   }
-  const canvas = snapshot.activeProjectCanvas
+  let canvas = snapshot.activeProjectCanvas
+  const renderer = canvas?.itemId === focusId ? canvas.getBinding?.() : undefined
+  if (creative && !progressQuery && renderer && (!source?.canvasId || source.canvasId === renderer.canvasId)) {
+    const bound = renderer.canvasId && await canvas.syncBinding(renderer.canvasId)
+    const latest = snapshot.activeProjectCanvas
+    if (!bound || snapshot.focusId !== focusId || canvas.getBinding()?.canvasId !== renderer.canvasId) {
+      toast(t('画布连接正在更新，草稿和已引用素材会保留。'),{error:true})
+      return false
+    }
+    canvas = latest?.itemId === focusId && latest.canvasId === renderer.canvasId ? {...latest,...renderer} : {itemId:focusId,...renderer}
+  }
   const elementSelection=snapshot.activeElementSelection
   if(creative && elementSelection?.projectId===focusId)body.elementSelection=elementSelection
   const editor = creative && !progressQuery && (!source || source.timeline) && !workflow && !resumeFrom && canvas?.itemId === focusId && canvas.editor

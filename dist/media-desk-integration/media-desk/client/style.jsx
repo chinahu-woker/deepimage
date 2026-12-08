@@ -1,12 +1,13 @@
 import { Loading } from './loading.jsx'
-// 风格：按博主类型分板块的预设，加上从自己账号提炼的专属风格。选哪张，就按哪张写。
+import { mergeSkillChoices, readSkillCatalogue } from './skill-catalogue.js'
 import React from 'react'
-import { dispatchOps, exportSkills, extractStyle, getDesk, learnSkills, request, setDesk, useDesk } from './desk.js'
+import { dispatchOps, exportSkills, extractStyle, learnSkills, request, setDesk, useDesk } from './desk.js'
 import { ConnectDialog } from './connect.jsx'
 import { lang, t, useLang } from './i18n.js'
 import { Dialog, Icon, IconButton, Segmented } from './ui.jsx'
 import { sampleCover, samplePending, StyleSampleDialog, StyleSamplePreview, updateStyleSample } from './style-sample.jsx'
-import { STYLE_CATEGORIES, styleIcon } from './util.js'
+import { renderMarkdown, styleIcon } from './util.js'
+import { isRetiredCreativeStyle } from '../src/studio/skill-labels.js'
 
 function AddStyleDialog({ initialTab, onClose, onConnect }) {
   const [tab, setTab] = React.useState(initialTab)
@@ -76,7 +77,7 @@ function editStyle(style) {
         const list = value => String(value ?? '').split(/[、,，]/).map(v => v.trim()).filter(Boolean)
         dispatchOps([{ op: 'update_style', id: style.id, name: values.name, icon: values.icon ?? '', summary: values.summary ?? '', tone: values.tone ?? '', sentences: values.sentences ?? '', opening: values.opening ?? '', structure: values.structure ?? '', creativeGuidance: values.creativeGuidance, words: list(values.words), avoid: list(values.avoid) }], { label: t('修改风格') })
       },
-      onDelete: style.preset ? undefined : () => dispatchOps([{ op: 'delete_style', id: style.id }], { label: t('删除风格「{name}」', { name: style.name }) }),
+      onDelete: () => dispatchOps([{ op: 'delete_style', id: style.id }], { label: t('删除风格「{name}」', { name: style.name }) }),
     },
   })
 }
@@ -119,91 +120,143 @@ function StyleCard({ style, active, onDetails, onSample }) {
   )
 }
 
-const SKILL_PAGE_SIZE = 12
-
-function applySyncedStyles(styles, baseline) {
-  const incoming = new Map(styles.map(style => [style.id, style]))
-  setDesk(({ state }) => {
-    const updated = state.styles.map(style => {
-      const synced = incoming.get(style.id)
-      incoming.delete(style.id)
-      if (!synced) return style
-      const before = baseline.get(style.id)
-      // Ignore rows edited in this browser while the refresh was in flight.
-      return before && JSON.stringify(before) === JSON.stringify(style) ? synced : style
-    })
-    for (const [id, style] of incoming) if (!baseline.has(id)) updated.push(style)
-    return { state: { ...state, styles: updated } }
-  })
+function VargSkillDetail({ skill, onClose }) {
+  const [path, setPath] = React.useState('SKILL.md')
+  const [result, setResult] = React.useState(null)
+  const [retry, setRetry] = React.useState(0)
+  const [previewFailed, setPreviewFailed] = React.useState(false)
+  const [previewReady, setPreviewReady] = React.useState(false)
+  React.useEffect(() => {
+    const controller = new AbortController()
+    const params = new URLSearchParams({id:skill.id,path})
+    request('project/creative-skill-preview?'+params, undefined, {signal:controller.signal})
+      .then(method => { if (!controller.signal.aborted) setResult({path,method}) })
+      .catch(cause => { if (!controller.signal.aborted) setResult({path,error:cause.message}) })
+    return () => controller.abort()
+  }, [skill.id,path,retry])
+  const {method,error} = result?.path === path ? result : {}
+  const cover = skill.cover
+  const source = method?.provenance
+  const origin = source?.sourceUrl || (source?.repository && source.repository+'/blob/'+source.commit+'/'+source.path)
+  const documents = skill.documents || []
+  return <Dialog title={skill.label} width={720} onClose={onClose} sectioned>
+    <div className="md-varg-skill-detail">
+      {documents.length > 1 ? <select className="md-varg-select" aria-label={t('技能资料')} value={path} onChange={event=>setPath(event.target.value)}>
+        {documents.map(({path})=><option key={path} value={path}>
+          {path === 'upstream/SKILL.md' ? t('Varg 原文') : path === 'SKILL.md' ? t('创作方法') : path.replace(/^references\//,'')}
+        </option>)}
+      </select> : null}
+      {cover && (cover.src || cover.sourceUrl) ? <figure>
+        {cover.kind === 'video' && cover.src && !previewFailed
+          ? <video controls playsInline preload="none" src={cover.src} poster={cover.poster} aria-label={cover.title} onError={()=>setPreviewFailed(true)} />
+          : <div className="md-varg-preview-image">
+            {cover.poster && cover.poster !== cover.src && !previewReady ? <img src={cover.poster} alt={cover.title} decoding="async" /> : null}
+            {cover.kind !== 'video' && cover.src && !previewFailed ? <img src={cover.src} alt={cover.title} decoding="async"
+              className={cover.poster && cover.poster !== cover.src && !previewReady ? 'is-loading' : ''}
+              onLoad={()=>setPreviewReady(true)} onError={()=>setPreviewFailed(true)} /> : null}
+          </div>}
+        {previewFailed || !cover.src ? <p>{t(previewFailed ? '预览暂时不可用' : '在原站查看预览')}</p> : null}
+        <figcaption>{cover.title}{cover.sourceUrl ? <> · <a href={cover.sourceUrl} target="_blank" rel="noreferrer">{cover.credit || 'Varg AI'}</a></> : null}</figcaption>
+      </figure> : null}
+      {source?.cachedRevision ? <small>{t('本机已下载版本')}</small> : null}
+      {error ? <p role="alert">{error} <button type="button" className="md-btn is-small" onClick={()=>{setResult(null);setRetry(n=>n+1)}}>{t('重试')}</button></p> : method ? (
+        source?.adapted
+          ? <div className="md-msg-md" dangerouslySetInnerHTML={{__html:renderMarkdown(method.body)}} />
+          : <pre className="md-varg-skill-source">{method.body}</pre>
+      ) : <Loading label={t('正在读取技能…')} />}
+    </div>
+    <div className="md-form-foot md-varg-skill-footer">
+      {origin ? <a className="md-btn is-small" href={origin} target="_blank" rel="noreferrer">{t('查看来源')}</a> : null}
+      <button type="button" className="md-btn is-primary" onClick={() => {
+        const {kind,id,label} = skill
+        setDesk({view:'home',focusId:null,catalogueSkill:{kind,id,label}})
+      }}>{t('使用技能')}</button>
+    </div>
+  </Dialog>
 }
 
-function MiniMaxSkillStyles({ styles, active, activeId, onSample }) {
-  const [unavailable, setUnavailable] = React.useState(false)
-  const [query, setQuery] = React.useState('')
-  const [category, setCategory] = React.useState('')
-  const [limit, setLimit] = React.useState(SKILL_PAGE_SIZE)
-  const [detail, setDetail] = React.useState(null)
-  const categories = [...new Set(styles.map(row => row.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
-  const term = query.trim().toLowerCase()
-  const filtered = styles.filter(style => (!category || style.category === category) && (!term ||
-    [style.name, style.sourceSkill.slug, style.sourceSkill.author, style.category].some(value => value?.toLowerCase().includes(term))))
-  React.useEffect(() => {
-    if (!active) return
-    let stopped = false
-    let timer
-    async function refresh() {
-      let retryIn = 5 * 60_000
-      const baseline = new Map(getDesk().state.styles.map(style => [style.id, style]))
-      try {
-        const data = await request('style/sync-minimax', {})
-        if (stopped) return
-        applySyncedStyles(data.styles, baseline)
-        setUnavailable(!data.ok)
-        retryIn = data.retryIn
-      } catch {
-        if (!stopped) setUnavailable(true)
-      } finally {
-        if (!stopped) timer = setTimeout(refresh, retryIn)
-      }
-    }
-    void refresh()
-    return () => { stopped = true; clearTimeout(timer) }
-  }, [active])
+const vargGroups = [
+  {value:'video',label:'视频制作'},
+  {value:'packaging',label:'产品包装'},
+  {value:'showcase',label:'产品展示'},
+]
+const videoCategories = {
+  research:'调研与策划',story:'剧本与导演',assets:'角色与画面',models:'模型与提示词',
+  motion:'动效与预演',ads:'广告与电商视频',edit:'剪辑与交付',sound:'声音与音乐',review:'成片检查',
+}
+const cataloguePageSize = 24
 
-  return <section className="md-style-section md-minimax-styles" aria-label={t('MiniMax 技能目录')}>
-    {!styles.length ? <p className="md-muted">{unavailable ? t('技能目录暂不可用，稍后自动重试。') : <Loading label={t('正在读取技能目录…')} />}</p> : null}
-    {styles.length ? <>
-      <div className="md-minimax-style-filters">
-        <label className="md-search"><Icon name="search" size={15} /><input type="search" aria-label="搜索 MiniMax 技能" placeholder="搜索名称或作者" value={query} onChange={event => { setQuery(event.target.value); setLimit(SKILL_PAGE_SIZE) }} /></label>
+export function VargCatalogue() {
+  const [rows, setRows] = React.useState([])
+  const [loading, setLoading] = React.useState(true)
+  const [detail, setDetail] = React.useState(null)
+  const [error, setError] = React.useState('')
+  const [retry, setRetry] = React.useState(0)
+  const [group, setGroup] = React.useState('video')
+  const [category, setCategory] = React.useState('')
+  const [query, setQuery] = React.useState('')
+  const [limit, setLimit] = React.useState(cataloguePageSize)
+  React.useEffect(() => {
+    const controller = new AbortController()
+    setError('')
+    setLoading(true)
+    fetch('media-desk/project/creative-skills'+(retry ? '?refresh=1' : ''), {
+      signal:controller.signal,headers:{Accept:'application/x-ndjson','x-media-desk-lang':lang()},
+    }).then(response=>readSkillCatalogue(response,choices=>{
+      if (!controller.signal.aborted) setRows(previous=>mergeSkillChoices(previous,choices))
+    },controller.signal)).then(result=>{
+      if (controller.signal.aborted) return
+      if (result.error) setError(result.error)
+      else if (Array.isArray(result.ids)) {
+        const ids=new Set(result.ids)
+        setRows(previous=>previous.filter(row=>ids.has(row.id)))
+      }
+    }).catch(cause => { if (!controller.signal.aborted) setError(cause.message) })
+      .finally(()=>{if (!controller.signal.aborted) setLoading(false)})
+    return () => controller.abort()
+  }, [retry])
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const filtered = rows.filter(row=>{
+    if (group === 'video' ? ['packaging','showcase'].includes(row.category) || category && row.category !== category : row.category !== group) return false
+    const searchable = [row.label,row.description,row.id].join(' ').toLowerCase()
+    return terms.every(term=>searchable.includes(term))
+  })
+  const resetPage = () => setLimit(cataloguePageSize)
+  return <section className="md-style-section" aria-label={t('Varg 创作技能')}>
+    <h2>{t('Varg 创作技能')}</h2>
+    <div className="md-varg-catalogue-filters">
+      <Segmented label={t('技能方向')} value={group} onChange={value=>{setGroup(value);setCategory('');resetPage()}} options={vargGroups.map(option=>({...option,label:t(option.label)}))} />
+      <label className="md-search">
+        <Icon name="search" size={15} />
+        <input type="search" aria-label={t('搜索 Varg 技能')} placeholder={t('搜索技能')} value={query} onChange={event=>{setQuery(event.target.value);resetPage()}} />
+      </label>
+      {group === 'video' ? <select className="md-varg-select" aria-label={t('视频技能分类')} value={category} onChange={event=>{setCategory(event.target.value);resetPage()}}>
+        <option value="">{t('全部视频分类')}</option>
+        {Object.entries(videoCategories).map(([id,label])=><option key={id} value={id}>{t(label)}</option>)}
+      </select> : null}
+    </div>
+    {loading ? <Loading label={t(rows.length ? '正在更新技能目录…' : '正在读取技能…')} /> : null}
+    {error ? <p role="alert">{t(error)} <button className="md-btn is-small" type="button" onClick={() => setRetry(n => n+1)}>{t('重试')}</button></p> : null}
+    {filtered.length || !loading && !error ?
+      <><p className="md-varg-result-count" role="status">{filtered.length ? t('共 {count} 项技能',{count:filtered.length}) : t(rows.length ? '没有匹配的技能' : '暂无可用技能')}</p>
+      <div className="md-style-grid md-varg-skill-grid">
+        {filtered.slice(0,limit).map((row,index) => <button type="button" className={`md-varg-skill-card${row.cover ? '' : ' is-text'}`} style={{'--skill-enter-delay':`${Math.min(index % cataloguePageSize,16)*35}ms`}} key={row.id} onClick={() => setDetail(row)}>
+          {row.cover?.poster ? <span className="md-style-cover has-sample">
+            <img src={row.cover.poster} alt="" loading="lazy" decoding="async" onError={event=>{event.currentTarget.hidden=true}} />
+            {row.cover.kind === 'video' || row.cover.animated ? <span className="md-style-cover-play"><Icon name="play" size={14} /></span> : null}
+          </span> : null}
+          <strong>{row.label}</strong>
+          <span>{row.description}</span>
+        </button>)}
       </div>
-      <div className="md-style-filter md-minimax-categories" aria-label="MiniMax 技能分类">
-        {['', ...categories].map(name => <button type="button" key={name} aria-pressed={category === name}
-          className={category === name ? 'is-on' : ''} onClick={() => { setCategory(name); setLimit(SKILL_PAGE_SIZE) }}>{name || t('全部')}</button>)}
-      </div>
-      {filtered.length ? <div className="md-style-grid">{filtered.slice(0, limit).map(style => (
-        <StyleCard key={style.id} style={style} active={style.id === activeId && style.sourceSkill.mode !== 'catalog'} onDetails={setDetail} onSample={onSample} />
-      ))}</div> : <p className="md-muted">没有匹配的技能。</p>}
-      {filtered.length > limit ? <button type="button" className="md-btn is-small" onClick={() => setLimit(value => value + SKILL_PAGE_SIZE)}>查看更多（{filtered.length - limit}）</button> : null}
-    </> : null}
-    {detail ? <Dialog title={detail.name} width={560} onClose={() => setDetail(null)}>
-      <div className="md-form md-minimax-skill-detail">
-        <p className="md-muted">{[detail.sourceSkill.author, detail.sourceSkill.version ? `v${detail.sourceSkill.version}` : '', detail.category].filter(Boolean).join(' · ')}</p>
-        {detail.summary ? <p>{detail.summary}</p> : null}
-        {detail.creativeGuidance ? <p className="md-minimax-guidance">{detail.creativeGuidance}</p> :
-          <p className="md-muted">这项技能需要原应用或外部工具，可在 MiniMax Design 查看原工作流。</p>}
-        <div className="md-form-foot">
-          <a className="md-inline-link" href={detail.sourceSkill.url || 'https://design.minimax.cn/'} target="_blank" rel="noreferrer">MiniMax Design</a>
-          <span className="md-grow" />
-          {detail.sourceSkill.mode !== 'catalog' ? <button type="button" className="md-btn" onClick={() => { setDetail(null); editStyle(detail) }}>编辑风格</button> : null}
-        </div>
-      </div>
-    </Dialog> : null}
+      {limit < filtered.length ? <button className="md-btn" type="button" onClick={()=>setLimit(n=>n+cataloguePageSize)}>{t('显示更多技能')}</button> : null}</> : null}
+    {detail ? <VargSkillDetail key={detail.id} skill={detail} onClose={() => setDetail(null)} /> : null}
   </section>
 }
 
 export function StyleView({ SkillManager }) {
   useLang()
-  const [section, setSection] = React.useState('styles')
+  const [section, setSection] = React.useState('varg')
   const [skillsVisited, setSkillsVisited] = React.useState(false)
   const [reveal, setReveal] = React.useState(null)
   const [sampleId, setSampleId] = React.useState(null)
@@ -227,15 +280,15 @@ export function StyleView({ SkillManager }) {
     <div className="md-board-page md-style-hub" ref={page}>
       {SkillManager ? <div className="md-style-hub-nav">
         <Segmented label={t('技能与风格')} value={section} onChange={openSection} options={[
-          { value: 'styles', label: t('创作风格') },
-          { value: 'skills', label: t('对话技能') },
+          { value: 'varg', label: t('Varg 技能') },
+          { value: 'styles', label: t('我的风格') },
+          { value: 'skills', label: '我的技能' },
         ]} />
       </div> : null}
-      <div hidden={section !== 'styles'}>
-        <CreativeStyles active={section === 'styles'} onExported={showExportedSkill} onSample={setSampleId} />
-      </div>
+      {section === 'varg' ? <VargCatalogue /> : null}
+      {section === 'styles' ? <CreativeStyles onExported={showExportedSkill} onSample={setSampleId} /> : null}
       {SkillManager && skillsVisited ? <div hidden={section !== 'skills'}>
-        <SkillManager active={section === 'skills'} reveal={reveal} />
+        <SkillManager active={section === 'skills'} reveal={reveal} personal />
       </div> : null}
     </div>
     {sampleStyle ? cover
@@ -245,16 +298,16 @@ export function StyleView({ SkillManager }) {
   )
 }
 
-function CreativeStyles({ active: isVisible, onExported, onSample }) {
+function CreativeStyles({ onExported, onSample }) {
   useLang()
   const styles = useDesk(s => s.state.styles ?? [])
   const activeId = useDesk(s => s.state.activeStyleId)
   const skills = useDesk(s => s.state.skills)
   const [adding, setAdding] = React.useState(null)
   const [connecting, setConnecting] = React.useState(false)
-  const [category, setCategory] = React.useState('全部')
   const [exporting, setExporting] = React.useState(false)
-  const pendingIds = JSON.stringify(styles.filter(samplePending).map(style => style.id))
+  const mine = styles.filter(style => !isRetiredCreativeStyle(style) && (!style.sourceSkill || style.userCustomized))
+  const pendingIds = JSON.stringify(mine.filter(samplePending).map(style => style.id))
   React.useEffect(() => {
     const ids = JSON.parse(pendingIds)
     if (!ids.length) return
@@ -281,14 +334,9 @@ function CreativeStyles({ active: isVisible, onExported, onSample }) {
       setExporting(false)
     }
   }
-  const active = styles.find(row => row.id === activeId && row.sourceSkill?.mode !== 'catalog')
-  const mine = styles.filter(row => !row.preset && !row.sourceSkill)
-  const imported = styles.filter(row => row.source === 'MiniMax Design' && row.sourceSkill)
-  const presets = styles.filter(row => row.preset)
-  const categories = STYLE_CATEGORIES.filter(name => presets.some(row => row.category === name))
-  const shown = category === '全部' ? categories : categories.filter(name => name === category)
-  const proposed = skills.filter(s => s.status === 'proposed')
-  const rules = skills.filter(s => s.status !== 'proposed')
+  const active = mine.find(row => row.id === activeId)
+  const proposed = skills.filter(skill => !skill.sample && skill.status === 'proposed')
+  const rules = skills.filter(skill => !skill.sample && skill.status !== 'proposed')
   const rule = skill => (
     <li key={skill.id} className="md-rule">
       <div>
@@ -307,7 +355,7 @@ function CreativeStyles({ active: isVisible, onExported, onSample }) {
         <section className="md-tile md-i-hero md-style-hero">
           <div className="md-hero-copy">
             <h1 className="md-i-line">
-              {active ? <>{t('现在按')} <span className="md-inline-emoji" aria-hidden="true">{styleIcon(active)}</span> <b>{active.name}</b> {t('的风格写。')}</> : <>{t('选一种预设直接开写，')}<br />{t('或者抓自己的账号，提炼你的风格。')}</>}
+              {active ? <>{t('现在按')} <span className="md-inline-emoji" aria-hidden="true">{styleIcon(active)}</span> <b>{active.name}</b> {t('的风格写。')}</> : t('添加你的写作风格')}
             </h1>
             <div className="md-hero-actions">
               <button type="button" className="md-pill is-primary" onClick={() => setConnecting(true)}><Icon name="user" size={14} />{t('抓我的账号')}</button>
@@ -339,18 +387,6 @@ function CreativeStyles({ active: isVisible, onExported, onSample }) {
           </ul>
         </section>
 
-        <MiniMaxSkillStyles styles={imported} active={isVisible} activeId={activeId} onSample={onSample} />
-
-        <div className="md-style-filter" role="tablist" aria-label={t('风格分类')}>
-          {['全部', ...categories].map(name => <button type="button" key={name} role="tab" aria-selected={category === name} className={category === name ? 'is-on' : ''} onClick={() => setCategory(name)}>{t(name)}</button>)}
-        </div>
-
-        {shown.map(name => (
-          <section key={name} className="md-style-section" aria-label={t(name)}>
-            <h2>{t(name)}</h2>
-            <div className="md-style-grid">{presets.filter(row => row.category === name).map(style => <StyleCard key={style.id} style={style} active={style.id === activeId} onSample={onSample} />)}</div>
-          </section>
-        ))}
       </div>
       {adding ? <AddStyleDialog initialTab={adding} onClose={() => setAdding(null)} onConnect={() => { setAdding(null); setConnecting(true) }} /> : null}
       {connecting ? <ConnectDialog onClose={() => setConnecting(false)} /> : null}

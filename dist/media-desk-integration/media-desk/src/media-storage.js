@@ -56,8 +56,10 @@ export async function writeMediaStream(path,stream,{maxBytes=Number.MAX_SAFE_INT
     return {path,bytes,sha256:hash.digest('hex')}
   } catch(error){await rm(path,{force:true});if(error.code==='ENOSPC')throw storageError('本地磁盘空间不足，原文件已保留。',507);throw error}
 }
-export async function copyMediaFile(source,target,{signal,hash}={}) {
-  const before=await regularMediaFile(source),expected=hash || await fileDigest(source,signal)
+export async function copyMediaFile(source,target,{signal,hash,expectedIdentity}={}) {
+  const before=await regularMediaFile(source)
+  if(expectedIdentity && fileIdentity(before)!==expectedIdentity)throw storageError('源素材已变化，请重新检查。',409)
+  const expected=hash || await fileDigest(source,signal)
   const temporary=target+'.'+randomUUID()+'.part'
   await mkdir(dirname(target),{recursive:true})
   try {

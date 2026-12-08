@@ -116,8 +116,8 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       const body=await readBody(req)
       if (typeof body.connectionId !== 'string' || body.connectionId.length>100) throw studioError('INVALID_CONNECTION','画布连接无效。')
       const previous=desk.toonflow.channel.clients.get(body.connectionId)?.state
-      desk.toonflow.channel.connect(id,body.connectionId,body.state)
-      if(body.state?.ready && body.state.active !== false && (!previous?.ready || previous.active === false || previous.canvasId !== body.state.canvasId)){desk.resumeQueued?.(id);void studio.recoverApproved(id).catch(error=>console.error('恢复已确认任务失败：',error.message));void studio.resumeDeferredGenerations?.(id).catch(error=>console.error('恢复待衔接生成确认失败：',error.message))}
+      const {state}=desk.toonflow.channel.connect(id,body.connectionId,body.state)
+      if(state.ready && state.active !== false && (!previous?.ready || previous.active === false || previous.canvasId !== state.canvasId)){desk.resumeQueued?.(id);void studio.recoverApproved(id).catch(error=>console.error('恢复已确认任务失败：',error.message));void studio.resumeDeferredGenerations?.(id).catch(error=>console.error('恢复待衔接生成确认失败：',error.message))}
       json(res,200,{ok:true})
     } else if (method === 'POST' && action === 'canvas/reply') {desk.toonflow.channel.reply(id,await readBody(req));json(res,200,{ok:true})}
     else if (method === 'GET' && action === 'canvas/documents') json(res,200,{documents:studio.documentNodes(id,{inlinePreview:url.searchParams.get('preview')!=='frame'}),compositions:studio.objects.compositionNodes(id),webDocuments:studio.web.nodes(id)})
@@ -134,9 +134,10 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       if(method === 'GET')json(res,200,await studio.canvasFiles.versions(id,path))
       else {
         const body=await readBody(req)
-        await desk.toonflow.flushProject(id)
+        const target={projectId:id,canvasId:path,connectionId:client.id}
+        await desk.toonflow.call('studio:flush',{},target)
         await studio.canvasFiles.restore(id,path,body.versionId,body.baseRevision)
-        await desk.toonflow.channel.call(id,'studio:reload',{discardPending:true})
+        await desk.toonflow.channel.call(id,'studio:reload',{discardPending:true},target)
         json(res,200,await studio.canvasFiles.versions(id,path))
       }
     }
@@ -252,14 +253,14 @@ export async function routeUnifiedV2(ctx,desk,req,res,url,path,method,{sendFile}
       json(res,200,{job:studio.motion.get(id,jobId)})
     }
     else if(method==='POST' && action==='generation-permission') {
-      const {threadId='main',enabled,accountId}=await readBody(req)
-      if(typeof enabled!=='boolean' || (threadId!=='main' && !project.item.chatThreads?.some(thread=>thread.id===threadId)))
+      const {threadId='main',enabled,accountId,mode=typeof enabled==='boolean' ? (enabled ? 'all' : 'ask') : undefined}=await readBody(req)
+      if(!['ask','assist','all'].includes(mode) || (threadId!=='main' && !project.item.chatThreads?.some(thread=>thread.id===threadId)))
         throw studioError('INVALID_PERMISSION','请选择当前项目中要更新权限的对话。',422)
       const account=String(desk.activeCatalog?.()?.id || '')
       if(accountId!==account)throw studioError('ACCOUNT_CHANGED','计费账号已切换，请刷新对话后重新选择权限。',409)
-      repository.setGenerationPermission(id,threadId,account,enabled)
-      json(res,200,{threadId,enabled})
-      if(enabled)void (async()=>{
+      repository.setGenerationPermission(id,threadId,account,mode)
+      json(res,200,{threadId,mode,enabled:mode!=='ask'})
+      if(mode!=='ask')void (async()=>{
         const runIds=new Set(repository.approvals(id).filter(row=>row.threadId===threadId && row.status==='pending').map(row=>row.runId))
         for(const runId of runIds) {
           if(repository.getRun(runId)?.status==='awaiting_approval')await studio.autoApproveGenerations(id,runId)

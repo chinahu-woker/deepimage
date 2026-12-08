@@ -1,4 +1,4 @@
-import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-_U8gl44_.js";
+import { c as e, l as t, o as n, s as r, t as i } from "./canvasHost-CWBoVKKt.js";
 import { B as a, Ht as o, tt as s, vn as c, xn as l } from "./runtime-core.esm-bundler-BCpYRq0v.js";
 import { i as u } from "./runtime-dom.esm-bundler-DJlltg8e.js";
 import { n as d, t as f } from "./workspace-C-hsa5Bc.js";
@@ -160,15 +160,17 @@ async function D(l, y) {
 		settingsVisible: !1
 	}) });
 	D.provide("canvasOverlayTarget", l), D.provide("studioPositionNodeTools", v.bind(void 0, l)), D.provide("studioAddToContent", async (e) => {
-		if (!S.value?.canvasId || !y.onAddToContent) throw Error("画布尚未连接，请稍后再试。");
+		let t = S.value?.canvasId;
+		if (!t || !y.onAddToContent) throw Error("画布尚未连接，请稍后再试。");
 		await S.value.flushSave(), await y.onAddToContent({
-			canvasId: S.value.canvasId,
+			canvasId: t,
 			nodeId: e
 		});
 	}), D.provide("studioAddToDraft", async (e) => {
-		if (!S.value?.canvasId || !y.onAddToDraft) throw Error("画布尚未连接，请稍后再试。");
+		let t = S.value?.canvasId;
+		if (!t || !y.onAddToDraft) throw Error("画布尚未连接，请稍后再试。");
 		await S.value.flushSave(), await y.onAddToDraft({
-			canvasId: S.value.canvasId,
+			canvasId: t,
 			nodeId: e
 		});
 	}), D.provide("studioMeasureWeb", async (e, t) => {
@@ -204,18 +206,18 @@ async function D(l, y) {
 		ready: !!S.value?.canvasReady,
 		active: x.value,
 		panel: "canvas"
-	}), N = o(() => [
+	}), N, P = o(() => [
 		S.value?.canvasId,
 		S.value?.canvasReady,
 		x.value
-	], () => y.onState?.(M()), { flush: "post" }), P = window.setInterval(() => y.onState?.(M()), 9e4), F = (e) => {
+	], () => y.onState?.(M()), { flush: "post" }), F = window.setInterval(() => y.onState?.(M()), 9e4), I = (e) => {
 		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		let t = e.target?.closest?.(".contentCard, .groupNode");
 		if (!t) return;
 		let n = t.getBoundingClientRect();
 		t.style.setProperty("--spot-x", `${e.clientX - n.left}px`), t.style.setProperty("--spot-y", `${e.clientY - n.top}px`);
 	};
-	return l.addEventListener("pointermove", F, { passive: !0 }), {
+	return l.addEventListener("pointermove", I, { passive: !0 }), {
 		state: M,
 		async openTask(e, t, n) {
 			let r = S.value;
@@ -229,14 +231,20 @@ async function D(l, y) {
 			_(l, e);
 		},
 		async call(e, n = {}, r, i = new AbortController().signal) {
-			if (i.throwIfAborted(), e === "studio:flush") return await S.value?.flushSave(), await S.value?.flushGroupEditor(), { saved: !0 };
-			if (e === "studio:reload") return n.discardPending || await S.value?.flushSave(), {
-				reload: !0,
-				discardPending: !!n.discardPending,
-				canvasId: S.value?.canvasId
-			};
+			if (i.throwIfAborted(), r && S.value?.canvasId !== r) throw Error("CANVAS_CHANGED: 本轮绑定的画布已切换。");
+			if (e === "studio:flush") return await S.value?.flushSave(), await S.value?.flushGroupEditor(), { saved: !0 };
+			if (e === "studio:reload") {
+				let e = S.value, t = e?.canvasId;
+				if (!e || !t || r && t !== r) throw Error("CANVAS_CHANGED: 原画布尚未连接。");
+				if (n.discardPending || (await e.flushGroupEditor(), await e.flushSave()), i.throwIfAborted(), S.value?.canvasId !== t) throw Error("CANVAS_CHANGED: 保存期间画布已切换。");
+				return {
+					reload: !0,
+					canvasId: t
+				};
+			}
 			if (!S.value?.canvasReady) for (let e = 0; e < 200 && !S.value?.canvasReady; e++) i.throwIfAborted(), await new Promise((e) => setTimeout(e, 50));
-			r && S.value?.canvasId !== r && await S.value?.activateCanvas(r, i), i.throwIfAborted();
+			if (r && S.value?.canvasId !== r) throw Error("CANVAS_CHANGED: 本轮绑定的画布已切换。");
+			i.throwIfAborted();
 			let a = S.value?.getCanvasContext();
 			if (!a) throw Error("画布尚未就绪。");
 			let o = S.value?.canvasId, s = () => {
@@ -451,13 +459,19 @@ async function D(l, y) {
 				revision: S.value.studioRead().revision
 			} : c;
 		},
-		async dispose(e = !0) {
-			l.removeEventListener("pointermove", F), window.clearInterval(P), T.get(y.directory) === C && T.delete(y.directory), j(), N();
-			try {
-				e ? await S.value?.flushSave() : S.value?.cancelSave();
-			} finally {
-				D.unmount(), E === y && (E = void 0);
-			}
+		dispose(e = !0) {
+			return N ??= (async () => {
+				l.removeEventListener("pointermove", I), window.clearInterval(F), T.get(y.directory) === C && T.delete(y.directory), j(), P();
+				try {
+					e ? await S.value?.flushSave() : S.value?.cancelSave(), await s();
+				} finally {
+					try {
+						D.unmount();
+					} finally {
+						E === y && (E = void 0);
+					}
+				}
+			})(), N;
 		}
 	};
 }

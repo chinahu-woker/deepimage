@@ -1,4 +1,4 @@
-import { STUDIO_SKILL_LABELS, isAuthoredCreativeSkill, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
+import { STUDIO_SKILL_LABELS, retiredStudioSkills, isAuthoredCreativeSkill, isProjectCreativeSkill, isCreativeStyleSkill } from './studio/skill-labels.js'
 import { getUserInvocableSkill, isSkillName } from '../../src/skill-manager.js'
 import { creativeSkillMetadata } from '../../src/skill-download.js'
 import { styleToVoice } from './style.js'
@@ -51,16 +51,25 @@ export async function resolveProjectSkillChoice(choice, store, loadCreativeSkill
   if (typeof id !== 'string' || !id || id.length > 250) throw unavailableSkill()
   if (kind === 'skill') {
     const creativeSkill = await loadCreativeSkill({creativeSkillName:id})
+    if (!creativeSkill) {
+      // Saved turns can carry a retired non-video skill. The native creation
+      // tool handles the artifact without requiring a new choice.
+      if (Object.hasOwn(retiredStudioSkills,id) && retiredStudioSkills[id] === null) return {}
+      throw unavailableSkill()
+    }
     return {creativeSkill, tag:creativeSkill.label || '/' + creativeSkill.name}
   }
   if (kind === 'style') {
     const style = (await store.read()).styles?.find(row => row.id === id && isCreativeStyleSkill(row))
+    // Keep the actual style on a persisted turn. The current picker no
+    // longer offers retired styles for new turns.
     if (style) return {styleId:id, tag:style.name, creativeSkill:{kind:'style', name:id, label:style.name, body:styleToVoice(style)}}
   }
   throw unavailableSkill()
 }
 
 export async function loadProjectCreativeSkill(registry, name, automatic = false) {
+  if (Object.hasOwn(retiredStudioSkills, name)) name = retiredStudioSkills[name]
   if (name == null) return undefined
   const {skill, metadata} = await getProjectCreativeSkill(registry, name, {automatic})
   const videoDefaults = creativeVideoDefaults(metadata?.defaults)
@@ -68,11 +77,11 @@ export async function loadProjectCreativeSkill(registry, name, automatic = false
     ...(STUDIO_SKILL_LABELS[skill.name] ? {label:STUDIO_SKILL_LABELS[skill.name]} : metadata?.label ? {label:metadata.label} : {}), ...(videoDefaults && {videoDefaults}) }
 }
 
-export async function setProjectCreativeSkill(store, registry, id, name) {
+export async function setProjectCreativeSkill(store, registry, id, name, validate = skillName=>getProjectCreativeSkill(registry,skillName)) {
   if (typeof id !== 'string' || !id || (name !== null && !isSkillName(name))) {
     throw Object.assign(new Error(tr('无效的项目或技能名称。')), { status: 400 })
   }
-  await loadProjectCreativeSkill(registry, name)
+  if (name !== null) await validate(name)
   return store.mutate(tr('设置项目对话技能'), state => {
     const item = state.items.find(row => row.id === id)
     if (!item) throw Object.assign(new Error(tr('找不到这条灵感')), { status: 404 })

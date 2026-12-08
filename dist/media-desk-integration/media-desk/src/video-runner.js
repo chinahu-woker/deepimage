@@ -1,4 +1,4 @@
-import { referenceLimitError } from '../../src/reference-limits.js'
+import { referenceLimitError, videoReferenceLimits } from '../../src/reference-limits.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
 import { matchesVideoQuote } from '../../src/video-pricing.js'
 import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises'
@@ -152,12 +152,14 @@ export class VideoRunner {
       if (!lock) throw new Error('这一镜正在由另一个工作台处理。')
       let provider = selectedProvider || (await this.settings.readRaw()).modelDefaults.video
       if (!provider) throw new Error('请先在工具设置中选择工作台默认视频模型。')
+      let referenceLimits
       if (this.adapter.list) {
         const models = await this.adapter.list()
         const configured = models.find(row => row.id === provider)
         const route = selectedProvider ? configured : defaultVideoRoute(models, provider)
         if (!route || route.unavailableReason) throw Object.assign(new Error(configured?.unavailableReason || '所选视频模型不可用，请重新选择。'), { status: 400 })
         provider = route.id
+        referenceLimits = videoReferenceLimits(route)
       }
       const owner = randomUUID()
       const { referenceItem, ...args } = await this.store.mutate('冻结视频任务', draft => {
@@ -183,7 +185,7 @@ export class VideoRunner {
         const frame = !expected?.referenceMedia && shot.src && !references.some(row => row.kind === 'image' && row.src === shot.src)
           ? { kind: 'image', src: shot.src, title: `第 ${index + 1} 镜画稿` } : null
         const referenceItem = { creativeReferences: frame ? [...references, frame] : references }
-        const referenceError = referenceLimitError(expected?.referenceMedia ?? referenceItem.creativeReferences ?? [])
+        const referenceError = referenceLimitError(expected?.referenceMedia ?? referenceItem.creativeReferences ?? [],{limits:referenceLimits,allowVideoTrim:true})
         if (referenceError) throw Object.assign(new Error(referenceError), { status: 400 })
         const activeVersionId = getActiveVideoVersionId(shot)
         const referenceId = revision?.referenceVersionId || activeVersionId
@@ -217,7 +219,7 @@ export class VideoRunner {
       }, { undoable: false })
       this.run(id, index, owner, async () => {
         let media
-        try { media = expected?.referenceMedia ? { referenceMedia: expected.referenceMedia } : await creativeVideoMedia(this.store, referenceItem) }
+        try { media = expected?.referenceMedia ? { referenceMedia: expected.referenceMedia } : await creativeVideoMedia(this.store, referenceItem, referenceLimits) }
         catch (error) { error.definiteRejection = true; throw error }
         return this.adapter.generate({ ...args, ...media,signal:this.shutdown.signal },
           (actual, taskId) => this.submitted(id, index, actual, taskId, owner, requestId),

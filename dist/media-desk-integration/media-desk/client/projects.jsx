@@ -8,11 +8,11 @@ import { t } from './i18n.js'
 import { findReferenceLink, PROJECT_WORKFLOWS, resolveProjectInput, storyboardBriefDocument } from '../src/project-input.js'
 import { projectOriginalMedia } from '../src/project-board.js'
 import { projectMaterialKey } from '../src/material-mention.js'
-import { Dialog, Icon, IconButton } from './ui.jsx'
+import { CompactPopover, Dialog, Icon, IconButton } from './ui.jsx'
 import { COMPOSER_FILE_ACCEPT,COMPOSER_FILE_TYPES,clipboardFiles,clipboardText } from '../src/composer-files.js'
 import { ComposerAttachments } from './composer-attachments.jsx'
 import { DocumentMentionEditor } from './prompt-document.jsx'
-import { coverCandidatesOf, isIdea } from './util.js'
+import { isIdea } from './util.js'
 import { projectOpenedAt,projectOpenLabel } from './project-open-time.js'
 
 const ICONS = { link: 'link', image: 'image', video: 'film', audio: 'play', text: 'pen' }
@@ -31,36 +31,15 @@ function MaterialList({ materials, onRemove, busy }) {
 }
 
 function AddMaterial({ disabled, onUpload, onLink,onReference }) {
-  const [open, setOpen] = React.useState(false)
-  const root = React.useRef(null)
-  const popupId = React.useId()
-
-  React.useEffect(() => {
-    if (!open) return
-    const closeOutside = event => {
-      if (!root.current?.contains(event.target)) setOpen(false)
-    }
-    document.addEventListener('pointerdown', closeOutside)
-    return () => document.removeEventListener('pointerdown', closeOutside)
-  }, [open])
-
-  return <div className="md-project-add" ref={root}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
-    onKeyDown={event => {
-      if (!open || event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      root.current?.querySelector('button')?.focus()
-      setOpen(false)
-    }}>
-    <IconButton icon="plus" label={t('添加素材')} className="md-project-add-trigger" disabled={disabled}
-      aria-controls={popupId} aria-expanded={open} onClick={() => setOpen(value => !value)} />
-    <div id={popupId} className="md-project-add-options" hidden={!open}>
-      {[['image','image','图片'],['video','film','视频'],['text','document','文本与文档'],['audio','play','音频']].map(([kind,icon,label])=><button type="button" key={kind} onClick={()=>{setOpen(false);onUpload(kind)}}><Icon name={icon} size={15}/>{t(label)}</button>)}
-      {onReference && <button type="button" onClick={()=>{setOpen(false);onReference()}}><Icon name="folder" size={15}/>{t('选择已有素材')}</button>}
-      <button type="button" onClick={() => { setOpen(false); onLink() }}><Icon name="link" size={15} />{t('添加链接')}</button>
-    </div>
-  </div>
+  return <CompactPopover label={t('添加素材')} width={176} className="md-project-add-options"
+    trigger={props => <IconButton {...props} icon="plus" label={t('添加素材')} className="md-project-add-trigger" disabled={disabled} />}>
+    {close => <>
+      {[['image','image','图片'],['video','film','视频'],['text','document','文本与文档'],['audio','play','音频']].map(([kind,icon,label])=><button type="button" key={kind} disabled={disabled}
+        onClick={()=>{close();onUpload(kind)}}><Icon name={icon} size={15}/>{t(label)}</button>)}
+      {onReference && <button type="button" disabled={disabled} onClick={()=>{close();onReference()}}><Icon name="folder" size={15}/>{t('选择已有素材')}</button>}
+      <button type="button" disabled={disabled} onClick={() => { close(); onLink() }}><Icon name="link" size={15} />{t('添加链接')}</button>
+    </>}
+  </CompactPopover>
 }
 
 const composerUploads=new Map()
@@ -239,6 +218,15 @@ export function ProjectHome() {
     .filter(row => row.kind === 'skill').slice(0, 8)]
     .filter(row => row.kind !== 'workflow' || row.id !== 'brief')
   const visibleSkills = showAllSkills ? recommended : recommended.slice(0, 4)
+  const catalogueSkill = useDesk(state => state.catalogueSkill)
+
+  React.useEffect(() => {
+    if (!catalogueSkill || busy || locked) return
+    setChoices({...choices,skill:catalogueSkill})
+    setError('')
+    setDesk({catalogueSkill:null})
+    input.current?.focus({preventScroll:true})
+  }, [catalogueSkill, busy, locked, choices])
 
   React.useEffect(() => {
     let live = true
@@ -339,8 +327,6 @@ export function ProjectHome() {
   </div></div>
 }
 
-const FOLDER_FLAP_STROKE = 'M25 0.5H136.084C142.905 0.5 149.417 3.3431 154.054 8.3457L177.713 33.874C182.539 39.0808 189.317 42.04 196.416 42.04H296C309.531 42.04 320.5 53.0092 320.5 66.54V216C320.5 229.531 309.531 240.5 296 240.5H25C11.469 240.5 0.5 229.531 0.5 216V25C0.5 11.469 11.469 0.5 25 0.5Z'
-
 /** 项目没有可用素材时的占位纸页；glyph 为项目名首字，用于区分不同项目。 */
 function FolderDocPlaceholder({ glyph }) {
   return <span className="md-folder-doc" aria-hidden="true">
@@ -351,13 +337,6 @@ function FolderDocPlaceholder({ glyph }) {
     <span className="md-folder-doc-row"><span /><span /></span>
     <span className="md-folder-doc-row"><span /><span /></span>
   </span>
-}
-
-const normalizeCoverSrc = src => {
-  if (typeof src !== 'string') return ''
-  const trimmed = src.trim()
-  if (!trimmed) return ''
-  return trimmed.startsWith('media-desk/') ? '/' + trimmed : trimmed
 }
 
 /** 由项目 id 推导稳定的色相，让没有素材的项目也能通过颜色区分。 */
@@ -371,23 +350,14 @@ function titleGlyphOf(title) {
   return Array.from(String(title || '').trim())[0] || ''
 }
 
-function FolderSheet({ entry, slotClass, visible, glyph = '', onFailure }) {
-  const [failed, setFailed] = React.useState(false)
-  React.useEffect(() => { setFailed(false) }, [entry?.src, entry?.kind])
-  const showMedia = Boolean(entry?.src) && !failed
-  const videoSrc = showMedia && entry.kind === 'video' ? (entry.src.includes('#') ? entry.src : `${entry.src}#t=0.1`) : ''
+function FolderSheet({ entry, slotClass, glyph = '', onFailure }) {
   const placeholder = <FolderDocPlaceholder glyph={glyph} />
   return <span className={`md-folder-card ${slotClass}`}>
-    {showMedia && entry.kind === 'image' ? (
+    {entry ? (
       <>
-        <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => { setFailed(true); onFailure?.(entry.src) }} />
-        {entry.isVideo ? <span className="md-folder-badge">VIDEO</span> : null}
+        <img src={entry.preview} alt="" loading="lazy" decoding="async" draggable={false} onError={() => onFailure(entry.id)} />
+        {entry.kind === 'video' ? <span className="md-folder-badge">VIDEO</span> : null}
       </>
-    ) : showMedia && entry.kind === 'video' ? (
-      visible ? <>
-        <video src={videoSrc} muted playsInline preload="metadata" onError={() => { setFailed(true); onFailure?.(entry.src) }} />
-        <span className="md-folder-badge">VIDEO</span>
-      </> : placeholder
     ) : placeholder}
   </span>
 }
@@ -400,29 +370,9 @@ function ProjectFolderCard({ item,now }) {
   const [titleDraft, setTitleDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [failedCovers, setFailedCovers] = React.useState(() => new Set())
-  const cacheKey = `${item.id}:${item.updatedAt || ''}`
   const [canvasMedia, setCanvasMedia] = React.useState([])
-  const baseCovers = React.useMemo(() => coverCandidatesOf(item), [item])
-
-  const covers = React.useMemo(() => {
-    const seen = new Set()
-    const rows = []
-    const push = (kind, raw, isVideo = false) => {
-      const src = normalizeCoverSrc(raw)
-      if (!src || !['image', 'video'].includes(kind) || seen.has(src) || failedCovers.has(src)) return
-      seen.add(src)
-      rows.push({ kind, src, isVideo: isVideo || kind === 'video' })
-    }
-    for (const row of baseCovers) push(row.kind, row.src, row.kind === 'video')
-    for (const row of canvasMedia) {
-      if (row.preview) push('image', row.preview, row.kind === 'video')
-      if (row.src) push(row.kind, row.src, row.kind === 'video')
-    }
-    return rows.slice(0, 3)
-  }, [baseCovers, canvasMedia, failedCovers])
-
-  React.useEffect(() => { setFailedCovers(new Set()) }, [cacheKey])
-  const failCover = src => setFailedCovers(previous => new Set([...previous, src]))
+  const covers = canvasMedia.filter(row => !failedCovers.has(row.id)).slice(0, 3)
+  const failCover = id => setFailedCovers(previous => new Set([...previous, id]))
 
   React.useEffect(() => {
     if (visible) return
@@ -437,21 +387,15 @@ function ProjectFolderCard({ item,now }) {
 
   React.useEffect(() => {
     if (!visible) return
-    let active = true
-    setCanvasMedia([])
+    const controller = new AbortController()
     const id = encodeURIComponent(item.id)
-    // 只取本项目自己的素材与显式引用的参考素材；素材库是全局共享的，不能作为项目封面。
-    request('project/materials?id=' + id).then(payload => {
-      const visual = row => row && ['image', 'video'].includes(row.kind) && (row.preview || row.src)
-      const own = row => row.itemId === item.id
-      const canvasFirst = rows => [...rows.filter(row => row.canvas), ...rows.filter(row => !row.canvas)]
-      const materials = Array.isArray(payload?.materials) ? payload.materials : []
-      const references = Array.isArray(payload?.references) ? payload.references : []
-      const list = [...canvasFirst(materials.filter(row => visual(row) && own(row))), ...canvasFirst(references.filter(visual))]
-      if (active) setCanvasMedia(list)
-    }).catch(() => { /* 封面获取失败时保留基础封面与占位纸页 */ })
-    return () => { active = false }
-  }, [visible, item.id, cacheKey, baseCovers.length])
+    request('project/materials?id=' + id + '&scope=canvas', undefined, { signal: controller.signal }).then(({ materials }) => {
+      const visualNodes = materials.filter(row => row.itemId === item.id && row.canvasId && row.preview)
+      setFailedCovers(new Set())
+      setCanvasMedia(visualNodes)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [visible, item.id, item.updatedAt])
 
   React.useEffect(() => {
     if (renaming) renameInput.current?.select()
@@ -492,16 +436,16 @@ function ProjectFolderCard({ item,now }) {
       <span className="md-folder-rig" aria-hidden="true">
         <span className="md-folder-back" />
         <span className="md-folder-cards">
-          <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} onFailure={failCover} />
-          <FolderSheet entry={covers[1]} slotClass="is-mid" visible={visible} onFailure={failCover} />
-          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} glyph={glyph} onFailure={failCover} />
+          <FolderSheet entry={covers[2]} slotClass="is-right" onFailure={failCover} />
+          <FolderSheet entry={covers[1]} slotClass="is-mid" onFailure={failCover} />
+          <FolderSheet entry={covers[0]} slotClass="is-left" glyph={glyph} onFailure={failCover} />
         </span>
-        <span className="md-folder-flap">
-          <span className="md-folder-flap-blur" />
-          <svg width="321" height="241" viewBox="0 0 321 241" fill="none">
-            <path className="md-folder-flap-stroke" d={FOLDER_FLAP_STROKE} />
-          </svg>
-        </span>
+      </span>
+      <span className="md-folder-flap" aria-hidden="true">
+        <span className="md-folder-flap-blur" />
+        <svg width="298" height="184" viewBox="0 0 298 184" fill="none">
+          <path className="md-folder-flap-stroke" />
+        </svg>
       </span>
       <span className="md-folder-actions" role="group" aria-label={t('项目操作')} onClick={event => event.stopPropagation()}>
         <button type="button" className="md-folder-action" disabled={busy} title={t('编辑名称')} aria-label={t('编辑名称')}

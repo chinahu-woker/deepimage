@@ -49,8 +49,8 @@ const domains = {
     actions: { list: 'GET project/materials', select: 'project/references', read_link: 'project/link-material', capture: 'capture-url' },
   },
   styles: {
-    description: 'List project skills, select a project skill (id, name), extract a style (name, text, urls), generate or resume style samples, sync the style catalogue, learn rules from metrics and export active rules.',
-    actions: { skills: 'GET project/creative-skills', select_skill: 'project/creative-skill', extract: 'style/extract', sample: 'style/sample', sample_status: 'GET style/sample', resume: 'style/sample/resume', sync: 'style/sync-minimax', learn: 'skills/learn', export: 'skills/export' },
+    description: 'List local project skills, select a project skill (id, name), extract a personal style (name, text, urls), generate or resume style samples, learn rules from metrics and export active rules.',
+    actions: { skills: 'GET project/creative-skills', select_skill: 'project/creative-skill', extract: 'style/extract', sample: 'style/sample', sample_status: 'GET style/sample', resume: 'style/sample/resume', learn: 'skills/learn', export: 'skills/export' },
   },
   accounts: {
     description: 'Read performance insights, refresh a public creator profile (id or url), check import service status or import an account from text. Import can incur a service charge.',

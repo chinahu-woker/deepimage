@@ -113,6 +113,18 @@ test('saved canvas output and @ reference resolve to project media; retries shar
   await mkdir(join(dir,'chapter'))
   await writeFile(join(dir,'chapter','nested.json'),JSON.stringify({toonflowCanvas:true,nodes:[nodes[0]]}))
   assert.deepEqual((await canvasMaterials(store,item)).map(r=>r.canvas).sort(),['chapter/nested','主画布'])
+
+  const generatedPath = '04-生成任务与版本/current.png'
+  await mkdir(join(dir,'04-生成任务与版本'))
+  await writeFile(join(dir,generatedPath),png)
+  await writeFile(join(dir,'主画布.json'),JSON.stringify({toonflowCanvas:true,nodes:[{
+    id:'generated',data:{outputs:{image:{dataType:'IMAGE',value:{url:generatedPath}}}},
+  }]}))
+  const [cover] = await canvasMaterials(store,item,{onlyCanvas:'主画布.json'})
+  assert.equal(cover.itemId,item.id)
+  assert.equal(cover.nodeId,'generated')
+  assert.equal(cover.path,generatedPath)
+  assert.ok(cover.preview.includes('materialId=' + cover.id))
 })
 
 test('workflow provenance records the exact MP4 uploaded after automatic trimming',async t=>{

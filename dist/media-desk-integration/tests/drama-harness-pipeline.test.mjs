@@ -279,7 +279,7 @@ test('shouldDelegateDramaToHarness routes short-drama and video-remake requests 
   }), false)
 })
 
-test('prepareShotVideo auto-disconnects oversized (>24MB) incoming video edge on canvas before generation', async () => {
+for (const providerId of ['deepoperation', 'legacy-video']) test(`prepareShotVideo preserves managed references and retains legacy size handling (${providerId})`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'prepare-shot-selfheal-'))
   try {
     const store = new Store(root)
@@ -290,7 +290,7 @@ test('prepareShotVideo auto-disconnects oversized (>24MB) incoming video edge on
     const bridge = {
       async call(name, args) {
         if (name === 'nodeTools' && args.name === 'node:getConfig') {
-          return { details: { config: { providerId: 'deepoperation', modelId: 'v1', ratio: '9:16', duration: 5, other: { itemId: 'p1', index: 0, expectedPrompt: 'Shot 1', expectedRatio: '9:16', expectedDuration: 5, sourceText: '测试' } }, mediaCounts: { image: 0, video: videoCount, audio: 0 }, emptyInputs: [] } }
+          return { details: { config: { providerId, modelId: 'v1', ratio: '9:16', duration: 5, other: { itemId: 'p1', index: 0, expectedPrompt: 'Shot 1', expectedRatio: '9:16', expectedDuration: 5, sourceText: '测试' } }, mediaCounts: { image: 0, video: videoCount, audio: 0 }, emptyInputs: [] } }
         }
         if (name === 'getCanvasEdges') {
           return { details: { edges: [{ id: 'edge-huge', source: 'node-big-vid', target: 'node-shot-1' }] } }
@@ -321,8 +321,8 @@ test('prepareShotVideo auto-disconnects oversized (>24MB) incoming video edge on
       instruction: '帮我生成第一镜视频',
       receipts,
     })
-    assert.deepEqual(disconnected, ['edge-huge'])
-    assert.ok(receipts.some(r => /超过 24 MB/.test(r.text)))
+    assert.deepEqual(disconnected, providerId === 'deepoperation' ? [] : ['edge-huge'])
+    assert.equal(receipts.some(r => /超过 24 MB/.test(r.text)), providerId !== 'deepoperation')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

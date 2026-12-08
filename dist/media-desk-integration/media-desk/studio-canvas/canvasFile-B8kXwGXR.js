@@ -18058,11 +18058,11 @@ function sg(e, t, n = !1) {
 			richText: !1
 		},
 		textNode: {
-			version: "8aeaf268f2367630",
+			version: "84338242dbb252d5",
 			richText: !0
 		},
 		videoGenerationNode: {
-			version: "7a4bcd38016516ea",
+			version: "b40c625b2b723af8",
 			richText: !1
 		},
 		videoNode: {

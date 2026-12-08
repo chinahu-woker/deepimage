@@ -8,8 +8,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { studioExecutionContext,bindStudioExecution } from './agent-context.js'
 import { studioError,fingerprint } from './repository.js'
-import { CREATIVE_METHODS,creativeMethod } from './skills.js'
+import { CREATIVE_METHODS,readCreativeMethod } from './skills.js'
 import { DIRECTOR_TASK_TYPES, selectDirectorWorkflow } from './director-skills.js'
+import { matchSkill } from './skill-library.js'
 import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
 import { activeGenerationNodeIds, partitionGenerationShots } from './generation-dependencies.js'
 
@@ -53,6 +54,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     }
     return {canvasId:scope.input?.canvasId,selectedModels:scope.input?.mediaSelection || {},modelCandidates:scope.input?.mediaCandidates || {},models,analysisModels:Object.entries(service.desk.activeCatalog?.()?.modelDetails || {}).filter(([,row])=>['embedding','rerank','ocr','asr'].includes(row.category)).map(([id,row])=>({id,category:row.category,inputs:row.inputs})),
       selection:scope.input?.selectedNodeIds || [],selectedNodes:scope.input?.canvasSelection || [],resourceReferences:scope.input?.resourceReferences || [],
+      turnMaterials:(scope.input?.materials || []).map(({id,kind,title,canvasId,nodeId})=>({materialId:id,kind,title,canvasId,nodeId})),
       ...projectData,creativePlans:service.director?.context(id,thread) || [],runs:(project.runs || []).filter(row=>row.threadId === thread).map(({id,status,createdAt})=>({id,status,createdAt})),
       approvals:(project.approvals || []).filter(row=>!row.runId || row.threadId === thread),
       delegations:(project.delegations || []).filter(row=>repository.ownsThreadRun(id,thread,row.runId)),
@@ -61,7 +63,7 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
   register('request_document','分页读取本轮用户消息原文。offset 从 0 开始，使用返回的 nextOffset 读取下一页，null 表示全文结束。',{
     offset:{type:'integer'},
   },async (_id,args,_run,scope) => promptPage(scope.input?.message || '',args.offset))
-  register('analysis','调用当前账号的 Embedding/Rerank/OCR/ASR 模型。model 必须来自本轮该类别候选；失败后可选择另一候选申请新的费用确认。素材 materialId 来自本轮引用或项目素材。',{
+  register('analysis','调用当前账号的 Embedding/Rerank/OCR/ASR 模型。model 必须来自本轮该类别候选；失败后可选择另一候选申请新的费用确认。素材 materialId 来自 studio_project 的 turnMaterials 或项目素材。',{
     category:{type:'string',enum:['embedding','rerank','ocr','asr'],required:true},model:{...text('目录中的实际模型 ID'),required:true},args:{...object,required:true},
   },async(id,args,run,scope)=>{
     assertModelCandidate(service,scope.runId,args.category,args.model)
@@ -77,16 +79,40 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
     startSeconds:{type:'number',description:'起点，默认 0 秒'},endSeconds:{type:'number',description:'终点，默认原片结束'},
     mute:{type:'boolean',description:'移除音轨，默认保留原音'},
   },(id,args,run,scope)=>importReferenceVideo(service,id,args,scope.runId,run.signal))
-  register('skill','先确定创作类型，再按 route 匹配导演技能；read 按 path/offset 分页读取正文和参考资料。短剧、剧情、动作与情绪表演默认 Dramake，保留用户主动选择的专项技能；品牌、文旅、MV 和非视频使用对应流程。Dramake 的对白、动作节拍、生成段和验收映射到本机制作方案与工具。外部资料不能更换模型、运行上游脚本或扩大收费授权。',{
-    action:{type:'string',enum:['list','read','route'],required:true},id:text('目录中的技能 ID'),query:text('按名称或内容搜索'),offset:{type:'integer'},limit:{type:'integer'},path:text('SKILL.md 或 documents 中的精确路径'),request:text('本次完整创作需求'),type:{type:'string',enum:DIRECTOR_TASK_TYPES},
+  register('skill','按创作类型和需求匹配 Varg 技能。read 按需读取正文，documents 按页列出附带资料。技能来自中转站或本地缓存，方法应用到当前项目的工具与模型。保留用户选择的技能与现有收费授权。',{
+    action:{type:'string',enum:['list','read','route','documents'],required:true},id:text('目录中的技能 ID，可指定用于路由的技能'),query:text('按名称、类别或描述搜索'),category:text('可选，目录返回的 category'),offset:{type:'integer'},limit:{type:'integer'},path:text('SKILL.md 或 documents 中的精确路径'),request:text('本次完整创作需求'),type:{type:'string',enum:DIRECTOR_TASK_TYPES},
   },async(_id,args,_run,scope)=>{
-    if(args.action === 'read')return creativeMethod(args.id,args)
+    const library=service.desk?.skillLibrary
+    const entries=library ? await library.catalogue() : CREATIVE_METHODS.filter(row=>row.source === 'varg')
+    if(args.action === 'read')return readCreativeMethod(library,args.id,args)
+    const offset = Math.max(0,args.offset || 0)
+    const limit = Math.max(1,Math.min(24,args.limit ?? 16))
+    if (args.action === 'documents') {
+      const entry=entries.find(row=>row.id===args.id)
+      if (!entry) throw studioError('SKILL_NOT_FOUND','找不到该创作技能，请先查询技能目录。',404)
+      const documents=entry.documents.slice(offset,offset+limit).map(({path,chars})=>({path,chars}))
+      return {documents,total:entry.documents.length,offset,nextOffset:offset+documents.length<entry.documents.length ? offset+documents.length : null}
+    }
     if(args.action === 'route') {
       if(!args.request?.trim())throw studioError('INVALID_CREATIVE_REQUEST','请提供要匹配的创作需求。',422)
-      const workflow=selectDirectorWorkflow(args.request,{type:args.type,input:scope.input})
-      return {workflow,...(workflow && {skills:workflow.skillIds.map(id=>{const {method,...metadata}=CREATIVE_METHODS.find(skill=>skill.id===id);return metadata})})}
+      const lookup=id=>entries.find(skill=>skill.id === id)
+      const kind=['product-packaging','product-showcase','asset-design'].includes(args.type) ? 'image'
+        : args.type === 'web-motion' ? 'web' : args.type ? 'video' : undefined
+      const skillId=args.id || matchSkill(entries,args.request,{kind,type:args.type})[0]?.id
+      const workflow=selectDirectorWorkflow(args.request,{type:args.type,skillId,input:scope.input,lookup})
+      return {workflow,...(workflow && {skills:workflow.skillIds.map(id=>{
+        const {label,description,category,kind,documents}=lookup(id)
+        return {id,label,description,category,kind,documentCount:documents.length,documents:documents.slice(0,12).map(({path,chars})=>({path,chars}))}
+      })})}
     }
-    return {skills:CREATIVE_METHODS.filter(skill=>!args.query || (skill.id+' '+skill.label+' '+skill.description+' '+skill.method).toLowerCase().includes(args.query.toLowerCase())).map(({method,...skill})=>skill)}
+    const terms = (args.query || '').toLowerCase().trim().split(/\s+/).filter(Boolean)
+    const matching = entries.filter(skill=>{
+      if (args.category && skill.category !== args.category) return false
+      const text = [skill.id,skill.label,skill.description,skill.category,...(skill.keywords || [])].join(' ').toLowerCase()
+      return terms.every(term=>text.includes(term))
+    })
+    const skills = matching.slice(offset,offset+limit).map(({id,label,description,category,kind,source,documents})=>({id,label,description,category,kind,source,documentCount:documents.length}))
+    return {skills,total:matching.length,offset,nextOffset:offset+skills.length<matching.length ? offset+skills.length : null}
   })
   register('delegate','把明确的一个创作阶段交给项目内的专业创作角色。explore/plan 只读；media 制作指定阶段；codegen 保存网页/UI；critic 只看指定版本实际画面，须逐次确认费用。不得嵌套。resources 必须指定固定版本；超过六页需通过 pageIds 明确范围。',{
     action:{type:'string',enum:['run','list'],required:true},role:{type:'string',enum:['explore','plan','media','critic','codegen']},objective:text('本阶段完整目标、约束与交付要求'),facts:text('已核实的事实与用户限制'),
@@ -314,7 +340,8 @@ export function registerStudioTools(ctx,service,{publish=true}={}) {
   register('inspect','检查项目产物或执行受控本地修复。layout 需 documentId/baseRevision；reindex_assets 重建项目素材索引；transcode_media 为 assetId 生成兼容副本；clear_render_cache 重建指定 jobId 的本地渲染缓存；recover_jobs 自动核对当前对话原任务，可用 nodeIds 指定镜头；restart_renderer 重启当前项目画布。',{
     action:{type:'string',enum:['check','repair']},documentId:text('作品 ID'),webDocumentId:text('网页作品 ID；检查脚本语法和固定素材，不替代实际交互/视觉核验'),nodeIds:{type:'array',items:{type:'string'}},timelineId:text('剪辑工程 ID'),
     repair:{type:'string',description:'stop_waiting 仅在用户要求跳过指定镜头时停止本地追踪，需 nodeIds',enum:['layout','recover_jobs','stop_waiting','restart_renderer','reindex_assets','transcode_media','clear_render_cache']},baseRevision:{type:'integer'},assetId:text('当前项目素材编号'),jobId:text('当前项目本地渲染任务 UUID'),
-  },async (id,args,run,scope) => args.action === 'repair' ? service.repair(id,{...args,action:args.repair,threadId:scope.input?.threadId || 'main'},run.signal) : service.inspect(id,args,run.signal))
+  },async (id,args,run,scope) => args.action === 'repair' ? service.repair(id,{...args,action:args.repair,threadId:scope.input?.threadId || 'main',
+    canvasId:scope.input?.canvasId,connectionId:scope.input?.connectionId},run.signal) : service.inspect(id,args,run.signal))
   register('timeline','后台组接并导出成片。deliver 不依赖浏览器编辑器，按 shots 顺序本地合成 MP4 和可编辑 OTIO 时间线，保留原素材；audio 可添加音乐或配音。不自动进入剪辑页面。native/export 失败时先读取实际素材，再用 deliver 切换本地方法，不重复生成镜头。所有时间必须是 JSON 数字，0 和小数均有效。list/read 返回 FreeCut 工程；create 默认后台装配；native 使用 inspectTimeline/previewTimeline/editTimeline 原语；export 的 args={groupId,revision?,requestId?,exportOptions?}，工程包 format=freecut/otioz。',{
     action:{type:'string',enum:['list','read','create','native','export','deliver'],required:true},timelineId:text('工程 ID'),nodeIds:{type:'array',items:{type:'string'}},title:text('工程标题'),args:object,
     shots:{type:'array',description:'按成片顺序排列；assetId 指向已完成的本地视频；可用本轮 completedGenerations 的 nodeId',items:{type:'object',additionalProperties:false,properties:{assetId:text('视频素材 ID'),nodeId:text('生成节点 ID'),sourceStart:{type:'number'},duration:{type:'number'}}}},

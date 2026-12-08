@@ -38,7 +38,7 @@ import { t as qt } from "./IconRefresh-DGl81Bau.js";
 import { t as Jt } from "./IconSearch-BsAErW6j.js";
 import { t as Yt } from "./IconTrash-Bd1-ypCL.js";
 import { r as Xt } from "./saveFile-LVKSDkCJ.js";
-import { a as Zt, i as Qt, n as $t, o as en, r as tn, t as nn } from "./canvasFile-CWPh2eOl.js";
+import { a as Zt, i as Qt, n as $t, o as en, r as tn, t as nn } from "./canvasFile-B8kXwGXR.js";
 import { t as rn } from "./IconX-BUEfb2-A.js";
 import { d as an, f as on, m as sn, p as cn, r as ln, s as un, t as dn, u as fn, y as pn } from "./schemas-UNls66sV.js";
 import { t as mn } from "./src-BZg0UxqQ.js";
@@ -53,7 +53,7 @@ import "./css-UfwlbOsx.js";
 import "./css-XLUFQPvu.js";
 import "./css-BtEE79Yj.js";
 import "./css-DjMCV7wK.js";
-import { t as Cn } from "./anonymousData-CbR4dxgT.js";
+import { t as Cn } from "./anonymousData-IpRrahxw.js";
 //#region media-desk/src/studio/canvas-revision.js
 var wn = /* @__PURE__ */ new Set([
 	"loading",

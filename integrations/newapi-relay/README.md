@@ -1,5 +1,13 @@
 # 国内聊天渠道传输修复
 
+## 创作技能库
+
+中转站在 `/api/deepoperation/skills/v1/` 提供只读目录和资源。插件按需读取 `catalogue.json`、固定哈希的 `objects/` 正文及预览，静态视频支持 HTTP Range。目录内未授权再分发的官方预览由 `linked/` 按固定的 Varg 来源即时转发，中转站无持久副本。
+
+构建时使用 Varg 官方 Git 仓库以及插件内 `catalogue.js` 固定的提交，运行 `node integrations/newapi-relay/build-skill-library.mjs <Varg 仓库路径> <新的输出目录>`。原脚本仅用于构建数据，不随任一技能执行。
+
+将输出的 `objects/` 合并到 `/opt/deepoperation-skill-library/objects/`，将其余文件放入该目录的一个版本子目录，再将 `current` 原子切换到该版本。在 `token.aikna.cn` 的 Nginx 站点扩展目录放入 `nginx-skill-library.conf`，执行 `nginx -t` 通过后再热重载。保留已发布的哈希对象，旧版客户端的缓存目录仍可按原哈希补取。回滚时复位 `current`，验证 Nginx 配置后热重载。
+
 `set-domestic-transport.py` 在中转主机运行，将 DeepSeek（渠道 1）和阿里百炼聊天（渠道 24）的 `setting.http_protocol` 改为 `http1`，保留其他字段，通过 `sync_channels` 热更新。原设置备份至 `/opt/deepoperation-relay-transport/日期时间/channels-before.json`。不重启 New API，不改视频、音频或 ComfyUI 渠道。
 
 ## 小包对照实验（已回滚）

@@ -3,7 +3,8 @@ import { Loading } from './loading.jsx'
 import { ChatDivider } from './chat-divider.jsx'
 import { ProjectOverlays } from './studio/ProjectOverlays.jsx'
 import { useStudioProject } from './studio/use-project.js'
-import { ApprovalCards, GenerationPermission } from './studio/ApprovalCards.jsx'
+import { ApprovalCards } from './studio/ApprovalCards.jsx'
+import { GenerationPermission } from './studio/GenerationPermission.jsx'
 import { approvalState, conversationApprovals } from '../src/studio/approval-display.js'
 import { ResourceViewer } from './studio/ResourceOutputs.jsx'
 import { ProjectThreadSwitcher } from './studio/ProjectThreadSwitcher.jsx'
@@ -553,6 +554,7 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
   const threads = [{ id:'main' }, ...(item.chatThreads || [])]
   const threadId = threads.some(row => row.id === selectedThread) ? selectedThread : 'main'
   const studioProject=useStudioProject(item.id,foreground)
+  const generationPermissionMode=studioProject.project?.generationPermissionModes?.[threadId]
   const approvals=conversationApprovals(studioProject.project,item.id,threadId,studioProject.decisions)
   const actionableApprovals=approvals.filter(row=>{
     const action=studioProject.decisions[row.id]
@@ -756,8 +758,12 @@ function ProjectWorkspace({ item, live, settings, foreground }) {
         <ChatDivider />
         <ChatPanel key={chatKey(item.id, threadId)} threadId={threadId} itemId={item.id} creative canvasBound planning={planning} defaultModel={model}
           studioActivity={{open:chatOpen,approvals,actionableApprovals,runs:studioProject.project?.runs,
-            permission:<GenerationPermission ready={typeof studioProject.project?.generationPermissionAccount==='string'} enabled={studioProject.project?.generationPermissions?.includes(threadId) || false}
-              onChange={async enabled=>{if(enabled)await canvas.current?.flush();await studioProject.setGenerationPermission(threadId,enabled)}}/>,
+            permission:<GenerationPermission ready={typeof studioProject.project?.generationPermissionAccount==='string'}
+              mode={generationPermissionMode}
+              onChange={async mode=>{
+                if(mode==='all' || mode==='assist' && generationPermissionMode!=='all')await canvas.current?.flush()
+                await studioProject.setGenerationPermission(threadId,mode)
+              }}/>,
             jobs:generationJobsForThread(studioProject.project,threadId || 'main'),
             renderApprovals:(rows,onRecover)=><ApprovalCards approvals={rows} project={studioProject.project} decisions={studioProject.decisions}
               onRecover={onRecover}

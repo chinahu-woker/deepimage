@@ -36,6 +36,17 @@ import { measureReference } from '../reference-duration.js'
 
 const missingGenerationReceipt = '原提交未留下可查询的服务商任务编号，现有产物已保留。'
 
+function hasGenerationEstimate(quote) {
+  if (!quote || quote.known===false) return false
+  if (quote.cost) {
+    const {unit,low,high}=quote.cost
+    return Boolean(unit) && Number.isSafeInteger(low) && Number.isSafeInteger(high) && low>=0 && high>=low
+  }
+  const {price,currency}=quote
+  return Boolean(currency) && (typeof price==='number' || typeof price==='string' && price.trim()!=='') &&
+    Number.isFinite(Number(price)) && Number(price)>=0
+}
+
 export class StudioService {
   get canvasFiles(){return this._canvasFiles}
   set canvasFiles(files){this._canvasFiles=files;this.deliveries?.attach(files)}
@@ -94,8 +105,10 @@ export class StudioService {
       if(ref)(artifacts[job.request.runId] ||= []).push(ref)
     }
     const generationPermissionAccount=String(this.desk.activeCatalog?.()?.id || '')
+    const permissions=this.repository.generationPermissions(projectId,generationPermissionAccount)
     return {project:this.workspace.getProject(projectId),item,documents:this.repository.documents(projectId),runs:this.repository.listRuns(projectId),approvals:this.repository.approvals(projectId,{history:true}),
-      generationPermissionAccount,generationPermissions:Object.keys(this.repository.generationPermissions(projectId,generationPermissionAccount)),
+      generationPermissionAccount,generationPermissions:Object.keys(permissions),
+      generationPermissionModes:Object.fromEntries(Object.entries(permissions).map(([id,grant])=>[id,grant.mode])),
       assets:this.workspace.listAssets(projectId),resources,artifacts,compositions:this.objects.compositions(projectId),webDocuments:this.web.list(projectId),delegations:this.team.list(projectId),jobs,workflowJobs:item.workflowRuns || [],timelines,motionJobs:this.motion.list(projectId)}
   }
 
@@ -161,12 +174,13 @@ export class StudioService {
     if(!grant || run.projectId!==projectId || run.input.assemblyOnly || !allowed())return result
     const candidates=this.repository.approvals(projectId).filter(row=>row.status==='pending' && row.runId===runId &&
       row.binding.accountId===account && row.binding.origin!=='canvas' &&
-      ['native-generation','node-generation'].includes(row.binding.type) && !row.binding.replacesJobId)
+      ['native-generation','node-generation'].includes(row.binding.type) && !row.binding.replacesJobId &&
+      (grant.mode==='all' || grant.mode==='assist' && hasGenerationEstimate(row.quote)))
     for(const row of candidates) {
       if(this.runtime.closed || this.repository.approval(projectId,row.id)?.status!=='pending' ||
-          this.repository.generationPermissions(projectId,account)[run.threadId]!==grant ||
+          this.repository.generationPermissions(projectId,account)[run.threadId]?.id!==grant.id ||
           !allowed())continue
-      this.repository.decideApproval(projectId,row.id,true,{generationGrant:grant})
+      this.repository.decideApproval(projectId,row.id,true,{generationGrant:grant.id})
       try {await this.executeApproval(projectId,row.id);result.started++}
       catch(error) {result.errors.push(error.message)}
     }
@@ -177,7 +191,7 @@ export class StudioService {
     const grant=approval?.receipt?.generationGrant
     if(!grant)return
     const account=String(this.desk.activeCatalog?.()?.id || '')
-    if(approval.binding.accountId !== account || this.repository.generationPermissions(approval.projectId,account)[approval.threadId]!==grant)
+    if(approval.binding.accountId !== account || this.repository.generationPermissions(approval.projectId,account)[approval.threadId]?.id!==grant)
       throw studioError('GENERATION_PERMISSION_REVOKED','自动允许已关闭。本次请求尚未提交，可在对话中确认。',409,{definiteRejection:true})
   }
 
@@ -692,7 +706,7 @@ export class StudioService {
     return result
   }
 
-  async repair(projectId,{documentId,baseRevision,action = 'layout',assetId,jobId,nodeIds,threadId},signal) {
+  async repair(projectId,{documentId,baseRevision,action = 'layout',assetId,jobId,nodeIds,threadId,canvasId,connectionId},signal) {
     signal?.throwIfAborted()
     if (action === 'layout') {
       const doc = this.repository.document(projectId,documentId)
@@ -746,9 +760,8 @@ export class StudioService {
       return {status:'repairing',jobId}
     }
     if (action === 'restart_renderer') {
-      await this.desk.toonflow.flushProject?.(projectId)
-      await this.desk.toonflow.restartProject?.(projectId)
-      return {status:'restarted',projectId}
+      const result=await this.desk.toonflow.restartProject(projectId,canvasId,connectionId,signal)
+      return {status:'restarted',projectId,canvasId:result.canvasId}
     }
     throw studioError('INVALID_REPAIR','请选择排版、索引、媒体副本、任务核对或渲染修复。')
   }

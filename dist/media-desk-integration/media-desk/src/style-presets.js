@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { isRetiredCreativeStyle } from './studio/skill-labels.js'
+
 // 风格预设：按博主类型分板块，开箱即用。用户可以直接改，也可以抓自己的账号生成专属风格。
 export const STYLE_CATEGORIES = ['短剧', '科技数码', '旅行探店', 'Vlog 生活', '观点认知', '干货教程', '种草测评', '情感故事', '热点资讯']
 
@@ -425,17 +428,33 @@ export function seedPresets(lang = 'zh') {
   return STYLE_PRESETS.map(row => ({ ...row, id: `preset_${row.id}`, source: '预设', preset: true, createdAt: DATE, ...(lang === 'en' ? presetText(row.id, 'en') : {}) }))
 }
 
-/** 旧版的三个模板换成新预设，正在用的也跟着换。 */
-const OLD_TEMPLATES = { seed_style_calm: 'preset_business', seed_style_story: 'preset_story', seed_style_sharp: 'preset_career' }
+export const PRESET_VERSION = 3
 
-export const PRESET_VERSION = 2
+function hasUserEdits(style) {
+  if (style.sampleImage || style.sampleVideo) return true
+  const synced = style.sourceSkill?.syncedFields
+  if (synced) {
+    const changed = Object.entries(synced).some(([key, digest]) =>
+      createHash('sha256').update(JSON.stringify(style[key] ?? null)).digest('hex').slice(0, 24) !== digest)
+    if (changed) return true
+  }
+  const key = style.id.replace(/^preset_/, '')
+  const preset = STYLE_PRESETS.find(row => row.id === key)
+  if (preset) {
+    const zh = presetText(key, 'zh'), en = presetText(key, 'en')
+    return PRESET_TEXT_FIELDS.some(field => ![zh[field], en[field]].some(value => JSON.stringify(value) === JSON.stringify(style[field]))) ||
+      style.icon !== preset.icon || Boolean(style.creativeGuidance)
+  }
+  return ['tone','sentences','opening','structure','words','avoid','samples','icon'].some(field => Boolean(style[field]?.length))
+}
 
 export function migratePresets(state) {
   if (state.presetVersion >= PRESET_VERSION) return state
-  const kept = (state.styles ?? []).filter(row => !(row.id in OLD_TEMPLATES))
-  const known = new Set(kept.map(row => row.id))
-  state.styles = [...kept, ...seedPresets(state.sampleLang).filter(row => !known.has(row.id))]
-  if (state.activeStyleId in OLD_TEMPLATES) state.activeStyleId = OLD_TEMPLATES[state.activeStyleId]
+  for (const style of state.styles || []) {
+    if (isRetiredCreativeStyle(style) && hasUserEdits(style)) style.userCustomized = true
+  }
+  const selected = state.styles?.find(style => style.id === state.activeStyleId)
+  if (isRetiredCreativeStyle(selected)) state.activeStyleId = null
   state.presetVersion = PRESET_VERSION
   return state
 }

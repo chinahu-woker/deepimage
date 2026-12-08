@@ -40,7 +40,29 @@ test('a remounted tab resumes only the pinned project and canvas', async () => {
   const target=await pending
   assert.equal(target.connectionId,'replacement')
   await assert.rejects(runtime.canvasTarget('project','film',undefined,'other-project'),{code:'CANVAS_UNAVAILABLE'})
+  assert.equal((await runtime.canvasTarget('project','film',undefined,'other-canvas')).connectionId,'replacement')
+  channel.disconnect('replacement')
   await assert.rejects(runtime.canvasTarget('project','film',undefined,'other-canvas'),{code:'CANVAS_CHANGED'})
+})
+
+test('a delayed canvas reply cannot overwrite the newest binding or remount the wrong canvas', async()=>{
+  const events=[]
+  const channel=new StudioCanvasChannel({event(_project,type,payload){events.push({type,...payload})}})
+  const runtime=Object.assign(Object.create(StudioCanvasRuntime.prototype),{channel,files:{migrate:async()=>{},directory:id=>id}})
+  channel.connect('project','tab',{canvasId:'first.json',ready:true,sequence:1})
+  const read=channel.call('project','studio:read',{}, {canvasId:'first.json',connectionId:'tab'})
+  channel.connect('project','tab',{canvasId:'film.json',ready:true,sequence:3})
+  channel.reply('project',{requestId:events[0].requestId,connectionId:'tab',result:{canvasId:'first.json'},state:{canvasId:'first.json',sequence:2}})
+  assert.equal((await read).canvasId,'first.json')
+  channel.connect('project','tab',{canvasId:'first.json',ready:true,sequence:2})
+  assert.equal(channel.client('project','tab','film.json').state.canvasId,'film.json')
+  const restart=runtime.restartProject('project','film.json','tab')
+  await new Promise(resolve=>setImmediate(resolve))
+  const reload=events.at(-1)
+  assert.equal(reload.name,'studio:reload')
+  assert.equal(reload.canvasId,'film.json')
+  channel.reply('project',{requestId:reload.requestId,connectionId:'tab',result:{canvasId:'film.json'}})
+  assert.equal((await restart).canvasId,'film.json')
 })
 
 test('agent video source connections follow the opened version and exclude inputs used only to make a keyframe', () => {

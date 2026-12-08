@@ -217,5 +217,20 @@ const bundle = { access_token: 'session', access_expires_at: 9999999999, user: {
   assert.deepEqual(selection, { provider: '', model: '' })
   assert.equal(state.newApiAccount.chatCompaction.modelPolicies.length, 0, 'full refresh also removes obsolete compaction policies')
   assert.equal(statusRequests, 0)
+  scope.happywanInputs = (await import('../src/video-pricing.js')).relayVideoInputs
+  scope.referencePolicy = (await import('../src/reference-limits.js')).syncedVideoReferenceLimits
+  vm.runInNewContext('videoReferencePolicy = referencePolicy', scope)
+  vm.runInNewContext('videoInputTypes = happywanInputs', scope)
+  catalog.push({ model_name: 'happywan', supported_endpoint_types: ['alibaba-video', 'openai', 'openai-video'], enable_groups: ['a'] })
+  const happywan = await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
+  assert.equal(happywan.videos, 1)
+  assert.equal(happywan.chats, 0)
+  assert.equal(state.videoProviders[0].model, 'happywan')
+  assert.equal(state.videoProviders[0].referenceLimits.image,50)
+  assert.equal(state.videoProviders[0].referenceLimits.seconds,45)
+  state.videoProviders[0].referenceLimits.image=9
+  await scope.configureNewApi(bundle, form, credentials, modelForm, 42)
+  assert.equal(state.videoProviders[0].referenceLimits.image,50, 'login sync replaces obsolete reference limits')
+  assert.equal(state.newApiAccount.modelDetails.happywan.category, 'video')
   console.log('Model refresh checks passed: all model types, full replacement, removals and failure safety.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

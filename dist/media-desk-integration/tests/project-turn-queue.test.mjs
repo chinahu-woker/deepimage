@@ -109,20 +109,21 @@ test('edited queued messages capture the new instruction and its remaining mater
   const queue = new ProjectTurnQueue()
   const gate = Promise.withResolvers()
   const active = queue.submit('film',{turnId:'active'},()=>gate.promise)
-  const original = {turnId:'narration',message:'用 @片头旁白 做旁白，从 2 秒开始',materialIds:['voice'],mentionOffsets:{voice:2}}
+  const voice={id:'voice',title:'片头旁白'}
+  const original = {turnId:'narration',message:'用 @片头旁白 做旁白，从 2 秒开始',materialIds:['voice'],mentionOffsets:{voice:2},frozenMaterials:[voice]}
   const waiting = queue.submit('film',original,(_signal,_parent,job)=>job.selectionOverride)
   const edit = (expectedText,message) => queue.update('film',{turnId:original.turnId,action:'edit',expectedText,message},
-    async()=>[{id:'voice',title:'片头旁白'}], async(_body,_message,edited)=>({message:edited.message,
-      materialIds:edited.materialIds,offsets:edited.mentionOffsets}))
+    async()=>[voice], async(_body,_message,edited)=>({message:edited.message,
+      materialIds:edited.materialIds,offsets:edited.mentionOffsets,frozenMaterials:edited.frozenMaterials}))
   try {
     const changed = '请用 @片头旁白 做旁白，从 8 秒开始'
     await edit(original.message,changed)
     assert.deepEqual(queue.projects.get('film').waiting[0].selectionOverride,
-      {message:changed,materialIds:['voice'],offsets:{voice:3}})
+      {message:changed,materialIds:['voice'],offsets:{voice:3},frozenMaterials:[voice]})
     await edit(changed,'先看看当前序列')
   } finally { gate.resolve() }
   await active
-  assert.deepEqual(await waiting,{message:'先看看当前序列',materialIds:[],offsets:{}})
+  assert.deepEqual(await waiting,{message:'先看看当前序列',materialIds:[],offsets:{},frozenMaterials:[]})
 })
 
 test('project chat refuses a missing Harness instead of falling back to a second model loop',async t => {

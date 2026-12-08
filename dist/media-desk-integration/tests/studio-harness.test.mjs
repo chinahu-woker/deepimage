@@ -105,10 +105,24 @@ test('oversized visual sampling is rejected before preparing a fee approval',t=>
 
 test('adapted creative catalog is searchable, paginated and retains upstream provenance',async t=>{
   const {invoke}=fixture(t)
-  assert.ok(CREATIVE_METHODS.length>=50)
-  const result=await invoke('studio_skill',{action:'list',query:'storyboard'})
+  const all=[]
+  let offset=0
+  do {
+    const {value}=await invoke('studio_skill',{action:'list',offset})
+    assert.equal(value.total,CREATIVE_METHODS.filter(skill=>skill.source==='varg').length)
+    assert.ok(value.skills.length<=24)
+    all.push(...value.skills)
+    offset=value.nextOffset
+  } while (offset!==null)
+  assert.equal(all.length,108)
+  assert.equal(new Set(all.map(skill=>skill.id)).size,all.length)
+  assert.ok(all.every(skill=>skill.source==='varg'))
+  const packaging=await invoke('studio_skill',{action:'list',category:'packaging'})
+  assert.equal(packaging.value.total,10)
+  assert.ok(packaging.value.skills.some(skill=>skill.id==='product-packaging-gift'))
+  const result=await invoke('studio_skill',{action:'list',query:'产品短片'})
   assert.equal(result.isError,false);assert.ok(result.value.skills.length)
-  const upstream=result.value.skills.find(skill=>skill.source === 'jarvishub-reference')
+  const upstream=result.value.skills.find(skill=>skill.id === 'varg-product-lock')
   const first=creativeMethod(upstream.id,{limit:100}),second=creativeMethod(upstream.id,{offset:100,limit:100})
   assert.match(first.content,/收费/);assert.ok(first.provenance.commit);assert.equal(first.nextOffset,100);assert.equal(second.offset,100)
 })
@@ -117,14 +131,14 @@ test('director routing uses the existing scoped read tool without creating fees 
   const {invoke,repository}=fixture(t)
   const selected=await invoke('studio_skill',{action:'route',request:'只写一支15秒耳机品牌广告分镜',type:'brand-film'})
   assert.equal(selected.isError,false)
-  assert.equal(selected.value.workflow.primaryId,'seedance-motion-studio')
+  assert.equal(selected.value.workflow.primaryId,'varg-product-lock')
   assert.equal(selected.value.workflow.mode,'plan')
-  assert.ok(selected.value.skills[0].documents.some(row=>row.path==='modules/brand-promo.md'))
-  const page=await invoke('studio_skill',{action:'read',id:'seedance-motion-studio',path:'modules/brand-promo.md',offset:0,limit:2000})
-  assert.equal(page.isError,false);assert.match(page.value.content,/central visual/)
-  assert.equal(page.value.provenance.commit,'301e6e72199f28b8ea82cd48ff06ab9ae49d0ee5')
+  assert.ok(selected.value.skills[0].documents.some(row=>row.path==='SKILL.md'))
+  const page=await invoke('studio_skill',{action:'read',id:'varg-product-lock',path:'SKILL.md',offset:0,limit:2000})
+  assert.equal(page.isError,false);assert.match(page.value.content,/锁定产品外观/)
+  assert.equal(page.value.provenance.commit,'a68e84b5a11490d1c71556b05ed999688b235212')
   assert.equal((await invoke('studio_skill',{action:'route',type:'brand-film'})).isError,true)
-  assert.equal((await invoke('studio_skill',{action:'read',id:'seedance-motion-studio',path:'../../package.json'})).isError,true)
+  assert.equal((await invoke('studio_skill',{action:'read',id:'varg-product-lock',path:'../../package.json'})).isError,true)
   assert.equal(repository.approvals('A').length,0)
 })
 
@@ -386,8 +400,8 @@ test('creative Harness turns exclude publishing tools and unsolicited host skill
     assert.match(JSON.stringify(denied), /CREATIVE_SKILL_REQUIRED/)
     assert.equal(await execute({agent:other, name, arguments:args}, () => 'ordinary'), 'ordinary')
   }
-  const creative = {source:{kind:'skill-invocation', name:'deepoperation-create-poster'}}
-  const messages = [{source:{kind:'user'}}, creative, {source:{kind:'skill-invocation',name:'deepoperation-xiaohongshu'}}, {source:{kind:'skill-catalog'}}]
+  const creative = {source:{kind:'skill-invocation', name:'deepoperation-director-varg-cinematic'}}
+  const messages = [{source:{kind:'user'}}, creative, {source:{kind:'skill-invocation',name:'deepoperation-xiaohongshu'}}, {source:{kind:'skill-catalog'}}, {source:{kind:'skill-invocation',name:'deepoperation-create-poster'}}]
   const preStep = hooks.get('agent/pre-step')
   assert.deepEqual((await preStep({agent}, () => ({messages}))).messages, messages.slice(0,2))
   assert.equal((await preStep({agent:other}, () => ({messages}))).messages, messages)

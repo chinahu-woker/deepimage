@@ -5,13 +5,13 @@ import { Readable, Writable } from 'node:stream'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
 import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { streamChat, textCatalog } from './toonflow-text.js'
 import { serveCanvasSpeech, serveFreeCutAudio } from './freecut-audio.js'
 import { pipeline } from 'node:stream/promises'
-import { REFERENCE_LIMITS, referenceLimitError } from '../../src/reference-limits.js'
+import { videoReferenceLimits, referenceVideoBudget, referenceLimitError } from '../../src/reference-limits.js'
 import { squareImageSize } from '../../src/image-sizes.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
 import { captureLinkedVideo, fitReferenceVideos, measureReference } from './reference-duration.js'
@@ -22,8 +22,10 @@ import { formatDramaScriptText, updateDramaDraftScript } from './creative-drama-
 import { itemMaterials } from './creative-materials.js'
 import { syncStoryboardLinks } from './storyboard-links.js'
 import { inConversation } from './project-chat.js'
-import { uploadWorkflowMedia } from './workflow-materials.js'
-import { isWanMixedVideo } from '../../src/video-pricing.js'
+import { canvasMimes, uploadWorkflowMedia } from './workflow-materials.js'
+import { MAX_VIDEO_BYTES } from './upload-limits.js'
+import { copyMediaFile, fileDigest, fileIdentity, rememberedDigest, rememberDigest } from './media-storage.js'
+import { isWanMixedVideo, isWanMediaVideo } from '../../src/video-pricing.js'
 import { applyOps } from './ops.js'
 import { tr } from './i18n.js'
 import { MAX_STORYBOARD_SHOTS } from './settings.js'
@@ -49,6 +51,8 @@ const canvasVideoRatios = ['16:9', '9:16', '1:1', '4:3', '3:4']
 const canvasMediaTypes = { image: { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' },
   video: { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' },
   audio: { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/opus': 'opus' } }
+const canvasAssetLimit = 100 * 1024 * 1024
+const localCanvasVideo = /^\/?media-desk\/(assets|files)\/([\w.-]+\.(?:mp4|mov|m4v|webm|mkv|avi|mts|m2ts))$/i
 
 export function canvasMediaOutput(task,generation) {
   const {kind,nodeId,requestId} = generation
@@ -59,15 +63,35 @@ export function canvasMediaOutput(task,generation) {
     typeof row.path === 'string' && row.path.startsWith(prefix) && /^\d+\.[a-z\d]+$/i.test(row.path.slice(prefix.length)))
 }
 
-async function importCanvasAsset(folder, store, src, kind, limit = 100 * 1024 * 1024, checkedAsset) {
-  const local = /^\/?media-desk\/(assets|files)\/([\w.-]+\.(jpe?g|png|webp|gif|mp4|mov|m4v|webm|mp3|wav|m4a|aac|ogg|opus|flac|pcm))$/i.exec(src)
+async function importCanvasAsset(folder, store, src, kind, limit, checkedAsset) {
+  const local = (kind === 'video' ? localCanvasVideo
+    : /^\/?media-desk\/(assets|files)\/([\w.-]+\.(?:jpe?g|png|webp|gif|mp3|wav|m4a|aac|ogg|opus|flac|pcm))$/i).exec(src)
   await mkdir(folder, { recursive: true, mode: 0o700 })
   if (local) {
-    const source = resolve(local[1] === 'files' ? store.filesDir : resolve(pluginRoot, 'media-desk/assets'), local[2])
-    const info = await stat(source)
-    if (!info.isFile() || !info.size || info.size > limit) throw new Error(`文件缺失或超过 ${limit / 1024 / 1024} MB。`)
+    const source = resolve(local[1].toLowerCase() === 'files' ? store.filesDir : resolve(pluginRoot, 'media-desk/assets'), local[2])
+    const info = await stat(source).catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (!info?.isFile() || !info.size) throw new Error('本地文件缺失或为空。')
+    const maxBytes = limit ?? (kind === 'video' ? MAX_VIDEO_BYTES : canvasAssetLimit)
+    if (info.size > maxBytes) throw new Error(`文件超过 ${maxBytes / 1024 / 1024} MB。`)
+    if (checkedAsset && mediaFingerprint(local[2],info) !== checkedAsset) throw new Error('文件已变化，请重新检查。')
+    if (kind === 'video') {
+      const filename = checkedAsset
+        ? 'checked-' + createHash('sha256').update(checkedAsset).digest('hex') + extname(local[2])
+        : local[2]
+      const destination = resolve(folder,filename)
+      const db = store.workspaceStorage?.db
+      const sha256 = (db && rememberedDigest(db,source)) || await fileDigest(source)
+      const expectedIdentity = fileIdentity(info)
+      const previous = await stat(destination).catch(error => { if (error.code !== 'ENOENT') throw error })
+      if (previous) {
+        const existing = (db && rememberedDigest(db,destination)) || await fileDigest(destination)
+        if (existing !== sha256) throw new Error('画布中已有内容不同的同名素材。')
+        if (fileIdentity(await stat(source)) !== expectedIdentity) throw new Error('源素材已变化，请重新检查。')
+      } else await copyMediaFile(source,destination,{hash:sha256,expectedIdentity})
+      if (db) rememberDigest(db,destination,sha256)
+      return filename
+    }
     if (checkedAsset) {
-      if (mediaFingerprint(local[2],info) !== checkedAsset) throw new Error('文件已变化，请重新检查。')
       const filename = 'checked-' + createHash('sha256').update(checkedAsset).digest('hex') + '.' + local[2].split('.').at(-1)
       const destination = resolve(folder,filename)
       if (await stat(destination).then(file => file.isFile() && file.size === info.size, () => false)) return filename
@@ -83,6 +107,7 @@ async function importCanvasAsset(folder, store, src, kind, limit = 100 * 1024 * 
     return local[2]
   }
   if (!/^https?:\/\//i.test(src)) throw new Error('不支持的素材地址。')
+  limit ??= canvasAssetLimit
   const name = 'public-' + createHash('sha256').update(src).digest('hex')
   const types = canvasMediaTypes[kind]
   for (const ext of new Set(Object.values(types))) {
@@ -94,7 +119,7 @@ async function importCanvasAsset(folder, store, src, kind, limit = 100 * 1024 * 
   const ext = types[(response.headers['content-type'] || '').split(';')[0].trim().toLowerCase()]
   if (!ext || Number(response.headers['content-length']) > limit) {
     response.destroy()
-    throw new Error('链接未返回支持的媒体格式，或文件超过 100 MB。')
+    throw new Error(ext ? `远程文件超过 ${limit / 1024 / 1024} MB。` : '链接未返回支持的媒体格式。')
   }
   const file = name + '.' + ext
   const temp = resolve(folder, name + '.' + randomBytes(8).toString('hex') + '.tmp')
@@ -103,7 +128,7 @@ async function importCanvasAsset(folder, store, src, kind, limit = 100 * 1024 * 
     await pipeline(response, async function* (chunks) {
       for await (const chunk of chunks) {
         size += chunk.length
-        if (size > limit) throw new Error('文件超过 100 MB。')
+        if (size > limit) throw new Error(`远程文件超过 ${limit / 1024 / 1024} MB。`)
         yield chunk
       }
     }, createWriteStream(temp, { flags: 'wx', mode: 0o600 }), { signal })
@@ -336,7 +361,8 @@ export class CanvasProjectOperations {
               const recordSources = receipt?.record
               const refs = input.referenceMedia
               if (!Array.isArray(refs) || refs.some(ref => !ref || !['image', 'video', 'audio'].includes(ref.kind))) return send(400, { error: '视频参考素材无效。' })
-              const countError = referenceLimitError(refs.map(ref => ({ kind: ref.kind })), { requireDuration: false })
+              const referenceLimits = videoReferenceLimits(model)
+              const countError = referenceLimitError(refs.map(ref => ({ kind: ref.kind })), { requireDuration: false, limits:referenceLimits,videoBudget:referenceVideoBudget(model,input.duration) })
               if (countError) return send(400, { error: countError })
               if (refs.length && !model.mode?.some(mode => mode !== 'text')) return send(400, { error: '所选模型仅支持文生视频。' })
               if (refs.some(ref => ref.kind !== 'image') && !model.mode?.some(mode => Array.isArray(mode) && ['image','video','audio'].every(kind =>
@@ -346,7 +372,7 @@ export class CanvasProjectOperations {
               const verified = []
               const pendingUploads = []
               const videoReferences = []
-              const wanMixed = isWanMixedVideo(model.label)
+              const wanMixed = isWanMediaVideo(model.label)
               let publicVideos
               for (const [position,ref] of refs.entries()) {
                 const local = typeof ref.url === 'string' && /^data:(video\/mp4|audio\/(?:wav|mpeg));base64,([a-zA-Z0-9+/]+={0,2})$/.exec(ref.url)
@@ -378,7 +404,7 @@ export class CanvasProjectOperations {
                   videoReferences.push({entry,source,position,captured})
                   verified.push(entry)
                 } else {
-                  if (wanMixed && ref.kind === 'audio') return send(400, { error:'万相 3.0 请使用 WAV 或 MP3 音频。' })
+                  if (wanMixed && ref.kind === 'audio') return send(400, { error:'当前模型请使用 WAV 或 MP3 音频。' })
                   if (typeof ref.url !== 'string' || !ref.url.startsWith('data:' + ref.kind + '/') ||
                       !/^data:(?:image|audio)\/[a-z0-9.+-]+;base64,[a-zA-Z0-9+/]+=*$/.test(ref.url) ||
                       (ref.role && (ref.kind !== 'image' || !['first_frame', 'last_frame'].includes(ref.role)))) return send(400, { error: '视频参考素材无效。' })
@@ -386,7 +412,7 @@ export class CanvasProjectOperations {
                   verified.push({ kind: ref.kind, url: ref.url, ...(duration !== undefined ? { duration } : {}), ...(ref.role ? { role: ref.role } : {}) })
                 }
               }
-              const videoLimit = wanMixed ? Math.min(REFERENCE_LIMITS.seconds, 30 - input.duration) : REFERENCE_LIMITS.seconds
+              const videoLimit = referenceVideoBudget(model,input.duration)
               if (videoReferences.length && videoLimit <= 0) return send(400, { error:'万相 3.0 的参考视频和输出视频合计最多 30 秒。' })
               const trimmed = await fitReferenceVideos(videoReferences,videoLimit,controller.signal)
               for (const [{entry,upload}, prepared] of trimmed) {
@@ -395,7 +421,7 @@ export class CanvasProjectOperations {
                 if (upload) upload.data = prepared.data
                 else pendingUploads.push({ entry, data:prepared.data, mime:'video/mp4' })
               }
-              const referenceError = referenceLimitError(verified, { requireVisual: false })
+              const referenceError = referenceLimitError(verified, { requireVisual: false, limits:referenceLimits })
               if (referenceError) return send(400, { error:referenceError })
               if (pendingUploads.length) {
                 checkSubmit()
@@ -456,7 +482,7 @@ export class CanvasProjectOperations {
           const match = /^media-desk\/files\/([\w.-]+\.(mp4|webm|mov))$/.exec(video?.src || '')
           if (video?.status !== 'ready' || !match) return send(404, { error: '视频尚未就绪' })
           const path = resolve(this.store.filesDir, match[1]); const info = await stat(path)
-          if (!info.isFile() || !info.size || info.size > 100 * 1024 * 1024) return send(413, { error: '视频文件超出画布限制' })
+          if (!info.isFile() || !info.size) return send(404, { error: '本地视频缺失或为空。' })
           res.writeHead(200, { 'content-type': match[2] === 'mov' ? 'video/quicktime' : `video/${match[2]}`, 'content-length': info.size, 'cache-control': 'no-store' })
           createReadStream(path).pipe(res); return
         }
@@ -507,13 +533,14 @@ export class CanvasProjectOperations {
   }
 
   async importCreativeMedia(target, src, kind = 'video', checkedAsset, fileLimit) {
-    const extensions = kind === 'audio' ? 'mp3|wav|opus|aac|flac|ogg|m4a' : 'mp4|mov|webm|m4v'
-    if (!new RegExp('^/?media-desk/files/[\\w.-]+\\.(?:' + extensions + ')$', 'i').test(src || '') &&
+    const local = kind === 'audio' ? /^\/?media-desk\/files\/[\w.-]+\.(?:mp3|wav|opus|aac|flac|ogg|m4a)$/i.test(src || '')
+      : localCanvasVideo.exec(src || '')?.[1].toLowerCase() === 'files'
+    if (!local &&
         !(kind === 'video' && /^https?:\/\//i.test(src || ''))) throw new Error('产物未保存为可剪辑的项目文件。')
     const filename = await importCanvasAsset(resolve(target.directory,'deepoperation'),this.store,src,kind,fileLimit,checkedAsset)
     const extension = filename.split('.').at(-1).toLowerCase()
     const mimeType = kind === 'audio' ? ({mp3:'audio/mpeg',opus:'audio/ogg',m4a:'audio/mp4'}[extension] || 'audio/' + extension)
-      : extension === 'mov' ? 'video/quicktime' : extension === 'm4v' ? 'video/mp4' : 'video/' + extension
+      : canvasMimes['.' + extension]
     return { path:'deepoperation/' + filename,mimeType }
   }
 
@@ -563,7 +590,8 @@ export class CanvasProjectOperations {
       await onCreated(nodeId)
     }
     const ext = file.split('.').at(-1).toLowerCase()
-    const mimeType = workspaceFile?.mimeType || { jpg:'image/jpeg', mov:'video/quicktime', m4v:'video/mp4', mp3:'audio/mpeg', m4a:'audio/mp4' }[ext] || `${kind}/${ext}`
+    const mimeType = workspaceFile?.mimeType || { jpg:'image/jpeg', mov:'video/quicktime', m4v:'video/mp4', mp3:'audio/mpeg', m4a:'audio/mp4' }[ext] ||
+      (kind === 'video' && canvasMimes['.' + ext]) || `${kind}/${ext}`
     const tool = { video:'node:setVideo', image:'node:setImage', audio:'node:setAudio' }[kind]
     await this.call('getNodeTools', { nodeIds: [nodeId], names: [tool] }, target)
     await this.call('nodeTools', { nodeId, name: tool, args: { path:file, mimeType } }, target)
@@ -605,26 +633,26 @@ export class CanvasProjectOperations {
     const folder = resolve(directory, 'deepoperation')
     const canvasVersions = []
     for (const version of versions) {
-      const match = /^media-desk\/files\/([\w.-]+\.(mp4|mov|webm))$/i.exec(version.src || '')
-      const sourceFile = match && resolve(store.filesDir, match[1])
-      const destination = match && resolve(folder, match[1])
+      const match = localCanvasVideo.exec(version.src || '')
+      const filename = match?.[1].toLowerCase() === 'files' ? match[2] : undefined
+      const destination = filename && resolve(folder, filename)
       const fileInfo = file => stat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
-      const usable = info => info?.isFile() && info.size > 0 && info.size <= 100 * 1024 * 1024
       const imported = destination && await fileInfo(destination)
-      let available = usable(imported)
-      if (!imported && sourceFile && usable(await fileInfo(sourceFile))) {
-        await mkdir(folder, { recursive: true, mode: 0o700 })
-        try { await copyFile(sourceFile, destination, constants.COPYFILE_EXCL) }
-        catch (error) { if (error.code !== 'EEXIST') throw error }
-        available = usable(await fileInfo(destination))
+      let available = imported?.isFile() && imported.size > 0
+      if (!imported && filename) {
+        const original = await fileInfo(resolve(store.filesDir,filename))
+        if (original?.isFile() && original.size > 0) {
+          await importCanvasAsset(folder,store,version.src,'video')
+          available = true
+        }
       }
-      const ext = match?.[2].toLowerCase() || 'mp4'
+      const mimeType = (filename && canvasMimes[extname(filename).toLowerCase()]) || 'video/mp4'
       const createdAt = Date.parse(version.updatedAt)
-      canvasVersions.push({ id: version.id, url: available ? `deepoperation/${match[1]}` : '', mimeType: ext === 'mov' ? 'video/quicktime' : `video/${ext}`,
+      canvasVersions.push({ id: version.id, url: available ? `deepoperation/${filename}` : '', mimeType,
         ...(!available ? { unavailable: true } : {}),
         ...(Number.isFinite(createdAt) && createdAt >= 0 ? { createdAt } : {}) })
     }
-    const warning = canvasVersions.some(version => version.unavailable) && `第 ${index + 1} 镜有视频版本缺失或超过画布的 100 MB 限制。`
+    const warning = canvasVersions.some(version => version.unavailable) && `第 ${index + 1} 镜有视频文件缺失或为空。`
     if (!canvasVersions.some(version => version.id === activeId)) return {warning,view:await syncAgentTask()}
     const args = { source: { itemId:item.id, index }, activeId, selectionRevision:shot.videoSelectionRevision ?? 0, versions: canvasVersions }
     await this.call('nodeTools', { nodeId: node, name: 'node:setVideoVersions', args: { ...args, expectedPrompt: shot.prompt || shot.visual || '' } }, target)
@@ -782,7 +810,8 @@ export class CanvasProjectOperations {
             for (const asset of importOutputs ? run.outputs || [] : []) {
               const files = media[asset.kind] ||= []
               if (files.length >= 32) continue
-              const file = await importCanvasAsset(resolve(directory, 'deepoperation'), store, asset.src, asset.kind, 512 * 1024 * 1024)
+              const limit = asset.kind === 'video' && localCanvasVideo.test(asset.src) ? undefined : 512 * 1024 * 1024
+              const file = await importCanvasAsset(resolve(directory, 'deepoperation'), store, asset.src, asset.kind, limit)
               files.push({ url:`deepoperation/${file}`, mimeType:asset.mimeType, name:`产物 ${files.length + 1}` })
             }
             await this.call('nodeTools', { nodeId, name:'node:updateWorkflow', args:{ run:{ requestId:run.requestId, workflowId:run.workflowId, name:run.name.slice(0, 180), status:run.status,

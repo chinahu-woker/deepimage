@@ -1,6 +1,6 @@
 import { authorH3Prompt, isH3VideoModel, H3_WRITING_GUIDE } from './h3-video-prompt.js'
-import { referenceLimitError } from './reference-limits.js'
-import { arkCanvasAudio, arkCanvasReferences, isWanMixedVideo, videoOutputIssue } from './video-pricing.js'
+import { referenceLimitError, videoReferenceLimits, referenceVideoBudget } from './reference-limits.js'
+import { arkCanvasAudio, arkCanvasReferences, isWanMixedVideo, isWanMediaVideo, videoOutputIssue } from './video-pricing.js'
 
 // A generation timeout is not a failed generation. Only definite rejections or
 // terminal failures may advance to another model; GET retries keep the task ID.
@@ -32,7 +32,7 @@ function wanReferenceInput(model, refs = []) {
     return undefined
   }
   const [first, last] = refs
-  const multi = isWanMixedVideo(model)
+  const multi = isWanMediaVideo(model)
   const frames = /^wan2\.7-i2v|^wan2\.2-kf2v/.test(model)
   if (!refs.every(ref => typeof ref.url === 'string' && ref.url && (ref.kind === 'image' ||
       (multi && ['video', 'audio'].includes(ref.kind) && /^https:\/\//i.test(ref.url))))) throw new Error('所选万相型号无法接收当前参考素材。')
@@ -51,8 +51,8 @@ function wanReferenceInput(model, refs = []) {
 // Wan accepts inline images, but audio/video must be fetched by the provider.
 // Keep the actual bytes and measured durations; only exchange the transport URL.
 export async function prepareWanReferences(provider, references, upload) {
-  if(provider?.protocol !== 'newapi-video' || !isWanMixedVideo(provider.model) || !references?.length)return references
-  const issue=referenceLimitError(references)
+  if(provider?.protocol !== 'newapi-video' || !isWanMediaVideo(provider.model) || !references?.length)return references
+  const issue=referenceLimitError(references,{limits:videoReferenceLimits(provider)})
   if(issue)throw Object.assign(new Error(issue),{definiteRejection:true})
   const result=[]
   for(const reference of references) {
@@ -73,10 +73,10 @@ export function makeVideoBody(provider, args, interpolate) {
   const outputIssue=videoOutputIssue(provider,args)
   if(outputIssue)throw Object.assign(new Error(outputIssue),{code:'UNSUPPORTED_RATIO',status:422,definiteRejection:true})
   if (args.referenceMedia) {
-    const error = referenceLimitError(args.referenceMedia)
+    const error = referenceLimitError(args.referenceMedia,{limits:videoReferenceLimits(provider),videoBudget:referenceVideoBudget(provider,args.duration)})
     if (error) throw Object.assign(new Error(error), { status: 400, definiteRejection: true })
   }
-  const wan = provider.protocol === 'newapi-video' && /^wanx?\d/i.test(provider.model)
+  const wan = provider.protocol === 'newapi-video' && (isWanMediaVideo(provider.model) || /^wanx?\d/i.test(provider.model))
   const references = !wan && seedanceReferences(provider, args.referenceMedia)
   if (provider.protocol === 'newapi-video') {
     let size = args.resolution
@@ -98,7 +98,7 @@ export function makeVideoBody(provider, args, interpolate) {
       }
       if (input) metadata.input = input
     }
-    if (/^wanx?\d/i.test(provider.model) && (args.ratio || typeof args.generateAudio === 'boolean')) {
+    if (wan && (args.ratio || typeof args.generateAudio === 'boolean')) {
       if (/^(?:wan2\.[25]-t2v|wanx2\.1-t2v)/i.test(provider.model) && /^480p$/i.test(size) && ['4:3', '3:4'].includes(args.ratio)) {
         throw new Error('这个万相型号的 480p 仅支持 16:9、9:16 和 1:1。')
       }

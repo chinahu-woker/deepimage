@@ -9,7 +9,7 @@ import { materialTag, previewUrl, projectSourceKey } from './material-mention.js
 import { findTurnAnswer, inConversation, trimConversation } from './project-chat.js'
 import { newId } from './ops.js'
 import { creativeSourceRequest } from './creative-source-intent.js'
-import { documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
+import { REFERENCE_SELECTION_LIMITS, documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
 import { DOCUMENT_TYPES, uploadLimit } from './upload-limits.js'
 
 const wordSegmenter = new Intl.Segmenter('zh-CN',{granularity:'word'})
@@ -330,7 +330,7 @@ export async function selectCreativeSources(store,item,search,existing,signal,{m
     const current = [...existing,...selected]
     if (row.kind === 'image' && maxImages !== undefined && current.filter(ref=>ref.kind === 'image').length >= maxImages) continue
     if (selected.filter(ref=>(ref.kind === 'text') === (row.kind === 'text')).length >= (row.kind === 'text' ? 3 : 2) ||
-        documentReferenceError([...current,row]) || referenceLimitError([...current,row],{requireDuration:false,requireVisual:false})) continue
+        documentReferenceError([...current,row]) || referenceLimitError([...current,row],{requireDuration:false,requireVisual:false,limits:REFERENCE_SELECTION_LIMITS})) continue
     if (origin !== 'library' && row.kind !== 'text' && !snapshot && await projectFileRevision(store,row) !== revision) {
       throw failure('项目中的匹配素材已变化，请重新查找。',409)
     }

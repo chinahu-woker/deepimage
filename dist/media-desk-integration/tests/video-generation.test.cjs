@@ -38,9 +38,11 @@ test('画布万相先上传原参考媒体，同步保留时长；停止后不�
     }
     return json({status:'completed',metadata:{url:'https://dashscope-result.oss-cn-beijing.aliyuncs.com/output.mp4'}})
   }
-  const audio=Buffer.from('ID3actual-audio'),image={kind:'image',url:'data:image/png;base64,aW1hZ2U='}
+  const audio=Buffer.alloc(44+16000*2*2)
+  audio.write('RIFF');audio.writeUInt32LE(audio.length-8,4);audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);audio.writeUInt32LE(16000,24);audio.writeUInt32LE(32000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(audio.length-44,40)
+  const image={kind:'image',url:'data:image/png;base64,aW1hZ2U='}
   const args={provider:provider.id,prompt:'live action',duration:5,ratio:'16:9',resolution:'720p',allowFallback:false,
-    referenceMedia:[image,...[1,2].map(()=>({kind:'audio',duration:2,url:'data:audio/mpeg;base64,'+audio.toString('base64')}))],
+    referenceMedia:[image,...[1,2].map(()=>({kind:'audio',duration:2,url:'data:audio/wav;base64,'+audio.toString('base64')}))],
     beforeReferenceUpload:()=>{if(stopped)throw Object.assign(new Error('run stopped'),{code:'RUN_STOPPED'})}}
   let paid=0
   const result=await adapter.generate(args,()=>{},()=>{},undefined,()=>{paid++})

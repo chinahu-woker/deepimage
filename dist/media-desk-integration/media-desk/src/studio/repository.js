@@ -59,9 +59,14 @@ export class StudioRepository {
       CREATE TABLE IF NOT EXISTS studio_native_commands(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,result_json TEXT,error_json TEXT);
       CREATE TABLE IF NOT EXISTS studio_generation_permissions(
         project_id TEXT NOT NULL REFERENCES projects(id),thread_id TEXT NOT NULL,account_id TEXT NOT NULL,
-        grant_id TEXT NOT NULL,PRIMARY KEY(project_id,thread_id,account_id)
+        grant_id TEXT NOT NULL,mode TEXT NOT NULL DEFAULT 'all',PRIMARY KEY(project_id,thread_id,account_id)
       );
     `)
+    workspace.transaction(() => {
+      if (!this.db.prepare('PRAGMA table_info(studio_generation_permissions)').all().some(column=>column.name==='mode')) {
+        this.db.exec("ALTER TABLE studio_generation_permissions ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'")
+      }
+    })
     workspace.trackGraphRevision = projectId => {
       this.db.prepare('INSERT INTO studio_object_revisions VALUES(?,?,1) ON CONFLICT(project_id,target) DO UPDATE SET revision=revision+1').run(projectId,'graph')
     }
@@ -238,14 +243,16 @@ export class StudioRepository {
   }
 
   generationPermissions(projectId,accountId) {
-    return Object.fromEntries(this.db.prepare('SELECT thread_id,grant_id FROM studio_generation_permissions WHERE project_id=? AND account_id=?')
-      .all(projectId,accountId).map(row=>[row.thread_id,row.grant_id]))
+    return Object.fromEntries(this.db.prepare('SELECT thread_id,grant_id,mode FROM studio_generation_permissions WHERE project_id=? AND account_id=?')
+      .all(projectId,accountId).map(row=>[row.thread_id,{id:row.grant_id,mode:row.mode}]))
   }
 
-  setGenerationPermission(projectId,threadId,accountId,enabled) {
-    if(enabled)this.db.prepare('INSERT OR IGNORE INTO studio_generation_permissions VALUES(?,?,?,?)').run(projectId,threadId,accountId,randomUUID())
+  setGenerationPermission(projectId,threadId,accountId,mode) {
+    if (mode!=='ask') this.db.prepare(`INSERT INTO studio_generation_permissions (project_id,thread_id,account_id,grant_id,mode) VALUES (?,?,?,?,?)
+      ON CONFLICT(project_id,thread_id,account_id) DO UPDATE SET mode=excluded.mode, grant_id=excluded.grant_id
+      WHERE studio_generation_permissions.mode<>excluded.mode`).run(projectId,threadId,accountId,randomUUID(),mode)
     else this.db.prepare('DELETE FROM studio_generation_permissions WHERE project_id=? AND thread_id=? AND account_id=?').run(projectId,threadId,accountId)
-    this.event(projectId,'generation.permission',{threadId,enabled})
+    this.event(projectId,'generation.permission',{threadId,mode})
   }
 
   approvalRun(projectId,approvalId) {

@@ -19,7 +19,7 @@ export function SkillPreview({ row, selected, onChoose }) {
 
   return <section className="md-skill-preview" aria-label={t('技能预览')}>
     {cover ? <div className="md-skill-media">{cover.kind === 'video'
-      ? <video src={cover.src} aria-label={t(row.label)} controls playsInline preload="metadata" onError={() => setFailed(true)} />
+      ? <video src={cover.src} poster={cover.poster} aria-label={t(row.label)} controls playsInline preload={cover.poster ? 'none' : 'metadata'} onError={() => setFailed(true)} />
       : <img src={cover.src} alt={t(row.label)} onError={() => setFailed(true)} />}</div>
       : steps.length > 0 && <ol className="md-skill-steps">{steps.map((step,i) => <li key={i}>{step}</li>)}</ol>}
     <div className="md-skill-caption"><strong>{t(row.label)}</strong>{row.description && <p>{t(row.description)}</p>}</div>

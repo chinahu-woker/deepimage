@@ -22,7 +22,7 @@ import { t as Oe } from "./IconFilePlus-D-N_Dik7.js";
 import { n as ke, r as Ae, t as je } from "./IconLoader2-BT7NLweZ.js";
 import { t as Me } from "./IconRefresh-DGl81Bau.js";
 import { t as Ne } from "./IconSearch-BsAErW6j.js";
-import { n as Pe, o as Fe, r as Ie } from "./canvasFile-CWPh2eOl.js";
+import { n as Pe, o as Fe, r as Ie } from "./canvasFile-B8kXwGXR.js";
 import { t as Le } from "./IconX-BUEfb2-A.js";
 import { t as Re } from "./workspaceFiles-CqNRt0Mq.js";
 import { i as ze } from "./clipboard-Cmzi5Q_z.js";
@@ -30,7 +30,7 @@ import "./css-ESOFUFUS.js";
 import "./css-Do1PJCAv.js";
 import "./css-rxw2rI88.js";
 import { a as Be, c as Ve, i as He, n as Ue, o as We, r as Ge, s as Ke } from "./extensions-BEuAYGep.js";
-import { n as qe, r as Je } from "./workspace-CHRxj05D.js";
+import { n as qe, r as Je } from "./workspace-BHe0bYdO.js";
 //#region ../toonflow-integration/node_modules/.bun/@tabler+icons-vue@3.46.0+7ef784a486a7875f/node_modules/@tabler/icons-vue/dist/esm/icons/IconFileSearch.mjs
 var Ye = Ee("outline", "file-search", "FileSearch", [
 	["path", {

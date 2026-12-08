@@ -9,7 +9,7 @@ import { chatKey, findTurnAnswer, inConversation, trimConversation } from '../pr
 import { promptPage } from '../prompt-document.js'
 import { bindStudioAgent, STUDIO_AGENT_GUIDE } from './agent-context.js'
 import { creativeRoleToolNames } from './roles.js'
-import { isCreativeStyleSkill, isProjectCreativeSkill } from './skill-labels.js'
+import { directorSkillId, isCreativeStyleSkill, isProjectCreativeSkill } from './skill-labels.js'
 import { classifyStudioError } from './diagnostics.js'
 import { studioError } from './repository.js'
 import { isReadOnlyCanvasTool } from './canvas-tool-policy.js'
@@ -20,6 +20,7 @@ import { outputIntent, replyOnlyCreativeRequest } from './output-intent.js'
 import { creativeGenre, draftCreativePlan, needsCreativePlan } from './creative-plan-model.js'
 import { creativeMethod } from './skills.js'
 import { selectDirectorWorkflow, directorWorkflowContext, DIRECTOR_ROUTING_GUIDE } from './director-skills.js'
+import { matchSkill } from './skill-library.js'
 import { CREATIVE_SKILL_GUIDANCE } from '../creative-skills.js'
 import { executionBoundary, observeExecutionOutcome, executionOperationKey, reusableToolRead } from './execution-progress.js'
 
@@ -120,6 +121,19 @@ function progressLabel(name,args={}) {
 // Only model configuration/transport comes from the host. Messages, scopes,
 // tool admission, durable round cursors and delivery decisions belong to Studio.
 export function createStudioAgent(ctx, store, studio, queue) {
+  const library=studio.desk?.skillLibrary
+  const workflowContext=async workflow=>{
+    if (!workflow || !library) return directorWorkflowContext(workflow)
+    const entries=await Promise.all(workflow.skillIds.map(async id=>{
+      try {
+        const {content}=await library.document(id)
+        return [id, content.trim().replace(/^---[\s\S]*?\n---\s*/,'').slice(0,3200)]
+      } catch {
+        return [id,(library.entry(id)?.description || '')+'\n技能正文暂未缓存，请根据当前创作目标和本机工具继续。']
+      }
+    }))
+    return directorWorkflowContext(workflow,new Map(entries))
+  }
   const db = studio.repository.db
   db.exec(
     'CREATE TABLE IF NOT EXISTS studio_agent_loops(run_id TEXT NOT NULL REFERENCES studio_runs(id),lane TEXT NOT NULL,state_json TEXT NOT NULL,PRIMARY KEY(run_id,lane))'
@@ -191,14 +205,26 @@ export function createStudioAgent(ctx, store, studio, queue) {
       }
       if(creativePlan)context.creativePlan={planId:creativePlan.id,revision:creativePlan.revision,genre:creativePlan.genre,brief:creativePlan.brief,phase:studio.director.state(creativePlan.id).phase}
       if(!role && studio.director)context.creativeMemory=studio.director.context(projectId,input.threadId || 'main')
-      if(!role && (intent || creativePlan)) {
+      const previousWorkflow=creativePlan && load(input.parentRunId || creativePlan.rootRunId,'main')?.directorWorkflow
+      let directorWorkflow=!role && !input.approvalId
+        ? selectDirectorWorkflow(input.message,{intent,history,input,previousWorkflow,planGenre:creativePlan?.genre}) : null
+      if (library && !role && !input.approvalId && (directorWorkflow || ['video','image','poster','web'].includes(intent?.deliverable) || directorSkillId(input.creativeSkill?.name))) {
+        const entries=await library.catalogue()
+        const requestedKind = intent?.deliverable === 'poster' ? 'image' : intent?.deliverable
+        const genre = directorWorkflow?.nativeGenre
+        const kind = ['video','image','web','audio'].includes(requestedKind) ? requestedKind
+          : ['image','web','audio'].includes(genre) ? genre : genre && 'video'
+        const canMatch = !input.creativeContinuation && !input.assemblyOnly && kind
+        const skillId=canMatch ? matchSkill(entries,input.message,{kind,type:directorWorkflow?.type})[0]?.id : undefined
+        directorWorkflow=selectDirectorWorkflow(input.message,{intent,history,input,previousWorkflow,planGenre:creativePlan?.genre,
+          skillId,lookup:id=>library.entry(id)})
+        signal.throwIfAborted()
+      }
+      if(directorWorkflow)context.directorWorkflow=directorWorkflow
+      else if(!role && (intent || creativePlan)) {
         const genre=creativePlan?.genre || creativeGenre(input.message,intent)
         try {context.method=creativeMethod(genre === 'promo' ? 'promotional' : genre,{limit:6000})} catch {}
       }
-      const previousWorkflow=creativePlan && load(input.parentRunId || creativePlan.rootRunId,'main')?.directorWorkflow
-      const directorWorkflow=!role && !input.approvalId
-        ? selectDirectorWorkflow(input.message,{intent,history,input,previousWorkflow,planGenre:creativePlan?.genre}) : null
-      if(directorWorkflow)context.directorWorkflow=directorWorkflow
       const recent=studio.repository.listRuns(projectId).filter(row=>row.threadId===(input.threadId || 'main') && row.id!==runId).slice(0,8).flatMap(row=>(row.result?.receipts || []).filter(ref=>ref.kind==='workspace')).slice(0,24)
       context.recentArtifacts=recent
       const preload=intent?.deliverable || input.resourceReferences?.[0]?.kind
@@ -206,7 +232,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
         invocations:intentInvocations,
         intent,
         directorWorkflow,
-        directorSkillContext:directorWorkflowContext(directorWorkflow),
+        directorSkillContext:await workflowContext(directorWorkflow),
         toolGroups:input.recoveryApprovalId || input.generationRecovery ? ['canvas','generation'] : preload ? (intent && ['image','video','audio'].includes(preload)?['canvas','generation','editing',...(creativePlan?['reference']:[])]:['canvas','editing']) : creativePlan ? ['canvas','editing','reference'] : [],
         round: 0,
         next: 0,
@@ -303,7 +329,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
       })
       if(name==='studio_skill' && args.action==='route' && !result.isError) {
         state.directorWorkflow=result.value.workflow
-        state.directorSkillContext=directorWorkflowContext(state.directorWorkflow)
+        state.directorSkillContext=await workflowContext(state.directorWorkflow)
         system=baseSystem+'\n'+state.directorSkillContext
         save(runId,lane,state)
       }
@@ -400,7 +426,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
             const deferredNote = deferredCount
               ? '（另有 ' + deferredCount + ' 项下游关联节点将在前置素材生成完成后按本对话的权限处理）'
               : ''
-            const submitted=automatic?.started ? '已按本对话的「全部允许」权限启动 '+automatic.started+' 项生成。' : ''
+            const submitted=automatic?.started ? '已按本对话的权限自动提交 '+automatic.started+' 项生成。' : ''
             if(!waiting.length)return finish(submitted || '本轮生成尚未提交。',submitted ? 'awaiting_generation' : 'needs_attention',issues)
             return finish(
               submitted+'已准备 ' + waiting.length + ' 项收费操作，可在对话中确认。' + deferredNote,
@@ -663,7 +689,7 @@ export function createStudioAgent(ctx, store, studio, queue) {
       skill?.kind === 'style'
         ? stored.styles?.some((row) => row.id === skill.name && isCreativeStyleSkill(row))
         : isProjectCreativeSkill(skill)
-    const system = STUDIO_AGENT_GUIDE + (eligible && skill?.body ? '\n本轮选用的创作技能：\n' + skill.body : '')
+    const system = STUDIO_AGENT_GUIDE + (eligible && skill?.body && !(library && directorSkillId(skill.name)) ? '\n本轮选用的创作技能：\n' + skill.body : '')
     const result = await studio.runtime.run(
       projectId,
       { ...fields, projectId, threadId, turnId: id, signal },

@@ -37,14 +37,16 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
   app.provide('canvasOverlayTarget',element)
   app.provide('studioPositionNodeTools',positionNodeTools.bind(undefined,element))
   app.provide('studioAddToContent',async (nodeId:string)=>{
-    if(!panel.value?.canvasId || !options.onAddToContent)throw new Error('画布尚未连接，请稍后再试。')
+    const canvasId=panel.value?.canvasId
+    if(!canvasId || !options.onAddToContent)throw new Error('画布尚未连接，请稍后再试。')
     await panel.value.flushSave()
-    await options.onAddToContent({canvasId:panel.value.canvasId,nodeId})
+    await options.onAddToContent({canvasId,nodeId})
   })
   app.provide('studioAddToDraft',async (nodeId:string)=>{
-    if(!panel.value?.canvasId || !options.onAddToDraft)throw new Error('画布尚未连接，请稍后再试。')
+    const canvasId=panel.value?.canvasId
+    if(!canvasId || !options.onAddToDraft)throw new Error('画布尚未连接，请稍后再试。')
     await panel.value.flushSave()
-    await options.onAddToDraft({canvasId:panel.value.canvasId,nodeId})
+    await options.onAddToDraft({canvasId,nodeId})
   })
   app.provide('studioMeasureWeb',async (html:string,fallback:{width:number;height:number})=>{
     const {webViewport}=await import('../src/studio/web-viewport.js')
@@ -76,6 +78,7 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
     throw error
   }
   const state=() => ({directory:options.directory,canvasId:panel.value?.canvasId || '',ready:Boolean(panel.value?.canvasReady),active:active.value,panel:'canvas'})
+  let disposing:Promise<void> | undefined
   const stopState=watch(() => [panel.value?.canvasId,panel.value?.canvasReady,active.value], () => options.onState?.(state()),{flush:'post'})
   const pulse=window.setInterval(() => options.onState?.(state()),90000)
   const onSpotlightMove=(event:PointerEvent) => {
@@ -102,12 +105,21 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
     },
     async call(name:string,args:Record<string,unknown> = {},canvasId?:string,signal:AbortSignal = new AbortController().signal) {
       signal.throwIfAborted()
+      if (canvasId && panel.value?.canvasId !== canvasId)throw new Error('CANVAS_CHANGED: 本轮绑定的画布已切换。')
       if (name === 'studio:flush') {await panel.value?.flushSave();await panel.value?.flushGroupEditor();return {saved:true}}
-      if (name === 'studio:reload') {if(!args.discardPending)await panel.value?.flushSave();return {reload:true,discardPending:Boolean(args.discardPending),canvasId:panel.value?.canvasId}}
+      if (name === 'studio:reload') {
+        const host=panel.value
+        const original=host?.canvasId
+        if (!host || !original || canvasId && original !== canvasId) throw new Error('CANVAS_CHANGED: 原画布尚未连接。')
+        if(!args.discardPending){await host.flushGroupEditor();await host.flushSave()}
+        signal.throwIfAborted()
+        if(panel.value?.canvasId !== original)throw new Error('CANVAS_CHANGED: 保存期间画布已切换。')
+        return {reload:true,canvasId:original}
+      }
       if (!panel.value?.canvasReady) {
         for (let tries=0;tries<200 && !panel.value?.canvasReady;tries++) {signal.throwIfAborted();await new Promise(resolve => setTimeout(resolve,50))}
       }
-      if (canvasId && panel.value?.canvasId !== canvasId) await panel.value?.activateCanvas(canvasId,signal)
+      if (canvasId && panel.value?.canvasId !== canvasId)throw new Error('CANVAS_CHANGED: 本轮绑定的画布已切换。')
       signal.throwIfAborted()
       const context=panel.value?.getCanvasContext()
       if (!context) throw new Error('画布尚未就绪。')
@@ -219,6 +231,22 @@ export async function mountCanvas(element:HTMLElement,options:MountOptions) {
       if(isReadOnlyCanvasTool(name,args))return {...result,revision:(panel.value as any).studioRead().revision}
       return result
     },
-    async dispose(flush=true) {element.removeEventListener('pointermove', onSpotlightMove);window.clearInterval(pulse);if(importDestinations.get(options.directory)===importDestination)importDestinations.delete(options.directory);stopVisible();stopState();try {if(flush)await panel.value?.flushSave();else panel.value?.cancelSave()} finally {app.unmount();if(current === options) current=undefined}},
+    dispose(flush=true) {
+      disposing ??= (async()=>{
+        element.removeEventListener('pointermove',onSpotlightMove)
+        window.clearInterval(pulse)
+        if(importDestinations.get(options.directory)===importDestination)importDestinations.delete(options.directory)
+        stopVisible()
+        stopState()
+        try {
+          if(flush)await panel.value?.flushSave()
+          else panel.value?.cancelSave()
+          await nextTick()
+        } finally {
+          try {app.unmount()} finally {if(current === options)current=undefined}
+        }
+      })()
+      return disposing
+    },
   }
 }

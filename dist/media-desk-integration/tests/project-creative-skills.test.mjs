@@ -14,13 +14,16 @@ import {WorkspaceStore} from '../media-desk/src/db/workspace-store.js'
 import {StudioRepository} from '../media-desk/src/studio/repository.js'
 import {StudioCanvasFiles} from '../media-desk/src/studio/canvas-files.js'
 import {ProjectTurnQueue} from '../media-desk/src/project-turn-queue.js'
+import {createServer} from 'node:http'
+import {SkillLibrary} from '../media-desk/src/studio/skill-library.js'
+import {readSkillCatalogue,mergeSkillChoices} from '../media-desk/client/skill-catalogue.js'
 
 const done={type:'finish',reason:{kind:'stop'}}
 const call=(name,args)=>[{type:'block-end',index:0,block:{type:'tool-call',id:randomUUID(),name,arguments:JSON.stringify(args)}},{type:'finish',reason:{kind:'tool-calls'}}]
 
 // Exercise the shipped HTTP adapter and real Studio Agent, not the removed
 // v1 JSON-action planner. All fixture writers share the host's SQLite state.
-async function fixture(t) {
+async function fixture(t,{skillLibrary}={}) {
   const home=await mkdtemp(join(tmpdir(),'project-chat-v2-')),before=process.env.DSH_HOME,cleanup=[]
   process.env.DSH_HOME=home
   const store=new Store(),workspace=new WorkspaceStore(store.root)
@@ -31,7 +34,8 @@ async function fixture(t) {
   const registry={list:async()=>[builtin],get:async name=>name===builtin.name?builtin:undefined}
   const services={
     skills:registry,
-    attachments:{saveFileStream:async({data,name})=>{for await(const _ of data){}return {attachmentId:name}}},
+    attachments:{saveImages:async images=>images.map((_,index)=>({attachmentId:'image-'+index})),
+      saveFileStream:async({data,name})=>{for await(const _ of data){}return {attachmentId:name}}},
     connection:{requestRejection(){},admit:({headers})=>({peer:{principal:{kind:headers['test-principal'] || 'owner'}}})},
     settings:{describe:()=>[{ns:'llm-pi-ai',value:{providers:{fixture:{models:[{id:'fixture'},{id:'alternate'}]}}}}]},
     agentDefaultModel:{currentSelection:()=>({provider:'fixture',model:'fixture'})},
@@ -47,7 +51,7 @@ async function fixture(t) {
     webServer:{register(route){handle=route.handler}}}
   const videoAdapter={listCanvas:async()=>[{id:'relay-preview',label:'联调视频模型',mode:['text'],videoRatios:['16:9'],durationResolutionMap:[{duration:[3,4,5],resolution:['720p']}]}],
     estimate:async()=>({price:'¥0.20'}),generate:async()=>{mediaRequests.push('video');throw new Error('测试不应提交真实生成')}}
-  MediaDesk.apply(ctx,{videoAdapter,imageAdapter:{list:async()=>[{id:'chosen-image',label:'图片模型'}]},audioAdapter:{list:async()=>[{id:'chosen-audio',label:'音频模型'}]}})
+  MediaDesk.apply(ctx,{skillLibrary,videoAdapter,imageAdapter:{list:async()=>[{id:'chosen-image',label:'图片模型'}]},audioAdapter:{list:async()=>[{id:'chosen-audio',label:'音频模型'}]}})
   const request=async(path,data,principal='owner',local=true)=>{
     const raw=Buffer.isBuffer(data),req=Readable.from(data===undefined?[]:[raw?data:Buffer.from(JSON.stringify(data))])
     Object.assign(req,{url:'/media-desk/'+path,method:data===undefined?'GET':'POST',headers:{'test-principal':principal,...(raw&&{'content-type':'text/plain'})}})
@@ -62,8 +66,57 @@ async function fixture(t) {
     if(before===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=before
     await rm(home,{recursive:true,force:true})
   })
-  return {home,store,workspace,repository:new StudioRepository(workspace),files:new StudioCanvasFiles(workspace,store),request,send,scripts,modelRequests,mediaRequests,registry}
+  return {home,store,workspace,repository:new StudioRepository(workspace),files:new StudioCanvasFiles(workspace,store),request,send,scripts,modelRequests,mediaRequests,registry,handle}
 }
+
+test('catalogue streams local skills before remote completion, preserves them on failure and retries without duplicates',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'catalogue-stream-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  let finish,requests=0
+  const started=[Promise.withResolvers(),Promise.withResolvers()]
+  const library=new SkillLibrary(root,{fetchImpl:()=>{started[requests++]?.resolve();return new Promise(resolve=>{finish=resolve})}})
+  const {handle,mediaRequests}=await fixture(t,{skillLibrary:library})
+  const server=createServer((req,res)=>handle(req,res).catch(()=>{res.statusCode=500;res.end()}))
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve))})
+  const url='http://127.0.0.1:'+server.address().port+'/media-desk/project/creative-skills'
+  const headers={Accept:'application/x-ndjson'}
+  let rows=[],initial
+  const firstBatch=new Promise(resolve=>{initial=resolve})
+  const reading=readSkillCatalogue(await fetch(url,{headers}),batch=>{rows=mergeSkillChoices(rows,batch);initial()})
+  await firstBatch
+  assert.ok(rows.length>0,'local skills must appear while the remote request is still pending')
+  await started[0].promise
+  finish(new Response('unavailable',{status:503}))
+  const failed=await reading
+  assert.match(failed.error,/重试/)
+  const oldIds=rows.map(row=>row.id)
+  let retryBatch
+  const retryStarted=new Promise(resolve=>{retryBatch=resolve})
+  const retry=readSkillCatalogue(await fetch(url+'?refresh=1',{headers}),batch=>{rows=mergeSkillChoices(rows,batch);retryBatch()})
+  await retryStarted
+  // Retry bypasses the failure cooldown and still displays the previous rows.
+  await started[1].promise
+  assert.ok(oldIds.every(id=>rows.some(row=>row.id===id)))
+  finish(Response.json({schema:1,skills:[{id:'stream-product',label:'产品展示测试',category:'showcase',
+    documents:[{path:'SKILL.md',sha256:'a'.repeat(64),type:'text/markdown',bytes:10}]}]}))
+  const result=await retry
+  assert.equal(result.error,null)
+  assert.ok(rows.some(row=>row.category==='showcase' && row.label==='产品展示测试'))
+  assert.equal(new Set(rows.map(row=>row.id)).size,rows.length)
+  assert.deepEqual(new Set(rows.map(row=>row.id)),new Set(result.ids))
+  assert.deepEqual(mediaRequests,[],'catalogue loading must not submit generation work')
+  const denied=await fetch(url,{headers:{...headers,'test-principal':'guest'}})
+  assert.equal(denied.status,403)
+})
+
+test('interrupted catalogue streams retain received results but never report a successful empty catalogue',async()=>{
+  const event={choices:[{id:'cached',source:'varg',label:'已有技能'}]}
+  const response=new Response(JSON.stringify(event)+'\n',{headers:{'content-type':'application/x-ndjson'}})
+  let rows=[]
+  await assert.rejects(readSkillCatalogue(response,batch=>{rows=mergeSkillChoices(rows,batch)}),/中断/)
+  assert.equal(rows[0].id,'cached')
+})
 
 test('the unified input keeps questions and notes separate from typed project and skill requests', () => {
   for (const message of ['接下来有什么排期？', '记下这个灵感：仿拍咖啡视频', '如何参考这个视频仿片？', '生成视频要多少钱？']) {
@@ -184,7 +237,7 @@ test('mixed output requirements survive the legacy chat adapter and become one v
 
 async function selectedFixture(t,f) {
   const canvasId='画布1.json',nodeId='scene'
-  await f.files.write('project-a','assets/original.png',Buffer.from('original-image'))
+  await f.files.write('project-a','assets/original.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+VMhEAAAAASUVORK5CYII=','base64'))
   const graph={toonflowCanvas:true,nodes:[{id:nodeId,type:'remote-imageGenerationNode',data:{label:'蓝色背景',outputs:{image:{dataType:'IMAGE',value:{url:'assets/original.png'}}}}}],edges:[]}
   await f.files.write('project-a',canvasId,JSON.stringify(graph))
   t.mock.method(Toonflow.prototype,'canvasTarget',async()=>{throw Object.assign(new Error('画布未连接'),{code:'CANVAS_UNAVAILABLE'})})
@@ -219,6 +272,37 @@ test('selected media order and explicit empty material selection survive admissi
   const input=f.repository.listRuns('project-a')[0].input
   assert.deepEqual(input.materials,[])
   assert.deepEqual(input.resourceReferences.map(ref=>ref.nodeId),['scene','second'])
+  assert.deepEqual(f.mediaRequests,[])
+})
+
+test('the current canvas picker and explicit canvas selection send actual audio as a fixed attachment',async t=>{
+  const f=await fixture(t)
+  await selectedFixture(t,f)
+  const canvasId='项目文件夹/音频画布.json'
+  const asset='assets/track.wav',other='assets/other.wav'
+  await f.files.write('project-a',asset,Buffer.from('selected audio bytes'))
+  await f.files.write('project-a',other,Buffer.from('other canvas bytes'))
+  const graph=path=>({toonflowCanvas:true,nodes:[{id:'audio',type:'remote-audioNode',
+    data:{label:'选中音轨',outputs:{audio:{dataType:'AUDIO',value:{url:path}}}}}],edges:[]})
+  await f.files.write('project-a',canvasId,JSON.stringify(graph(asset)))
+  await f.files.write('project-a','另一块画布.json',JSON.stringify(graph(other)))
+  const picked=await f.request('project/materials?'+new URLSearchParams({id:'project-a',scope:'canvas-references',canvasId}))
+  assert.equal(picked.status,200)
+  assert.deepEqual(picked.body.materials.map(row=>[row.canvasId,row.kind]),[[canvasId,'audio']])
+  const stale=await f.send('@画布选区 参考选中的音轨。',{canvasId,selectedNodeIds:['audio'],
+    selectedMediaOutputs:[{nodeId:'audio',outputs:[{id:'audio',dataType:'AUDIO',path:other}]}],materialIds:[]})
+  assert.equal(stale.status,400,JSON.stringify(stale.body))
+  assert.match(stale.body.error,/切换了版本/)
+  const selected=await f.send('@画布选区 请确认这条音轨的用途。',{canvasId,selectedNodeIds:['audio'],materialIds:[]})
+  assert.equal(selected.status,200,JSON.stringify(selected.body))
+  const input=f.repository.listRuns('project-a')[0].input
+  assert.equal(input.resourceReferences[0].nodeId,'audio')
+  assert.equal(input.materials[0].kind,'audio')
+  assert.equal(await readFile(join(f.store.filesDir,input.materials[0].src.split('/').at(-1)),'utf8'),'selected audio bytes')
+  assert.ok(f.modelRequests.at(-1).messages.some(row=>row.content?.some?.(block=>block.type==='file')))
+  const attachment=await f.send('请根据随消息发送的音轨撰写声音说明。',{canvasId,materialIds:[picked.body.materials[0].id]})
+  assert.equal(attachment.status,200,JSON.stringify(attachment.body))
+  assert.ok(f.modelRequests.at(-1).messages.some(row=>row.content?.some?.(block=>block.type==='file')))
   assert.deepEqual(f.mediaRequests,[])
 })
 

@@ -76,9 +76,9 @@ export function useStudioProject(projectId,foreground) {
       setDecisions(value=>({...value,...Object.fromEntries(approvals.map((row,index)=>[row.id,{approval:actual[index]?.approval || row,busy:false,error:error.message}]))}))
     }finally{ids.forEach(id=>pending.current.delete(id))}
   }
-  async function setGenerationPermission(threadId,enabled) {
+  async function setGenerationPermission(threadId,mode) {
     const accountId=snapshot?.project?.generationPermissionAccount
-    try {await request(`v2/projects/${encodeURIComponent(projectId)}/generation-permission`,{threadId,enabled,accountId})}
+    try {await request(`v2/projects/${encodeURIComponent(projectId)}/generation-permission`,{threadId,mode,accountId})}
     finally {await refresh().catch(()=>{})}
   }
   return {decideBatch,project:snapshot?.projectId === projectId ? snapshot.project : null,refresh,decide,decisions,setGenerationPermission}

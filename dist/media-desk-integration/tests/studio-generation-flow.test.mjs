@@ -268,7 +268,7 @@ test('settling an uncertain batch queues one internal recovery turn without anot
   assert.equal(service.repository.approval('P',first.approval.id).status,'unknown')
 })
 
-test('allowing all generation is scoped, revocable, and leaves uncertain replacement fees for manual confirmation',async t=>{
+test('fully allowing generation is scoped, revocable, and leaves uncertain replacement fees for manual confirmation',async t=>{
   const f=await fixture(t),{service,desk,workspace}=f
   const [first,second]=await prepareImages(f,'allowed')
   const repo=service.repository
@@ -283,10 +283,10 @@ test('allowing all generation is scoped, revocable, and leaves uncertain replace
     throw Object.assign(new Error('fixture completed at the dispatch boundary'),{definiteRejection:true})
   }
   assert.equal((await service.autoApproveGenerations('P','allowed')).started,0)
-  repo.setGenerationPermission('P','other','1',true)
-  repo.setGenerationPermission('P','main','2',true)
+  repo.setGenerationPermission('P','other','1','all')
+  repo.setGenerationPermission('P','main','2','all')
   assert.equal((await service.autoApproveGenerations('P','allowed')).started,0)
-  repo.setGenerationPermission('P','main','1',true)
+  repo.setGenerationPermission('P','main','1','all')
   repo.enqueueOpening('P',{turnId:'following-ordinary-message',message:'下一项独立任务'})
   assert.equal(service.canAutoContinue({projectId:'P',continuationRootId:'allowed'}),false)
   service.runtime.active.set('allowed',{})
@@ -296,11 +296,10 @@ test('allowing all generation is scoped, revocable, and leaves uncertain replace
     await firstStarted.promise
     assert.equal(repo.approval('P',uncertain.id).status,'pending')
     assert.equal(repo.approval('P',analysis.id).status,'pending')
-    const grant=repo.generationPermissions('P','1').main
-    repo.setGenerationPermission('P','main','1',false)
-    repo.setGenerationPermission('P','main','1',true)
-    assert.notEqual(repo.generationPermissions('P','1').main,grant)
-    repo.setGenerationPermission('P','main','1',false)
+    const grant=repo.generationPermissions('P','1').main.id
+    repo.setGenerationPermission('P','main','1','assist')
+    assert.notEqual(repo.generationPermissions('P','1').main.id,grant)
+    repo.setGenerationPermission('P','main','1','ask')
   } finally {service.runtime.active.delete('allowed');releaseFirst.resolve()}
   await Promise.allSettled([...service.generations.values()])
   assert.deepEqual(requests,['one'])
@@ -312,6 +311,35 @@ test('allowing all generation is scoped, revocable, and leaves uncertain replace
   await Promise.allSettled([...service.generations.values()])
   assert.deepEqual(requests,['one','two'])
   assert.equal(workspace.listJobs('P').length,2)
+})
+
+test('assisted approval submits only generation with a usable estimate',async t=>{
+  const {service,workspace,provider,desk}=await fixture(t)
+  const repo=service.repository
+  const runId='assist'
+  repo.createRun('P',{turnId:runId,message:'生成两段视频'})
+  let quotes=0
+  desk.video.adapter.estimate=async()=>++quotes===1
+    ? {price:'约 ¥1.00',cost:{unit:'cny',low:1_000_000,high:1_000_000}}
+    : {price:'暂无费用估算'}
+  const inputs={projectId:'P',runId,modelId:provider.id,canvasId:'film.json'}
+  const quoted=await service.generate('P',{...inputs,nodeId:'one'})
+  const unquoted=await service.generate('P',{...inputs,nodeId:'two'})
+  const submitted=[]
+  service.performGeneration=async(projectId,job)=>{
+    await service.beforeGenerationRequest(job)
+    submitted.push(job.request.approvalId)
+    workspace.updateJob(job.id,{status:'completed'})
+    repo.settleApproval(projectId,job.request.approvalId,{jobId:job.id})
+  }
+  repo.setGenerationPermission('P','main','1','assist')
+  service.runtime.active.set(runId,{})
+  try {
+    assert.deepEqual(await service.autoApproveGenerations('P',runId),{started:1,errors:[]})
+    await Promise.allSettled([...service.generations.values()])
+  } finally {service.runtime.active.delete(runId)}
+  assert.deepEqual(submitted,[quoted.id])
+  assert.equal(repo.approval('P',unquoted.id).status,'pending')
 })
 
 test('recovery submits a durably queued image only once and revalidates the original references',async t=>{
@@ -351,8 +379,8 @@ test('native audio and video references carry measured durations to the provider
   const {service,workspace,root,desk,provider}=await fixture(t),exec=promisify(execFile)
   await prepareMediaTools()
   const audio=join(root,'reference.mp3'),video=join(root,'reference.mp4')
-  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.4',audio],{env:openFilmEnv()})
-  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=64x96:r=5','-t','0.4','-c:v','libx264',video],{env:openFilmEnv()})
+  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','sine=frequency=440:duration=2',audio],{env:openFilmEnv()})
+  await exec(ffmpegPath,['-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=64x96:r=5','-t','2','-c:v','libx264',video],{env:openFilmEnv()})
   const media=new Map([['ref.mp3',await readFile(audio)],['ref.mp4',await readFile(video)]])
   service.canvasFiles={read:async(_id,path)=>({body:media.get(path)})}
   let captured
@@ -373,7 +401,7 @@ test('native audio and video references carry measured durations to the provider
   assert.deepEqual(uploads.map(row=>row.body),[media.get('ref.mp4'),media.get('ref.mp3')])
   assert.ok(references.every(row=>row.url.startsWith('https://') && row.duration>0))
   assert.deepEqual(captured.referenceMedia.map(row=>row.kind),['video','audio'])
-  assert.ok(captured.referenceMedia.every(row=>row.duration>0 && row.duration<1))
+  assert.ok(captured.referenceMedia.every(row=>row.duration>=2 && row.duration<2.2))
   assert.ok(captured.referenceMedia.every(row=>row.url.startsWith('data:')))
   assert.equal(workspace.getJob(job.id).request.dispatchStarted,undefined)
 })

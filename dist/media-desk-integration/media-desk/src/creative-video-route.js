@@ -1,6 +1,7 @@
+import { referenceLimitError, videoReferenceLimits, referenceVideoBudget } from '../../src/reference-limits.js'
 import { validateInputs, workflowQuote } from '../../src/comfyui.js'
 import { VIDEO_PROMPT_LIMIT } from '../../src/h3-video-prompt.js'
-import { isWanMixedVideo } from '../../src/video-pricing.js'
+import { isWanMixedVideo, isWanMediaVideo } from '../../src/video-pricing.js'
 import { bindTurnMaterials } from './workflow-materials.js'
 import { videoResolutionPixels } from './creative-quality.js'
 import { namedShots } from './storyboard-editor.js'
@@ -162,16 +163,18 @@ export function matchVideoRoute(model, { duration, ratio, resolution, nativeMode
   if (required?.hasAudio && model.audio !== 'optional') return incompatible('该模型无法确认支持内嵌音频。')
   const quality = resolution && resolution !== 'default' && (!tiers || availableResolutions.includes(resolution))
     ? resolution : availableResolutions[0]
+  const issue = referenceLimitError([...refs,...visualAssets.map(row=>({...row,kind:'image'}))],{limits:videoReferenceLimits(model),requireDuration:false,allowVideoTrim:true,videoBudget:referenceVideoBudget(model,duration)})
+  if (issue) return incompatible(issue)
   const counts = {image:visualAssets.length,video:0,audio:0}
   for (const ref of refs) counts[ref.kind]++
   if (refs.some(ref => ref.url && ref.kind !== 'video')) return incompatible('当前视频接口需要使用本地参考图片和音频。')
   if (refs.some(ref => ref.kind === 'video' && !ref.url && ref.mimeType !== 'video/mp4' && !ref.publicSource)) {
     return incompatible('该视频接口需要 MP4 文件或公开视频直链。')
   }
-  if (isWanMixedVideo(model.model || model.label || model.id)) {
-    if (counts.video && duration >= 30) return incompatible('万相 3.0 的参考视频和输出视频合计最多 30 秒。')
+  if (isWanMediaVideo(model.model || model.label || model.id)) {
+    if (isWanMixedVideo(model.model || model.label || model.id) && counts.video && duration >= 30) return incompatible('万相 3.0 的参考视频和输出视频合计最多 30 秒。')
     if (refs.some(ref => ref.kind === 'audio' && !['audio/wav','audio/mpeg'].includes(ref.mimeType))) {
-      return incompatible('万相 3.0 的参考音频需要 WAV 或 MP3。')
+      return incompatible('当前模型的参考音频需要 WAV 或 MP3。')
     }
   }
   const modes = model.mode?.length ? model.mode : ['text']

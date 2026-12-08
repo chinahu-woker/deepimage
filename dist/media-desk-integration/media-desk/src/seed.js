@@ -2,7 +2,7 @@ import { syncDramaAssets } from './drama-assets.js'
 // 首次打开时的示例数据。全部带 sample 标记，界面上有一键清空入口。
 import { currentLang, normalizeLang } from './i18n.js'
 import { linkProjectTurn } from './project-chat.js'
-import { PRESET_VERSION, migratePresets, presetText, seedPresets } from './style-presets.js'
+import { PRESET_VERSION, migratePresets, presetText } from './style-presets.js'
 
 const A = name => `media-desk/assets/${name}`
 
@@ -242,7 +242,7 @@ export function buildSeed(now, lang = currentLang()) {
     skills: SKILLS.map(([name, rule, evidence, status, confidence], index) => ({ id: `seed_s_${index + 1}`, name, rule, source: '示例', evidence, status, confidence, sample: true })),
     accounts: ACCOUNTS.map(([platform, handle, followers], index) => ({ id: `seed_ac_${index + 1}`, platform, handle, followers, url: null, sample: true })),
     metrics,
-    styles: seedPresets(),
+    styles: [],
     presetVersion: PRESET_VERSION,
     activeStyleId: null,
     chat: [],

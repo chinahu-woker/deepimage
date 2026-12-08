@@ -2,28 +2,6 @@ import React from 'react'
 import { t } from '../i18n.js'
 import { approvalDisplay,approvalState } from '../../src/studio/approval-display.js'
 
-export function GenerationPermission({enabled,ready,onChange}) {
-  const [open,setOpen]=React.useState(false)
-  const [busy,setBusy]=React.useState(false)
-  const [error,setError]=React.useState('')
-  return <div className="md-generation-permission">
-    <button type="button" className="md-btn is-small" aria-expanded={open} onClick={()=>{setOpen(!open);setError('')}} disabled={!ready}>
-      {t(enabled ? '全部允许' : '逐项确认')}
-    </button>
-    {open && <div className="md-generation-permission-options">
-      <strong>{t('本对话的生成权限')}</strong>
-      <p>{t('开启后，本对话的图片、视频和音频可自动提交，并按当前账号计费。原请求结果未知时，重新生成仍需确认。')}</p>
-      {error && <p className="md-msg-error" role="alert">{error}</p>}
-      <button type="button" className="md-btn is-small" disabled={busy} onClick={async()=>{
-        setBusy(true)
-        try {await onChange(!enabled);setOpen(false)}
-        catch(error) {setError(error.message)}
-        finally {setBusy(false)}
-      }}>{t(enabled ? '切换为逐项确认' : '开启全部允许')}</button>
-    </div>}
-  </div>
-}
-
 function RecoverGeneration({approval,title,onRecover}) {
   const [busy,setBusy]=React.useState(false)
   return <button type="button" className="md-btn is-quiet" disabled={busy} onClick={async()=>{

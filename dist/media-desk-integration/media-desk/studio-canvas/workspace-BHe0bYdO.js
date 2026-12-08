@@ -1,5 +1,5 @@
 import { i as e, n as t, t as n } from "./rolldown-runtime-DArdT4gl.js";
-import { a as r, i, n as a, r as o, t as s } from "./canvasHost-_U8gl44_.js";
+import { a as r, i, n as a, r as o, t as s } from "./canvasHost-CWBoVKKt.js";
 import { $ as c, $n as l, An as u, B as d, Bn as f, Cn as p, Ct as m, D as h, Dn as g, E as _, En as v, Fn as y, Ft as b, Gn as x, H as S, Hn as C, Ht as w, J as T, Jn as E, L as D, Lt as O, Mn as k, Nt as A, O as j, On as M, Pn as N, Pt as P, Rn as F, St as I, Tn as ee, Ut as te, Vt as ne, Wn as re, Yt as ie, Z as L, _ as R, _n as ae, an as oe, at as se, b as z, bn as ce, bt as le, cn as ue, ct as de, d as fe, et as pe, fn as me, ft as he, g as B, gn as ge, gt as _e, h as ve, in as ye, ir as be, it as xe, jn as Se, jt as Ce, k as V, mt as H, nr as we, nt as Te, o as Ee, ot as De, pn as Oe, pt as ke, qt as U, r as Ae, rr as W, rt as je, s as Me, st as Ne, tr as Pe, tt as Fe, u as Ie, un as Le, v as G, vn as K, w as Re, wn as ze, wt as Be, xn as Ve, xt as q, y as J, yn as He, z as Ue, zn as We } from "./runtime-core.esm-bundler-BCpYRq0v.js";
 import { C as Ge, S as Ke, _ as qe, f as Je, i as Ye, n as Xe, t as Ze, w as Qe, x as $e, y as et } from "./runtime-dom.esm-bundler-DJlltg8e.js";
 import { _ as tt, c as nt, d as rt, g as it, h as at, i as ot, l as st, o as ct, s as lt, t as ut, u as dt } from "./IconBox-BJhf5ShG.js";
@@ -61,7 +61,7 @@ import { t as Cr } from "./IconSettings-DmFvtZTF.js";
 import { t as wr } from "./IconTrash-Bd1-ypCL.js";
 import { n as Tr } from "./saveFile-LVKSDkCJ.js";
 import { t as Er } from "./IconUsersGroup-C0q-Hg9L.js";
-import { o as Dr } from "./canvasFile-CWPh2eOl.js";
+import { o as Dr } from "./canvasFile-B8kXwGXR.js";
 import { t as Or } from "./IconX-BUEfb2-A.js";
 import { _ as kr, a as Ar, c as jr, d as Mr, f as Nr, g as Pr, i as Fr, l as Ir, m as Lr, n as Rr, o as zr, r as Br, t as Vr, u as Hr } from "./schemas-UNls66sV.js";
 import { r as Ur } from "./appearance-CNsKHgvp.js";
@@ -77,7 +77,7 @@ import "./css-BH885wfS.js";
 import "./css-DUXISzZK.js";
 import "./css-rxw2rI88.js";
 import { a as Jr } from "./vue-router-CFM0QlYf.js";
-import { t as Yr } from "./anonymousData-CbR4dxgT.js";
+import { t as Yr } from "./anonymousData-IpRrahxw.js";
 import { t as Xr } from "./messageMarkdown-D4cNS2jR.js";
 import "./css-B80fYN2F.js";
 import { r as Zr } from "./notification-DLJZs9bJ.js";
@@ -156589,7 +156589,7 @@ var UIt = {
 }), [["__scopeId", "data-v-ae1ba22a"]]), uLt = ["inert"], dLt = { class: "workspaceTools" }, fLt = { class: "panelOption" }, pLt = { class: "bottomTools" }, mLt = ["aria-label"], hLt = { class: "toolTrigger" }, gLt = { class: "helpMenu" }, _Lt = { class: "contactContent" }, vLt = { class: "contactTip" }, yLt = /*@__PURE__*/ V({
 	__name: "index",
 	setup(e) {
-		let t = j(() => import("./document-D6uf8yVH.js")), n = K("canvas"), r = K("move"), i, a = [
+		let t = j(() => import("./document-D3Tjbv61.js")), n = K("canvas"), r = K("move"), i, a = [
 			"mousedown",
 			"mouseup",
 			"auxclick"

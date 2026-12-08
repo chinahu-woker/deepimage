@@ -6,6 +6,8 @@ export class StudioCanvasChannel {
   connect(projectId,id,state = {}) {
     const old=this.clients.get(id)
     if (old && old.projectId !== projectId) throw studioError('CANVAS_SCOPE','画布连接属于另一项目。',403)
+    if (old?.state.sequence !== undefined &&
+      (!Number.isSafeInteger(state?.sequence) || state.sequence < old.state.sequence)) return old
     const client={...old,id,projectId,state:{...old?.state,...state},seen:Date.now()}
     this.clients.set(id,client)
     return client
@@ -18,15 +20,16 @@ export class StudioCanvasChannel {
   client(projectId,id,canvasId) {
     const pinned=id && this.clients.get(id)
     const live=row => row.projectId === projectId && row.state.active !== false && Date.now()-row.seen <= 300000
-    if (pinned && live(pinned)) {
-      if (canvasId && pinned.state.canvasId !== canvasId) throw studioError('CANVAS_CHANGED','画布已切换，请在目标画布重新发送操作。',409)
-      return pinned
-    }
-    // A reload replaces the tab connection. Recover only the exact saved canvas.
+    const ready=row=>live(row) && row.state.ready !== false && Boolean(row.state.canvasId)
+    if (pinned && ready(pinned) && (!canvasId || pinned.state.canvasId === canvasId)) return pinned
+    // Recover only the exact saved project and canvas, even when the original
+    // tab has moved on or its renderer is briefly remounting.
     if (!id || (canvasId && (!pinned || pinned.projectId === projectId))) {
-      const client=[...this.clients.values()].findLast(row => live(row) && (!canvasId || (row.state.canvasId === canvasId && row.state.ready !== false)))
+      const client=[...this.clients.values()].findLast(row => ready(row) && (!canvasId || row.state.canvasId === canvasId))
       if (client) return client
     }
+    if (pinned && canvasId && ready(pinned) && pinned.state.canvasId !== canvasId)
+      throw studioError('CANVAS_CHANGED','本轮绑定的画布仍是「'+canvasId+'」，目前没有连接到该画布。',409)
     throw studioError('CANVAS_UNAVAILABLE','未连接到本轮操作的画布，请打开该画布后继续。',409)
   }
   async call(projectId,name,args,target = {},signal) {
@@ -47,9 +50,11 @@ export class StudioCanvasChannel {
     })
   }
   reply(projectId,{requestId,connectionId,result,error,state}) {
-    this.connect(projectId,connectionId,state)
     const pending=this.pending.get(requestId)
     if (!pending || pending.projectId !== projectId || pending.connectionId !== connectionId) throw studioError('CANVAS_SCOPE','画布操作已过期或不属于当前连接。',409)
+    // Replies may finish after a navigation. A current renderer publishes its
+    // state separately, so a late response cannot roll the connection back.
+    if (this.clients.get(connectionId)?.state.sequence === undefined && state) this.connect(projectId,connectionId,state)
     if (error) pending.reject(studioError(error.code || 'CANVAS_TOOL_FAILED',error.message || String(error),error.status || 422))
     else pending.resolve(result)
   }

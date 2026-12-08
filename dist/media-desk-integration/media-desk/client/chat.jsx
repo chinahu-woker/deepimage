@@ -24,7 +24,7 @@ import { AgentAppearance,AgentPrompt,AgentCopyButton,AgentStatus } from './agent
 import { ResourceOutputs,ResourceReferences } from './studio/ResourceOutputs.jsx'
 import { chatKey, inConversation, matchesTaskDestination } from '../src/project-chat.js'
 import { getShotVideoTask } from '../src/video-versions.js'
-import { documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
+import { documentReferenceError, referenceLimitError, REFERENCE_SELECTION_LIMITS } from '../../src/reference-limits.js'
 import { MaterialThumbnail, MentionEditor, UserMessageBody } from './mention-editor.jsx'
 import { mentionToken, mentionPattern, expandMentions } from '../src/material-mention.js'
 import { MaterialInput } from './projects.jsx'
@@ -587,7 +587,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
       return
     }
     const pendingReferences = [...composer.current.references,source]
-    const limit = documentReferenceError(pendingReferences) || (!canvasBound && referenceLimitError(pendingReferences,{requireDuration:false,requireVisual:false}))
+    const limit = documentReferenceError(pendingReferences) || (!canvasBound && referenceLimitError(pendingReferences,{requireDuration:false,requireVisual:false,limits:REFERENCE_SELECTION_LIMITS}))
     if (limit) throw new Error(t(limit))
     const {material:row} = await request('project/source-search/reference',{itemId,threadId,messageId,sourceId:source.id})
     useProjectReference(row)
@@ -598,7 +598,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     const field = input.current
     if (!current || current.key !== key || !field || !current.canSend) throw new Error(t('请在原对话引用素材。'))
     const next = [...current.references.filter(material=>material.id !== row.id),row]
-    const issue = documentReferenceError(next) || (!canvasBound && referenceLimitError(next,{requireDuration:false,requireVisual:false}))
+    const issue = documentReferenceError(next) || (!canvasBound && referenceLimitError(next,{requireDuration:false,requireVisual:false,limits:REFERENCE_SELECTION_LIMITS}))
     if (issue) throw new Error(t(issue))
     if(canvasBound) {
       discardRecoveredDraft();setInputError('')
@@ -623,7 +623,11 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
     if(addingFiles)return
     const field = input.current
     const [start,end] = field.selection()
-    onReference({ anchor:field.form, focus:field, selection:references, onSelectionChange:next => {
+    const binding=canvasContext?.getBinding ? canvasContext.getBinding() : canvasContext
+    const canvasScope=binding?.canvasId ? {canvasId:binding.canvasId,
+      ...(binding.connectionId && {connectionId:binding.connectionId})} : undefined
+    onReference({ anchor:field.form, focus:field, selection:references, canvasScope, currentCanvas:canvasBound && Boolean(canvasScope),
+      initialTab:canvasBound && at !== null && canvasScope ? 'canvas' : 'materials', onSelectionChange:next => {
       if(canvasBound) {
         discardRecoveredDraft();setInputError('');changeReferences(next)
         if(at !== null){setText(currentText.slice(0,at)+currentText.slice(at+1));field.moveAfterRender(at)}
@@ -843,6 +847,7 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         />}
   </>
   const composerControls=<>
+        {studioActivity?.permission}
         {onReference && !canvasBound ? <button type="button" className="md-reference-button" disabled={!canSend} aria-haspopup="dialog" aria-expanded={referenceOpen} aria-label={t('引用已有素材')} title={t('引用已有素材')} onClick={() => openReferences()}>{canvasBound ? <Icon name="plus" size={18}/> : '@'}</button> : null}
         {creative ? <TurnChoices choices={choices} onChange={setChoices} disabled={!canSend} inputRef={input} compactModel={canvasBound} defaultModel={defaultModel} /> : null}
         {creative && !canvasBound ? <label className="md-template-select">
@@ -854,7 +859,8 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
             </optgroup>
           </select>
         </label> : null}
-        {creative && !canvasBound && selectedCount > 0 && <button type="button" className="md-btn is-small" disabled={!canSend || text.includes('@画布选区')}
+        {creative && selectedCount > 0 && <button type="button" className="md-btn is-small" disabled={!canSend || text.includes('@画布选区')}
+          aria-label={t('引用画布选区')}
           onClick={() => { setText(value => (value ? value + ' ' : '') + '@画布选区'); input.current?.focus() }}>
           @画布选区 · {selectedCount}
         </button>}
@@ -891,10 +897,9 @@ export function ChatPanel({ itemId, threadId, head, defaultModel, workbenchModel
         resume={!busy && pendingVideo && (!canvasId || canvasId === pendingVideo.canvasId) && { shots:pendingVideo.shots, run:resumeVideo, busy:!canSend }}
         top={top} onReceipt={onReceipt} onUseSource={creative && itemId ? useSearchSource : undefined}
         onUseOutput={creative && itemId ? useProjectReference : undefined} />
-      {studioActivity?.permission && <div className="md-chat-permission-bar">
-        {studioActivity.permission}
-        {actionableApprovals.length > 0 && <button type="button" className="md-btn is-small" aria-expanded={approvalPanelOpen}
-          onClick={()=>setApprovalPanelOpen(!approvalPanelOpen)}>{t('待处理操作（{n}）',{n:actionableApprovals.length})}</button>}
+      {actionableApprovals.length > 0 && <div className="md-chat-pending-bar">
+        <button type="button" className="md-btn is-small" aria-expanded={approvalPanelOpen}
+          onClick={()=>setApprovalPanelOpen(!approvalPanelOpen)}>{t('待处理操作（{n}）',{n:actionableApprovals.length})}</button>
       </div>}
       {approvalPanelOpen && actionableApprovals.length > 0 && <div className="md-chat-pending-approvals">
         {studioActivity.renderApprovals(actionableApprovals,recoverGeneration)}

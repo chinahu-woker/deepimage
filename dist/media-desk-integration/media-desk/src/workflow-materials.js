@@ -1,15 +1,16 @@
 import { previewUrl } from './material-mention.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import {copyMediaFile} from './media-storage.js'
+import {copyMediaFile,fileDigest} from './media-storage.js'
 import { copyFile, link, lstat, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { relay } from '../../src/comfyui.js'
-import { REFERENCE_LIMITS, referenceLimitError } from '../../src/reference-limits.js'
+import { REFERENCE_SELECTION_LIMITS, REFERENCE_LIMITS, referenceLimitError } from '../../src/reference-limits.js'
 import { downloadReference, fitReferenceVideos, measureReference } from './reference-duration.js'
 import { MAX_VIDEO_BYTES } from './upload-limits.js'
+import { DEFAULT_PROJECT_FOLDERS } from './db/schema.js'
 
 export const workflowMimes = { '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp', '.mp4':'video/mp4', '.webm':'video/webm', '.wav':'audio/wav', '.mp3':'audio/mpeg', '.flac':'audio/flac' }
 export const workflowFileLimit = 100 * 1024 * 1024
@@ -18,6 +19,7 @@ const assetDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,32)
 const invalid = message => Object.assign(new Error(message), {status:400})
 const kinds = ['image','audio','video']
+const canvasMediaFolders = new Set(['assets', 'deepoperation', ...DEFAULT_PROJECT_FOLDERS])
 
 export async function archiveMediaBytes(store,name,data,signal) {
   const file = join(store.filesDir,name)
@@ -58,7 +60,9 @@ async function canvasWorkspace(store, item) {
 
 async function canvasOutputMaterial(root,item,canvasId,node,outputId,output) {
   const kind = String(output?.dataType || '').toLowerCase(), src = output?.value?.url
-  if (!kinds.includes(kind) || typeof src !== 'string' || !/^(assets|deepoperation)\//.test(src) || src.split(/[\\/]/).some(p => !p || p === '.' || p === '..')) return
+  if (!kinds.includes(kind) || typeof src !== 'string' || src.includes('\\')) return
+  const parts = src.split('/')
+  if (parts.length < 2 || !canvasMediaFolders.has(parts[0]) || parts.some(part => !part || part === '.' || part === '..')) return
   const mime = canvasMimes[extname(src).toLowerCase()]
   if (!mime?.startsWith(kind + '/')) return
   const file = join(root,src)
@@ -110,7 +114,7 @@ export async function pinSelectedCanvasMedia(store,item,target,nodes,kind,{editi
   const missing = selectedKinds.filter(type=>!unique.some(row=>row.kind === type))
   if (missing.length) throw invalid('选区缺少可用的' + missing.map(type=>({image:'图片',video:'视频',audio:'音频'})[type]).join('、') + '，请重新选择。')
   if (!unique.length) throw invalid('选区没有符合要求的素材，请重新选择。')
-  const issue = !library && !analysis && referenceLimitError(unique,{requireDuration:false,requireVisual:!selectedKinds.includes('audio')})
+  const issue = !library && !analysis && referenceLimitError(unique,{requireDuration:false,requireVisual:!selectedKinds.includes('audio'),limits:REFERENCE_SELECTION_LIMITS})
   if (issue) throw invalid(issue)
   if (!library && !analysis && unique.some(row=>row.bytes > workflowFileLimit)) throw invalid('单个画布参考素材最多 100 MB。')
   if (keepBinding) return rows
@@ -129,17 +133,19 @@ export async function canvasMaterials(store, item, {exportsOnly = false, exactEx
     signal?.throwIfAborted()
     for (const entry of await readdir(join(root,folder),{withFileTypes:true})) {
       const name = join(folder,entry.name)
-      if (entry.isDirectory() && !entry.name.startsWith('.') && !['assets','deepoperation','node_modules','项目文件夹'].includes(entry.name)) yield* documents(name)
+      if (entry.isDirectory() && !entry.name.startsWith('.') && !['assets','deepoperation','node_modules'].includes(entry.name)) yield* documents(name)
       else if (entry.isFile() && /\.json$/i.test(name)) yield name
     }
   }
-  for await (const name of documents()) {
+  if(onlyCanvas && (!/\.json$/i.test(onlyCanvas) || onlyCanvas.includes('\\') || onlyCanvas.split('/').some(part=>!part || part==='.' || part==='..')))return []
+  for await (const name of onlyCanvas ? [onlyCanvas] : documents()) {
     signal?.throwIfAborted()
     const canvasId = name.split(sep).join('/')
     if (exactExport && exactExport.canvasId !== canvasId || onlyCanvas && onlyCanvas !== canvasId) continue
     const path = join(root,name)
+    if(onlyCanvas && await realpath(path).catch(()=>null) !== path)continue
     const info = await stat(path).catch(() => null)
-    if (!info || info.size > 32 * 1024 * 1024) continue
+    if (!info?.isFile() || info.size > 32 * 1024 * 1024) continue
     let canvas
     try { canvas = JSON.parse(await readFile(path,'utf8')) } catch { continue }
     if (!canvas.toonflowCanvas || !Array.isArray(canvas.nodes)) continue
@@ -195,6 +201,38 @@ export async function importCanvasMaterial(store,row,limit = workflowFileLimit) 
     finally { await rm(tmp,{force:true}) }
   }
   return {...visibleMaterial(row),src:'media-desk/files/' + file}
+}
+
+// Resolve only the outputs belonging to the versions admitted with this turn.
+export async function pinnedCanvasReferences(store,item,objects,references,selection) {
+  const selected=references.filter(ref=>ref.sourceType === 'node' && ref.canvasId && ref.nodeId)
+  if(!selected.length)return []
+  const root=await canvasWorkspace(store,item)
+  if(!root)throw invalid('找不到原画布的素材目录。')
+  const materials=new Map()
+  for(const ref of selected) {
+    const {snapshot}=objects.read(item.id,ref.resourceId,ref.versionId)
+    const outputs=snapshot.data?.outputs || {}
+    const observed=selection?.canvasId===ref.canvasId ? selection.selectedMediaOutputs?.find(row=>row.nodeId===ref.nodeId) : undefined
+    const version=observed?.versionId ?? (selection?.canvasId===ref.canvasId && selection.selectedNodeIds?.length===1 && selection.selectedNodeIds[0]===ref.nodeId ? selection.selectedVersionId : undefined)
+    const currentVersion=snapshot.type==='remote-comfyuiWorkflowNode' ? snapshot.data?.workflowHistoryActiveId ?? snapshot.data?.workflowOutputId : snapshot.data?.videoHistoryActiveId
+    if((version && version!==currentVersion) || observed?.outputs?.some(row=>outputs[row.id]?.dataType!==row.dataType || outputs[row.id]?.value?.url!==row.path))
+      throw invalid('「'+ref.title+'」在发送时切换了版本，请重新选择。')
+    for(const media of snapshot.media || []) {
+      const entry=Object.entries(outputs).find(([,output])=>output?.value?.url===media.path)
+      if(!entry)continue
+      const [outputId,output]=entry
+      const row=await canvasOutputMaterial(root,item,ref.canvasId,{id:ref.nodeId,label:ref.title},outputId,output)
+      if(!row || !media.sha256)throw invalid('无法读取原画布素材「'+ref.title+'」。')
+      if(materials.has(row.id))continue
+      if(await fileDigest(row.file)!==media.sha256)throw invalid('画布素材「'+ref.title+'」已更新，请重新选择。')
+      const stored=await importCanvasMaterial(store,row,MAX_VIDEO_BYTES)
+      if(await fileDigest(join(store.filesDir,stored.src.split('/').at(-1)))!==media.sha256)
+        throw invalid('素材归档与选中的画布版本不一致。')
+      materials.set(row.id,stored)
+    }
+  }
+  return [...materials.values()]
 }
 
 export function bindTurnMaterials(fields,raw,refs) {

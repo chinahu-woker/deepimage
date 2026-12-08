@@ -1,4 +1,4 @@
-import { isAuthoredCreativeSkill, STUDIO_SKILL_LABELS } from '../src/studio/skill-labels.js'
+import { directorSkillId, isAuthoredCreativeSkill, retiredStudioSkills, STUDIO_SKILL_LABELS } from '../src/studio/skill-labels.js'
 import { SkillPreview } from './skill-preview.jsx'
 import { Loading } from './loading.jsx'
 import React from 'react'
@@ -48,9 +48,13 @@ function readModels(scope, restored) {
 }
 
 function restoredChoices(draft, models) {
-  const skill = draft?.skill
+  let skill = draft?.skill
+  if (skill?.kind === 'skill' && Object.hasOwn(retiredStudioSkills,skill.id)) {
+    const id = retiredStudioSkills[skill.id]
+    skill = id ? {kind:'skill',id,label:STUDIO_SKILL_LABELS[id]} : null
+  }
   const eligible = skill?.kind === 'style' || (skill?.kind === 'skill' &&
-    (Object.hasOwn(STUDIO_SKILL_LABELS, skill.id) || isAuthoredCreativeSkill(skill.id)))
+    (directorSkillId(skill.id) || isAuthoredCreativeSkill(skill.id)))
   return {models, pendingSkill:eligible ? skill : undefined}
 }
 
@@ -237,7 +241,7 @@ export function TurnChoices({ choices, onChange, disabled, inputRef, skillCatalo
     {showModel ? <><button ref={modelTrigger} type="button" title={compactModel ? t('选择模型') + ' · ' + modelLabel : t('模型')} disabled={disabled} popovertarget={id} aria-controls={id} aria-haspopup="dialog" aria-expanded={active === 'model'}
       onClick={event => { event.preventDefault(); toggle('model', modelTrigger.current) }}><Icon name="model" /><span className="md-model-trigger-label">{modelLabel}</span>{compactModel && <Icon name="chevD" size={12}/>}</button>
     {showSkill && <span className="md-turn-divider" aria-hidden="true" />}</> : null}
-    {showSkill && <button ref={skillTrigger} type="button" title={t('技能')} disabled={disabled} popovertarget={id} aria-controls={id} aria-haspopup="dialog" aria-expanded={active === 'skill'}
+    {showSkill && <button ref={skillTrigger} type="button" className="md-skill-trigger" title={t('技能')} disabled={disabled} popovertarget={id} aria-controls={id} aria-haspopup="dialog" aria-expanded={active === 'skill'}
       onClick={event => { event.preventDefault(); toggle('skill', skillTrigger.current) }}><Icon name="skill" />{t('技能')}</button>}
     <div id={id} ref={panel} popover="auto" className={`md-turn-popover${active === 'skill' ? ' md-skill-picker' : ''}${compactModel ? ' md-agent-picker' : ''}`} role="dialog" aria-label={title}
       onKeyDown={event => {

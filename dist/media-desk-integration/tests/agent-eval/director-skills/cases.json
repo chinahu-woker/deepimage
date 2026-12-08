@@ -3,28 +3,28 @@
     "id": "product",
     "title": "耳机产品短片",
     "type": "product-explainer",
-    "primarySkill": "seedance-motion-studio",
+    "primarySkill": "varg-product-lock",
     "brief": "为虚构的 NOIR 耳机写15秒16:9真人实拍风格产品广告，受众是通勤者，卖点仅为隔绝城市喧闹，不虚构降噪分贝或认证。品牌黑银配色，结尾保留 NOIR / FIND YOUR QUIET。3个镜头，每镜5秒。"
   },
   {
     "id": "action",
     "title": "雨巷动作短片",
     "type": "action-scene",
-    "primarySkill": "dramake",
+    "primarySkill": "varg-cinematic",
     "brief": "设计15秒16:9电影级雨巷动作片：穿灰色外套的成年快递员护住红色信封，从一名黑衣追踪者的拦截中脱身。三阶段每段5秒，动作有因果，不使用枪械，不涉及血腥。"
   },
   {
     "id": "emotion",
     "title": "克制情绪表演",
     "type": "emotional-performance",
-    "primarySkill": "dramake",
+    "primarySkill": "varg-cinematic",
     "brief": "为15秒16:9真人剧情短片写3镜分镜，母亲在晚餐桌旁对成年的女儿说“饭还热着”，实际想挽留她。克制、自然，不哭喊，不改台词，母亲穿深蓝针织衫，桌上暖台灯。"
   },
   {
     "id": "dialogue-action",
     "title": "雨巷对白与接触动作",
     "type": "action-scene",
-    "primarySkill": "dramake",
+    "primarySkill": "varg-cinematic",
     "brief": "仅设计24秒16:9真人剧情动作短片：成年灰衣快递员护住红信封，黑衣追踪者抓住他的袖口，逼问“把信给我。”快递员回答“你先松手。”，挣脱后离开。不要改台词，动作需有接近、接触、受力、释放与恢复，按叙事节拍安排镜头和生成段，不预设每段5秒。方案需保存说话人、声线、对白音频路径和动作验收条件。"
   }
 ]

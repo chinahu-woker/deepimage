@@ -61,6 +61,9 @@ const PATHS = {
   upRight: 'M7 17L17 7M8 7h9v9',
   image: 'M4 5h16v14H4zM4 16l5-4.5 4 3.5 3-2.5 4 3.5M15.5 9.5a1 1 0 1 0 0 .01',
   clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
+  approval: 'M7 12V7a1.5 1.5 0 0 1 3 0v4-6a1.5 1.5 0 0 1 3 0v6-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-4-5a1.5 1.5 0 0 1 2.3-2l.7.8',
+  approvalAssist: 'M12 3l7 3v5c0 4.2-2.7 7.5-7 10-4.3-2.5-7-5.8-7-10V6zM9 12l2 2 4-4',
+  approvalFull: 'M12 3l7 3v5c0 4.2-2.7 7.5-7 10-4.3-2.5-7-5.8-7-10V6zM12 8v5m0 3h.01',
   expand: 'M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6',
   save: 'M12 4v11M7 11l5 5 5-5M5 20h14',
   folder: 'M4 7h6l2 2h10v10H4z',
@@ -98,18 +101,77 @@ export function Segmented({ value, options, onChange, label }) {
   )
 }
 
-export function positionPopover(anchor, panel, preferredWidth = 440) {
+export function positionPopover(anchor, panel, preferredWidth = 440, fitContent = false) {
   const rect = anchor.getBoundingClientRect()
-  const width = Math.min(preferredWidth, document.documentElement.clientWidth - 24)
+  const width = Math.max(0, Math.min(preferredWidth, document.documentElement.clientWidth - 24))
   const height = document.documentElement.clientHeight
   const below = height - rect.bottom - 20
   const above = rect.top - 20
-  const flip = below < 380 && above > below
   panel.style.width = width + 'px'
+  const preferredHeight = fitContent ? Math.min(460, panel.scrollHeight + panel.offsetHeight - panel.clientHeight) : 380
+  const flip = below < preferredHeight && above > below
   panel.style.left = Math.max(12, Math.min(rect.left, document.documentElement.clientWidth - width - 12)) + 'px'
-  panel.style.maxHeight = Math.min(460, flip ? above : below) + 'px'
+  panel.style.maxHeight = Math.max(0, Math.min(460, flip ? above : below)) + 'px'
   panel.style.top = flip ? 'auto' : rect.bottom + 8 + 'px'
   panel.style.bottom = flip ? height - rect.top + 8 + 'px' : 'auto'
+}
+
+export function CompactPopover({ label, width, className, trigger, children }) {
+  const id = React.useId()
+  const panel = React.useRef(null)
+  const anchor = React.useRef(null)
+  const [open, setOpen] = React.useState(false)
+  const close = () => {
+    if (panel.current?.matches(':popover-open')) panel.current.hidePopover()
+  }
+  const updatePosition = () => {
+    const element = panel.current
+    if (!element?.matches(':popover-open')) return
+    const rect = anchor.current?.getBoundingClientRect()
+    if (!rect?.height || rect.bottom <= 0 || rect.top >= window.innerHeight) close()
+    else positionPopover(anchor.current, element, width, true)
+  }
+  function toggle(event) {
+    event.preventDefault()
+    if (panel.current.matches(':popover-open')) {
+      close()
+      return
+    }
+    anchor.current = event.currentTarget
+    panel.current.showPopover({source: anchor.current})
+    updatePosition()
+  }
+
+  React.useLayoutEffect(() => {
+    const element = panel.current
+    const observer = new ResizeObserver(updatePosition)
+    const updateOpen = () => {
+      const visible = element.matches(':popover-open')
+      setOpen(visible)
+      observer.disconnect()
+      if (visible && anchor.current) {
+        observer.observe(anchor.current.closest('form') || anchor.current)
+        updatePosition()
+      }
+    }
+    element.addEventListener('toggle', updateOpen)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      observer.disconnect()
+      element.removeEventListener('toggle', updateOpen)
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [width])
+
+  return <>
+    {trigger({ popovertarget: id, 'aria-controls': id, 'aria-expanded': open, 'aria-haspopup': 'dialog',
+      onClick: toggle })}
+    <div id={id} ref={panel} popover="auto" role="dialog" aria-label={label} className={`md-compact-popover ${className}`}>
+      {children(close)}
+    </div>
+  </>
 }
 
 export function Dialog({ title, onClose, children, width = 440, sectioned = false }) {

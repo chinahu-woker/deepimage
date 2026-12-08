@@ -1,3 +1,5 @@
+import { measureReference } from '../reference-duration.js'
+import { videoReferenceLimits, referenceLimitError } from '../../../src/reference-limits.js'
 import { assertModelCandidate, assertNoUnresolvedGeneration, requireUncertainGeneration } from './model-alternatives.js'
 import {abandonCanvasTask} from './canvas-task-queue.js'
 import { randomUUID,createHash } from 'node:crypto'
@@ -18,7 +20,7 @@ const ok=data => ({code:200,message:'成功',data})
 
 export class StudioCanvasApi {
   constructor(studio) {
-    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map();this.submitting=new Map();this.resultFiles=new Map()
+    this.studio=studio;this.workspace=studio.workspace;this.preparing=new Map();this.submitting=new Map();this.resultFiles=new Map();this.referenceDurations=new Map()
     this.workspace.db.exec('CREATE TABLE IF NOT EXISTS studio_canvas_preferences(id INTEGER PRIMARY KEY CHECK(id=1),settings_json TEXT NOT NULL,revision INTEGER NOT NULL)')
   }
 
@@ -48,6 +50,32 @@ export class StudioCanvasApi {
         mode:row.mode || ['text'],imageRatios:row.imageRatios || ['1:1','16:9','9:16'],imageSizes:row.imageSizes || ['1K']})
     }
     return models
+  }
+
+  async videoQuote(projectId,input,model) {
+    const adapter=this.studio.desk.video.adapter
+    model ||= (await adapter.list()).find(row=>row.id === input.modelId || mediaModelId('video',row.id) === input.modelId)
+    if (!model || model.unavailableReason) return {price:'暂无费用估算',tips:'请重新选择已同步的视频模型。'}
+    const refs=[]
+    for (const [field,kind] of [['firstFrame','image'],['lastFrame','image'],['images','image'],['videos','video'],['audios','audio']]) {
+      for (const row of [].concat(input[field] || [])) refs.push({...row,kind})
+    }
+    const issue=referenceLimitError(refs,{limits:videoReferenceLimits(model),requireDuration:false,allowVideoTrim:true})
+    if(issue)return {price:'暂无费用估算',tips:issue}
+    for(const row of refs) {
+      if(row.kind === 'image')continue
+      const file=await this.studio.canvasFiles.read(projectId,row.path)
+      const key=JSON.stringify([projectId,row.path,file.revision,row.kind])
+      if(!this.referenceDurations.has(key)) {
+        if(this.referenceDurations.size >= 128)this.referenceDurations.delete(this.referenceDurations.keys().next().value)
+        const pending=measureReference(row.kind,{data:file.body})
+        this.referenceDurations.set(key,pending)
+        pending.catch(()=>{if(this.referenceDurations.get(key)===pending)this.referenceDurations.delete(key)})
+      }
+      row.duration=await this.referenceDurations.get(key)
+    }
+    return adapter.estimate(model.id,{duration:input.duration,ratio:input.ratio,resolution:input.resolution,
+      hasReferences:refs.length>0,referenceMedia:refs})
   }
 
   async sourceSnapshot(projectId,input) {
@@ -128,7 +156,7 @@ export class StudioCanvasApi {
       sourceRevision:await this.sourceSnapshot(projectId,input),upstream:{images:[],videos:[],audios:[]},
       ...(origin?.replaces_job_id && {replacesJobId:origin.replaces_job_id})}
     let quote={known:false,label:'以当前模型服务报价为准'}
-    if (kind === 'video' && adapter.estimate) quote=await adapter.estimate(model.id,{duration:binding.seconds,ratio:binding.ratio,resolution:binding.resolution,hasReferences:Boolean(input.images?.length || input.videos?.length)}).catch(() => quote)
+    if (kind === 'video' && adapter.estimate) quote=await this.videoQuote(projectId,{...input,duration:binding.seconds},model).catch(() => quote)
     return workspace.transaction(()=>{
       const current=this.job(projectId,input.taskId)
       if(current){if(current.request.requestHash !== fingerprint(input))throw studioError('REQUEST_CONFLICT','任务编号已经用于另一组参数。',409);return {taskId:input.taskId,approvalId:current.request.approvalId}}
@@ -255,7 +283,7 @@ export class StudioCanvasApi {
     else if (path === 'ai/media/tasks/cancel') {
       for(const taskId of body.taskIds || [])await abandonCanvasTask(this,projectId,taskId)
       send(await this.status(projectId,body.taskIds || []))
-    } else if (path === 'ai/media/price') send({price:'以当前模型服务报价为准',tips:'点击生成即提交本次请求，费用按模型实际用量结算。'})
+    } else if (path === 'ai/media/price') send(body.mediaType === 'video' ? await this.videoQuote(projectId,body) : {price:'以当前模型服务报价为准',tips:'费用按模型实际用量结算。'})
     else if(path === 'media/preview' && method === 'POST') {
       const controller=new AbortController(),cancel=()=>controller.abort()
       req.once('aborted',cancel);res.once('close',cancel)

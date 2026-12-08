@@ -140,20 +140,16 @@ for (const name of Object.keys(production.dependencies || {})) {
 await emit('package.json', Buffer.from(JSON.stringify(production, null, 2) + '\n'))
 // The client serves the WebP cover. Keep its full-size design source out of the download.
 await copyTree('assets', name => name !== 'assets/operation/mobile-binding-cover.png')
-// This is a five-second gallery preview, not an exported user video. Keep its
-// resolution and sound while avoiding a 6 Mbps source in every plugin update.
-const preview = 'media-desk/assets/style-cover-minimax-skill-3d-animation-short-generator.mp4'
-const previewFile = path.join(out, 'private-debug/style-preview.mp4')
+// Existing projects can reference previews by their bundled file names.
+const legacyPreview = 'media-desk/assets/style-cover-minimax-skill-3d-animation-short-generator.mp4'
+const legacyPreviewFile = path.join(out, 'private-debug/legacy-style-preview.mp4')
 execFileSync(process.env.DEEPOPERATION_BUILD_FFMPEG || 'ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error',
-  '-i', path.join(root, preview), '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium',
-  '-crf', '24', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-map_metadata', '-1',
-  '-movflags', '+faststart', previewFile], { stdio: 'inherit' })
-const originalPreview = await readFile(path.join(root, preview)), optimizedPreview = await readFile(previewFile)
-await emit(preview, optimizedPreview.length < originalPreview.length ? optimizedPreview : originalPreview)
-await copyTree('media-desk/assets', name => ![preview, 'media-desk/assets/style-sample-brand-promo.png', 'media-desk/assets/style-sample-minimalist-product-ad.png'].includes(name))
-// Large immutable UI assets live in the hash-pinned runtime archive. This keeps
-// updates compatible with the size limits enforced by already-installed clients.
-await copyTree('media-desk/creative-reference')
+  '-i', path.join(root, legacyPreview), '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium',
+  '-crf', '36', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-map_metadata', '-1',
+  '-movflags', '+faststart', legacyPreviewFile], { stdio: 'inherit' })
+await emit(legacyPreview, await readFile(legacyPreviewFile))
+await copyTree('media-desk/assets', name => ![legacyPreview, 'media-desk/assets/style-sample-brand-promo.png', 'media-desk/assets/style-sample-minimalist-product-ad.png'].includes(name))
+await copyTree('media-desk/creative-reference/varg')
 await protect('media-desk/openfilm/measure.mjs', false, false)
 await copyTree('media-desk/openfilm', name => /\/(LICENSE|UPSTREAM\.md)$/.test(name))
 for (const name of ['LICENSE', 'README.md', 'UPSTREAM.txt']) await emit(`media-desk/${name}`, await readFile(path.join(root, 'media-desk', name)))

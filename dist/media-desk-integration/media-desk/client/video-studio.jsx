@@ -154,6 +154,7 @@ export const ProjectCanvas = React.forwardRef(function ProjectCanvas({ item, for
     const present = recentSelection.current
     const selected = present?.directory === activeDirectory && present?.canvasId === activeCanvas ? present : null
     if (foreground && getDesk().focusId === id && projectVisible && activeCanvas) setDesk({ activeProjectCanvas: { itemId: id, canvasId: activeCanvas, connectionId,
+      ...(frame.current?.dataset?.nativeCanvas && {getBinding:()=>frame.current?.getStudioBinding?.(),syncBinding:canvasId=>frame.current?.syncStudioBinding?.(canvasId)}),
       ...(selected && { selectedNodeIds:selected.selectedNodeIds,selectedMediaOutputs:selected.selectedMediaOutputs }),
       ...(currentEditor.current?.canvasId === activeCanvas && { editor:currentEditor.current }) } })
     else if (getDesk().activeProjectCanvas?.itemId === id) setDesk({ activeProjectCanvas: null })

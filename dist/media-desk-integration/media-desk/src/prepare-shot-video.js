@@ -74,7 +74,7 @@ export async function prepareShotVideo({ bridge, target, store, item, index, nod
   }
   // Self-heal: if this shot's video node has an incoming video edge exceeding the 24 MB local reference limit,
   // disconnect the oversized whole-video edge before submitting so single-shot generation does not fail with HTTP 413.
-  if ((details?.mediaCounts?.video || 0) > 0 && (store?.filesDir || target?.directory)) {
+  if (config.providerId !== 'deepoperation' && (details?.mediaCounts?.video || 0) > 0 && (store?.filesDir || target?.directory)) {
     const incoming = await call('getCanvasEdges', { nodeIds: [nodeId], direction: 'incoming', limit: 200 }).catch(() => null)
     const edges = incoming?.edges || []
     if (edges.length) {

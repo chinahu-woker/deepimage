@@ -1,3 +1,4 @@
+import { isRetiredCreativeStyle } from './studio/skill-labels.js'
 // 模型调用与提示词。用的是 DeepSeek Harness 当前默认模型，不单独配置密钥。
 // 模型不可用时一律显式降级：engine 字段告诉界面这次结果来自哪里。
 import { STATUS_LABEL, statusLabel } from './ops.js'
@@ -192,11 +193,11 @@ function compactState(state, focusId, message) {
   const query = message.toLowerCase()
   const styles = (state.styles ?? []).filter(style => {
     const skill = style.sourceSkill
-    return !skill || skill.mode !== 'catalog' && (style.id === state.activeStyleId || [style.name, skill.slug].some(value => value && query.includes(value.toLowerCase())))
+    return !isRetiredCreativeStyle(style) && (!skill || skill.mode !== 'catalog' && (style.id === state.activeStyleId || [style.name, skill.slug].some(value => value && query.includes(value.toLowerCase()))))
   })
   return {
     items,
-    skills: state.skills.map(s => ({ id: s.id, name: s.name, rule: s.rule, status: s.status })),
+    skills: state.skills.filter(s => !s.sample).map(s => ({ id: s.id, name: s.name, rule: s.rule, status: s.status })),
     styles: styles.map(s => ({ id: s.id, name: s.name, category: s.category ?? undefined })),
     activeStyleId: state.activeStyleId ?? undefined,
   }

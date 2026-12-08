@@ -348,10 +348,10 @@ test('allow all sends the keyframe and its dependent video once without another 
     ] })
   })
   f.setDelayLiveSync(true)
-  f.service.repository.setGenerationPermission('P', 'main', '1', true)
+  f.service.repository.setGenerationPermission('P', 'main', '1', 'all')
 
   const turn = await f.runTurn('auto-mv', '生成 15 秒复古拼贴 MV')
-  assert.match(turn.reply, /全部允许/)
+  assert.match(turn.reply, /自动提交/)
   while (f.service.generations.size) await Promise.all([...f.service.generations.values()])
 
   assert.deepEqual(f.prepareCalls, ['keyframe', 'mv-video'])

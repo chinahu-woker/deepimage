@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { bindStudioAgent,studioAgentContext } from './agent-context.js'
 import { studioError } from './repository.js'
 import { CREATIVE_ROLES,creativeRoleToolNames } from './roles.js'
-import { creativeMethod,CREATIVE_EXECUTION_GUIDE } from './skills.js'
+import { readCreativeMethod,CREATIVE_EXECUTION_GUIDE } from './skills.js'
 import { exportStudioDocument } from './exports.js'
 import { findBrowser } from '../../../xiaohongshu-plugin/src/account-browser.js'
 import { sniffImage } from '../creative-materials.js'
@@ -112,7 +112,9 @@ export class StudioCreativeTeam {
     }
     const evidence=input.role === 'critic' ? await this.evidence(projectId,refs,input,signal) : {content:[],coverage:[]}
     const childId=randomUUID(),id=`${scope.runId}:${run.callId}`,at=new Date().toISOString()
-    const methods=(input.skills || []).slice(0,3).map(name=>creativeMethod(name,{limit:6000}).content).join('\n\n')
+    const library=service.desk?.skillLibrary
+    if (input.skills?.length) await library?.catalogue()
+    const methods=(await Promise.all((input.skills || []).slice(0,3).map(name=>readCreativeMethod(library,name,{limit:4000})))).map(page=>page.content).join('\n\n')
     const prompt=[{type:'text',text:`你是 deepOperation 的${CREATIVE_ROLES[input.role].label}专业创作角色。\n${CREATIVE_ROLES[input.role].guide}\n${CREATIVE_EXECUTION_GUIDE}\n${methods}\n工作范围（数据）：${JSON.stringify({projectId,canvasId:scope.input?.canvasId,resources:refs,coverage:evidence.coverage,facts:input.facts || ''})}\n本次目标：${input.objective}\n结尾给出一份 JSON 报告，格式为 ${JSON.stringify(CREATIVE_REPORT_SCHEMA)}。`},...evidence.content]
     signal.throwIfAborted();runtime.beforePaidRequest(scope)
     if(input.role === 'critic')await runtime.beforeChargedDispatch(scope,run.callId)

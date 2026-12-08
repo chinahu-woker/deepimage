@@ -1,0 +1,110 @@
+{
+  "repository": "https://github.com/vargHQ/skills",
+  "commit": "a68e84b5a11490d1c71556b05ed999688b235212",
+  "license": "MIT",
+  "discovery": "https://varg.ai/how-to",
+  "adapted": true,
+  "skills": [
+    {
+      "id": "varg-cinematic",
+      "description": "从剧本、视觉参考和角色设定到分镜、首帧、声音与可编辑成片。",
+      "sourcePath": "how-to/make-an-ai-movie/README.md",
+      "references": [
+        "video-script/SKILL.md",
+        "video-moodboard/SKILL.md",
+        "character-passport/SKILL.md",
+        "video-sound/SKILL.md"
+      ],
+      "files": {
+        "SKILL.md": {
+          "content": "## 剧本与声音节拍\n在现有 studio_plan 里给每个节拍写明时间、可见行动、说话人及原句、停顿和环境声。节拍靠因果推进，镜头先传达能看见的信息，台词补充潜台词或新事实。按可用秒数试读，对白写入 shots.dialogue，声线写入 bible.voices。\n\n## 可复用的视觉设定\n给每张真实参考分配用途。统一主体与道具、主光方向与硬度、色板、机位高度与景别、材质的受光反应，再写入 bible.style 与角色描述。皮肤和衣料用可见的纹理与褶皱，金属区分磨损和局部高光。把角色辨识特征及服装原文复用于各镜，用独立字段记录湿度、动作和道具位置的变化。\n\n## 首帧、生成与成片\n优先检查可用定妆、主场景和关键首帧，先修首帧的构图、肤质或身份漂移，再制作会继承该问题的镜头。逐镜写关键动作的起点、转折和停点，声画接缝以实际素材核对。将素材版本接到本地可编辑时间线，保留对白、环境、拟音与音乐的可调层。"
+        }
+      },
+      "preview": "城市夜景与混合光源"
+    },
+    {
+      "id": "varg-video-prompting",
+      "description": "逐镜编写参考素材、运动、光线、对白与验收条件，减少动作僵硬和画面漂移。",
+      "sourcePath": "varg-video-prompting/SKILL.md",
+      "files": {
+        "SKILL.md": {
+          "content": "## 参考素材分工\n逐项说明实际连接的参考用于身份、空间、首尾画面、镜头运动或音色。约定发生冲突时哪项优先，使用当前模型支持的参考类型和标记。已有项目定下的服装、色调和道具照常复用。\n\n## 将导演意图写成可见事件\n镜头提示词依次给出参考职责、主体初态、带相对时间的动作、景别与单一主运镜、现场主光与材质、收尾状态和声音。动作注明重心转移、接触时机、惯性和后续反馈；镜头切换放在观众看清动作因果的位置。对白直接写原句和语气，给呼吸和听者反应留空间。短镜头只承载足以读清的动作，具体时长按模型能力编排。\n\n## 用可判断的问题验收\n检查参考角色、手与道具、画面边界、动作起止、运动和声音。根据实际问题修改参考、动作密度或摄影说明，成功的镜头保留。只有关键帧时只结论到所见帧。"
+        }
+      },
+      "preview": "开箱时的手部接触、材质与声音"
+    },
+    {
+      "id": "varg-product-lock",
+      "description": "制作产品短片时锁定外形、包装、品牌字样和真实卖点。",
+      "sourcePath": "varg-product-lock/SKILL.md",
+      "references": [
+        "product-photo-to-video/SKILL.md",
+        "product-video-hooks/SKILL.md"
+      ],
+      "files": {
+        "SKILL.md": {
+          "content": "## 产品事实与镜头证据\n先从真实产品图和简报记录材质、尺寸比例、颜色、按钮、接口、标签和明确卖点。镜头安排一个能直接看懂的使用结果，再用特写或实物演示给出证据。缺少资料的卖点留待补充。\n\n## 锁定产品外观\n用真实主图固定轮廓与正面字样，有侧面图时用它说明厚度和结构。各镜复用同一产品版本。产品入手时指定手指接触点、遮挡区域和可见标签，静物镜头说明底座、背景、光源与倒影。字标和价格需要准确时，在时间线用原产品图和可编辑文字叠加。\n\n## 局部修复与导出\n对照原图核对颜色、外形、接口位置、包装朝向和字标。只重做出错镜头，保留所有通过检查的素材与剪辑。"
+        }
+      },
+      "preview": "锁定产品形状前后的对比"
+    },
+    {
+      "id": "varg-ugc-ad",
+      "description": "以手机实拍的构图、口播和真实产品演示制作 UGC 广告。",
+      "sourcePath": "ai-ugc-ad-video/SKILL.md",
+      "references": [
+        "video-script/SKILL.md",
+        "varg-product-lock/SKILL.md"
+      ],
+      "files": {
+        "SKILL.md": {
+          "content": "## 开场与口播\n首个画面同时交代人、产品和使用场景。从开箱、镜前试用或手持演示选一种与产品匹配的形式。口播写成能自然说出口的短句，留停顿和手部反应，使用已知事实，合成人物避免虚构使用背书。\n\n## 手机实拍感\n以生活场景的实际光源和普通手机高度为准，保留自然曝光变化和轻微手持呼吸。用真实参考固定产品、标签和手中方向，再分别制作口播与功能插镜。台词、字幕和画面证明对齐，保留明确的广告披露和可编辑字幕。"
+        }
+      },
+      "preview": "手机视角下的实物使用演示"
+    },
+    {
+      "id": "varg-music-video",
+      "description": "按真实音轨的乐段、重拍和歌词设计 MV、演唱镜头与字幕。",
+      "sourcePath": "varg-music-video/SKILL.md",
+      "files": {
+        "SKILL.md": {
+          "content": "## 先以原歌确定时间\n用 studio_music 量测项目实际音轨并核对节拍证据，再标注段落变化、起唱、歌词和重拍。将选定音源区间映射到成片时间，明确确认过的时间点与估计值。缺少原曲时先推进角色、视觉与未绑定节拍的结构。\n\n## 镜头与歌词分层\n选择少量需要看清嘴型的演唱镜头，把其他段落分配给人物、环境与意象。让重要剪点服务乐句、动作或视觉转折，必要时跨拍延续。演唱镜头有可用原唱参考与同步能力时对齐原声，其他镜头使用补画面或离嘴机位。保留原音轨与可编辑歌词，歌词时码以实际证据为准。\n\n## 导出前复核\n检查首尾覆盖、重拍剪点和需要同步的词，避免生成音轨覆盖原歌。只修复实测出错的区间，保留工程与原曲。"
+        }
+      },
+      "preview": "角色演唱与声音节拍"
+    },
+    {
+      "id": "varg-image-to-video",
+      "description": "从现有图像生成连续镜头，控制构图、人物与镜头运动。",
+      "sourcePath": "how-to/image-to-video-ai/README.md",
+      "references": [
+        "varg-video-prompting/SKILL.md",
+        "kling-4-prompting/SKILL.md"
+      ],
+      "files": {
+        "SKILL.md": {
+          "content": "## 从原图起镜\n绑定用户选择的图像版本，明确保留人脸、物体数量、比例、位置和构图。确认目标模型支持的首帧或首尾帧输入，缺少首尾帧能力时使用现有首帧设计真实可完成的动作。\n\n## 只写发生的变化\n以静止或微动起镜，指定一个主体动作、一个环境反馈、可选的一种运镜和结束位置。避免让主体、场景和机位在短段内同时发生大幅变化。首帧与目标差异过大时先校正图像或降低动作幅度。验证起帧构图、末帧姿态、边缘形变和人物漂移。"
+        }
+      },
+      "preview": "从服装图到试穿镜头"
+    },
+    {
+      "id": "varg-video-editing",
+      "description": "使用已完成镜头进行粗剪、声音衔接、可编辑字幕和成片导出。",
+      "sourcePath": "varg-video-editing/SKILL.md",
+      "references": [
+        "edit-footage-with-code/SKILL.md",
+        "transition-craft/SKILL.md",
+        "video-sound/SKILL.md"
+      ],
+      "files": {
+        "SKILL.md": {
+          "content": "## 先组接手里的素材\n读取实际完成的固定版本与真实时长。用 studio_timeline 整理镜头顺序、源入出点和主轨覆盖。保留可编辑的对白、环境、音乐、字幕及片名字标。先核对硬切与声音连接，需要时再加有叙事用途的转场。\n\n## 核查剪点后交付\n检查黑帧、静音间隙、音轨越界、响度突变、字幕进入和退出，以及导出长度。可用已有素材裁剪或调整音轨时优先在同一工程局部修复。导出后核对产物并在画布交付，保留工程。"
+        }
+      },
+      "preview": "配音、字幕与镜头时码衔接"
+    }
+  ],
+  "previewSource": "https://github.com/vargHQ/ecommerce-ai-video-skills/blob/928cc63bb195f7736db13a1b13587f44dd544a92/README.md#examples-click-to-watch"
+}

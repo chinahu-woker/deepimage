@@ -62,14 +62,17 @@ export class StudioCanvasRuntime extends CanvasProjectOperations {
         return {projectId,connectionId:client.id,directory:this.files.directory(projectId),canvasId:canvasId || client.state.canvasId}
       } catch(error) {
         const pinned=connectionId && this.channel.clients.get(connectionId)
-        if(error.code !== 'CANVAS_UNAVAILABLE' || (pinned && pinned.projectId !== projectId) || Date.now()>=deadline)throw error
+        if(!['CANVAS_UNAVAILABLE','CANVAS_CHANGED'].includes(error.code) || (pinned && pinned.projectId !== projectId) || Date.now()>=deadline)throw error
         await delay(250,undefined,{signal})
       }
     }
   }
 
   async flushProject(projectId) { return this.channel.call(projectId,'studio:flush',{}) }
-  async restartProject(projectId) { return this.channel.call(projectId,'studio:reload',{}) }
+  async restartProject(projectId,canvasId,connectionId,signal) {
+    const target=await this.canvasTarget(projectId,canvasId,signal,connectionId)
+    return this.channel.call(projectId,'studio:reload',{},target,signal)
+  }
   async mediaTaskStatuses(item,generations,{resume=false}={}) {
     if(resume)await this.studio.recoverGenerations(item.id)
     const tasks=await this.studio.canvasApi.status(item.id,generations.map(row => row.requestId),resume)

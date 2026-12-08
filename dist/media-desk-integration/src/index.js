@@ -1,3 +1,5 @@
+import { prepareModelVideoReferences } from '../media-desk/src/reference-duration.js'
+import { videoReferenceLimits } from './reference-limits.js'
 import { registerManagedChatCompaction } from './managed-chat-compaction.js'
 import { installResponsesDefaults } from './text-provider-protocol.js'
 import { registerToolSkills } from './tool-skills.js'
@@ -19,7 +21,7 @@ import { DeepImageSkills, skillsDescriptor } from './official-skills.js'
 import { DeepOperationVideoPreview, videoPreviewDescriptor } from './video-preview.js'
 import { VIDEO_WAIT_TIMEOUT_MS, videoToolGuidance, makeVideoBody, videoRequestBuilder, generateVideoWithFallback, renderVideoResult, prepareWanReferences } from './video-generation.js'
 import { uploadWorkflowMedia } from '../media-desk/src/workflow-materials.js'
-import { estimateVideoPrice, videoCanvasOptions, videoOutputIssue } from './video-pricing.js'
+import { estimateVideoPrice, videoCanvasOptions, videoOutputIssue, isWanMediaVideo } from './video-pricing.js'
 import { acceptsImageSize, canvasImageOptions, canvasImageRoute } from './image-sizes.js'
 import { installRequestImageLimits } from './request-image-limits.js'
 import { RELAY_ORIGIN } from './endpoints.js'
@@ -85,6 +87,7 @@ const VideoProviderSchema = Schema.object({
   successStatuses: Schema.array(String).default(['succeeded', 'completed']),
   failureStatuses: Schema.array(String).default(['failed', 'error', 'cancelled', 'expired']),
   billing: Schema.any(),
+  referenceLimits: Schema.any(),
 })
 
 export const Config = Schema.object({
@@ -355,7 +358,7 @@ export function apply(ctx, config) {
       const route = configured.modelDefaults.text || configured.assistant
       if (!ctx.get('llm')?.prepareCall || !modelInfo(ctx, route)) return null
       return withDeskModel(route, () => callModel(ctx, request), { trackStatus: false })
-    },(provider,references,signal)=>prepareWanReferences(provider,references,async media=>{
+    },async (provider,references,signal)=>prepareWanReferences(provider,isWanMediaVideo(provider.model) ? await prepareModelVideoReferences(provider,references,args.duration,signal) : references,async media=>{
       const check=async()=>{
         signal?.throwIfAborted()
         await args.beforeReferenceUpload?.()
@@ -376,7 +379,7 @@ export function apply(ctx, config) {
     const credentials = new Map(await Promise.all([...new Set(providers.map(p => p.apiKeyEnv))].map(async name =>
       [name, Boolean((await ctx.credentials.resolve(credentialRef(name)))?.value)])))
     return providers.map(p => ({
-      ...modelEntry(p), ...(canvas && videoCanvasOptions(p)),
+      ...modelEntry(p), referenceLimits:videoReferenceLimits(p), ...(canvas && videoCanvasOptions(p)),
       ...(canvas && p.protocol !== 'newapi-video' && p.requestBody !== undefined && {verifyCanvasOutput:true}),
       ...(!credentials.get(p.apiKeyEnv) && { credentialMissing: true, unavailableReason: `渠道 ${p.id} 尚未配置 ${p.apiKeyEnv}。请选择已配置的模型渠道。` }),
     }))
@@ -402,6 +405,9 @@ export function apply(ctx, config) {
       const resolution = input.resolution === 'default' ? undefined : input.resolution
       const generateAudio = videoCanvasOptions(provider)?.audio === 'optional' ? input.generateAudio : undefined
       try {
+        const issue = videoOutputIssue(provider,input)
+        if (issue) return {price:'暂无费用估算',tips:issue}
+        if (provider.protocol === 'newapi-video') return estimateVideoPrice(provider,input)
         const body = makeVideoBody(provider, { ...input, prompt: '', resolution, generateAudio }, interpolate)
         return estimateVideoPrice(provider, input, body)
       } catch {

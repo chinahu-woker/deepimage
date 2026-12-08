@@ -332,9 +332,20 @@
 
 
 .md-chat-approvals { display:grid; flex-shrink:0; min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
-.md-chat-permission-bar { position:relative; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 12px; flex:none; }
-.md-generation-permission-options { position:absolute; z-index:4; bottom:100%; inset-inline:12px; max-width:340px; padding:12px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
-.md-generation-permission-options p { margin:8px 0; }
+.md-chat-pending-bar { display:flex; justify-content:flex-end; padding:4px 12px; flex:none; }
+.md-root .md-generation-permission { display:inline-flex; align-items:center; gap:4px; min-width:0; min-height:32px; padding:0 5px; border-radius:var(--r-sm); color:var(--ink2); font-size:12px; white-space:nowrap; }
+.md-generation-permission > span { overflow:hidden; text-overflow:ellipsis; }
+.md-generation-permission > svg { flex:none; }
+.md-root .md-generation-permission:not(:disabled):hover,.md-root .md-generation-permission[aria-expanded="true"] { background:var(--hover); }
+.md-root .md-generation-permission:not(:disabled):active { background:var(--active); }
+.md-generation-permission-options { padding:8px; border-radius:var(--r-lg); }
+.md-generation-permission-options > header { padding:3px 7px 6px; color:var(--ink2); font-size:12px; }
+.md-root .md-generation-permission-options > button { display:grid; grid-template-columns:18px minmax(0,1fr) 16px; align-items:center; gap:8px; width:100%; padding:7px; border-radius:var(--r-sm); color:var(--ink); text-align:start; }
+.md-generation-permission-options strong,.md-generation-permission-options small { display:block; overflow-wrap:anywhere; }
+.md-generation-permission-options strong { font-size:14px; font-weight:600; }
+.md-generation-permission-options small { margin-top:2px; color:var(--ink2); font-size:12px; line-height:1.4; }
+.md-root .md-generation-permission[data-mode="all"],.md-root .md-generation-permission-options [data-mode="all"],.md-root .md-generation-permission-options [data-mode="all"] small { color:var(--md-permission-warning,#9b380d); }
+body[data-ds-dark-theme] .md-root { --md-permission-warning:#ff9c6f; }
 .md-chat-pending-approvals { flex:none; max-height:min(40vh,360px); overflow:auto; padding:4px 12px; }
 .md-approval-card { box-sizing:border-box; min-width:0; padding:12px 14px; }
 .md-approval-card + .md-approval-card { border-top:1px solid var(--line); }

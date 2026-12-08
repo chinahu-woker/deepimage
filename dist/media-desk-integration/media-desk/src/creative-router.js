@@ -837,9 +837,9 @@ export function createChatTurnRouter({
       if (!item) throw Object.assign(new Error('找不到当前项目。'),{status:404})
       const turn=await resolveTurn(ctx,store,desk,body.turn,loadCreativeSkill)
       const creativeSkill=Object.hasOwn(body.turn || {},'skill') ? turn?.creativeSkill : await loadCreativeSkill?.(item)
-      const materials=body.materialIds === undefined
+      const materials=body.frozenMaterials ?? (body.materialIds === undefined
         ? [...new Map([...(item.materials || []),...(item.creativeReferences || [])].map(row=>[row.id || row.src,row])).values()]
-        : await turnMaterials(store,state,focusId,body.materialIds)
+        : await turnMaterials(store,state,focusId,body.materialIds))
       const selected=selection?.storyboardMaterials || []
       const mats=[...new Map([...materials,...selected].map(row => [row.id || row.src,row])).values()]
       if(body.selectedNodeIds?.length && selection?.error)throw Object.assign(new Error(selection.error),{status:409})

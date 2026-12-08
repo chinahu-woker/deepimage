@@ -57,5 +57,5 @@ export function activeStyle(state, item) {
 }
 
 export function activeWritingRules(state) {
-  return (state.skills ?? []).filter(rule => rule.status === 'active' || rule.status === 'exported')
+  return (state.skills ?? []).filter(rule => !rule.sample && (rule.status === 'active' || rule.status === 'exported'))
 }

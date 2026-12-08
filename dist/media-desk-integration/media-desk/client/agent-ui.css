@@ -81,6 +81,9 @@
 @keyframes md-agent-picker-enter{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes md-agent-blink{0%,100%{opacity:.25}50%{opacity:1}}
 @container md-composer (max-width:280px){.md-root .md-agent-ui .md-turn-controls>button{width:auto;gap:4px;padding-inline:6px;font-size:12px}.md-agent-ui .md-model-trigger-label{max-width:86px}}
+@container md-composer (max-width:340px) {
+  .md-root .md-agent-ui .md-turn-controls > .md-skill-trigger { flex:none; justify-content:center; width:28px; gap:0; padding-inline:0; font-size:0; }
+}
 @media(prefers-reduced-motion:reduce){.md-agent-ui *,.md-agent-picker,.md-agent-picker *{animation:none!important;transition:none!important}}
 /* Compact task feedback: real elapsed clocks, indeterminate work, final outcomes. */
 .md-thought-line{min-width:0;color:var(--ink3);font-size:12px;line-height:20px}

@@ -145,7 +145,7 @@ test('provider media references enforce independent counts, durations and audio 
   }
 })
 
-test('picker measures actual subsecond files, permits 9 images and 3 clips, and rejects excess atomically', async t => {
+test('project selection measures files, preserves long references, and enforces collection capacity atomically', async t => {
   try {
     execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' })
     execFileSync('ffprobe', ['-version'], { stdio: 'ignore' })
@@ -155,7 +155,7 @@ test('picker measures actual subsecond files, permits 9 images and 3 clips, and 
   const store = new Store(directory)
   await store.read()
   const file = (kind, name) => ({ kind, title: name, src: 'media-desk/files/' + name })
-  const images = Array.from({ length: 9 }, (_, i) => file('image', i + '.png'))
+  const images = Array.from({ length: 51 }, (_, i) => file('image', i + '.png'))
   const videoFiles = [4, 5, 6, 0.25, 16].map(s => file('video', s + '.mp4'))
   const audios = [0.25, 6, 8.75, 15.01].map(s => file('audio', s + '.wav'))
   for (const row of [...videoFiles, ...audios]) {
@@ -176,19 +176,21 @@ test('picker measures actual subsecond files, permits 9 images and 3 clips, and 
   const save = rows => setCreativeReferences(store, 'target', [documentId, ...ids(rows)])
   await save(videoFiles.slice(0, 3))
   await save([videoFiles[3]])
-  await save([...images, ...videoFiles.slice(0, 3)])
+  await save([...images.slice(0,9), ...videoFiles.slice(0, 3)])
   const selected = (await store.read()).items[0].creativeReferences
   assert.equal(selected.length, 13)
   assert.deepEqual(selected.filter(row => row.kind === 'video').map(row => row.duration), [4, 5, 6])
-  await assert.rejects(save([...images, ...videoFiles.slice(0, 3), audios[0]]), /合计最多 12/)
-  await assert.rejects(save([videoFiles[4]]), /每段参考视频/)
+  await assert.rejects(save(images), /最多 50/)
   assert.deepEqual((await store.read()).items[0].creativeReferences, selected)
+  await save([...images.slice(0,50), ...videoFiles, ...audios])
+  await save([videoFiles[4]])
+  assert.equal((await store.read()).items[0].creativeReferences.find(row=>row.kind==='video').duration,16)
   await save([images[0], ...audios.slice(0, 3)])
   await store.mutate('legacy references', state => {
     for (const row of state.items[0].creativeReferences) delete row.duration
   })
-  await assert.rejects(save(audios.slice(0, 3)), /至少一张图像或一段视频/)
-  await assert.rejects(save([images[0], audios[3]]), /每段参考音频/)
+  await save(audios.slice(0, 3))
+  await save([images[0], audios[3]])
   await save([videoFiles[3], audios[0]])
   const refs = (await store.read()).items[0].creativeReferences
   assert.deepEqual(refs.filter(row => row.kind !== 'text').map(row => row.duration), [0.25, 0.25])

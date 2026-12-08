@@ -1,3 +1,4 @@
+import { isRetiredCreativeStyle } from './studio/skill-labels.js'
 import { updateDramaDraftScript } from './creative-drama-pipeline.js'
 // 工作台的唯一写入口：对话、界面操作都走这里，统一校验字段并产出回执。
 // 模型输出也是不可信输入，所以这里只放行白名单字段。
@@ -311,6 +312,7 @@ const handlers = {
       return { text: tr('不再使用特定风格') }
     }
     const style = findById(state.styles ?? [], op.id)
+    if (isRetiredCreativeStyle(style)) throw new Error(tr('请选择 Varg 技能或你的自定义风格。'))
     if (style.sourceSkill?.mode === 'catalog') throw new Error(tr('这项技能依赖原应用或外部工具，只能查看。'))
     state.activeStyleId = style.id
     return { text: tr('之后按「{name}」的风格写', { name: style.name }) }

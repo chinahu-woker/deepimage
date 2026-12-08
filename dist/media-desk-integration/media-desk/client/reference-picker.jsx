@@ -1,5 +1,5 @@
 import { MaterialThumbnail } from './mention-editor.jsx'
-import { REFERENCE_LIMITS, referenceChangeError, documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
+import { REFERENCE_SELECTION_LIMITS, referenceChangeError, documentReferenceError, referenceLimitError } from '../../src/reference-limits.js'
 import React from 'react'
 import { request, setDesk } from './desk.js'
 import { t } from './i18n.js'
@@ -17,7 +17,7 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
   const [catalog, setCatalog] = React.useState(null)
   const [query, setQuery] = React.useState('')
   const [type, setType] = React.useState('')
-  const [tab, setTab] = React.useState('materials')
+  const [tab, setTab] = React.useState(opener.initialTab || 'materials')
   const [canvasSelection, setCanvasSelection] = React.useState(null)
   const [library, setLibrary] = React.useState(null)
   const [readingLibrary, setReadingLibrary] = React.useState(false)
@@ -29,6 +29,7 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
   const [load, setLoad] = React.useState(0)
   const [saving, setSaving] = React.useState(false)
   const results = React.useId()
+  const limits = opener.referenceLimits || REFERENCE_SELECTION_LIMITS
 
   React.useEffect(() => {
     if (tab !== 'canvas') return
@@ -36,11 +37,13 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
     setCanvasSelection(null)
     setCanvasError('')
     const params = new URLSearchParams({id:itemId,...opener.canvasScope})
-    request('workflows/selection?' + params).then(data => {
+    const endpoint=opener.currentCanvas && opener.canvasScope?.canvasId ? 'project/materials?' : 'workflows/selection?'
+    if(endpoint.startsWith('project/'))params.set('scope','canvas-references')
+    request(endpoint + params).then(data => {
       if (active) setCanvasSelection(data.materials)
     }).catch(err => { if (active) setCanvasError(err.message) })
     return () => { active = false }
-  }, [tab, itemId, load, opener.canvasScope])
+  }, [tab, itemId, load, opener.canvasScope, opener.currentCanvas])
 
   React.useEffect(() => {
     if (tab !== 'library') return
@@ -146,10 +149,10 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
     const removing = selectedIds.has(row.id)
     const rows = removing ? selected.filter(material => material.id !== row.id) : [...selected, row]
     const issue = opener.mediaOnly
-      ? !removing && referenceLimitError(rows.map(({kind})=>({kind})),{requireDuration:false,requireVisual:false})
+      ? !removing && referenceLimitError(rows.map(({kind})=>({kind})),{requireDuration:false,requireVisual:false,limits})
       : opener.onSelectionChange
       ? documentReferenceError(rows)
-      : referenceChangeError(selected, rows, removing)
+      : referenceChangeError(selected, rows, removing,{limits})
     if (issue && !opener.onChoose) { setError(issue); return }
     if (opener.onSelectionChange && !fromLibrary) {
       opener.onSelectionChange(rows)
@@ -222,7 +225,7 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
     <header className="md-reference-tabs">
       {[['materials', '素材', all.length], ['library','素材库',library?.filter(row=>accepts(row,'library')).length],
         ...(!opener.onChoose ? [['selected', '已引用', selected.length]] : []),
-        ...(opener.onSelectionChange || opener.onChoose ? [['canvas','画布选中',canvasSelection?.filter(row=>accepts(row,'canvas')).length]] : [])].map(([active, label, count]) =>
+        ...(opener.onSelectionChange || opener.onChoose ? [['canvas',opener.currentCanvas ? '当前画布' : '画布选中',canvasSelection?.filter(row=>accepts(row,'canvas')).length]] : [])].map(([active, label, count]) =>
         <button key={label} type="button" disabled={saving} aria-controls={results} aria-pressed={tab === active} onClick={() => {
           setError(''); setRetry(false); if (active !== tab) {
             if (active === 'library') setReadingLibrary(true)
@@ -239,8 +242,8 @@ export function ReferencePicker({ itemId, opener, onBusy, onClose }) {
           .map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
       </select><Icon name="chevD" size={12} /></label>}
     </div>
-    {catalog && !opener.onSelectionChange && !opener.onChoose && <p className="md-turn-state" title={t('参考视频和音频各最多 3 段，各累计最多 15 秒。音频需要搭配图像或视频。')}>
-      {t('生成参考')} {selectedMedia.length}/{REFERENCE_LIMITS.media} · {t('图片')} {selectedMedia.filter(row => row.kind === 'image').length}/{REFERENCE_LIMITS.image} · {t('视频')} {selectedMedia.filter(row => row.kind === 'video').length}/{REFERENCE_LIMITS.video} · {t('音频')} {selectedMedia.filter(row => row.kind === 'audio').length}/{REFERENCE_LIMITS.audio}
+    {catalog && !opener.onSelectionChange && !opener.onChoose && <p className="md-turn-state" title={t('素材提交时按所选模型的数量和时长上限校验，参考视频超限时自动截取。')}>
+      {t('生成参考')} {selectedMedia.length}/{limits.media} · {t('图片')} {selectedMedia.filter(row => row.kind === 'image').length}/{limits.image} · {t('视频')} {selectedMedia.filter(row => row.kind === 'video').length}/{limits.video} · {t('音频')} {selectedMedia.filter(row => row.kind === 'audio').length}/{limits.audio}
     </p>}
     {visibleError && <div className="md-turn-state" role="alert">{t(visibleError)} {(retry || Boolean(catalogError || (tab === 'library' ? libraryError : tab === 'canvas' && canvasError))) && <button type="button" onClick={() => {
       setError(''); setRetry(false); if (tab === 'library') setReadingLibrary(true); setLoad(n => n + 1)
