@@ -353,7 +353,6 @@ function FolderDocPlaceholder({ glyph }) {
   </span>
 }
 
-const canvasCoverCache = new Map()
 const normalizeCoverSrc = src => {
   if (typeof src !== 'string') return ''
   const trimmed = src.trim()
@@ -372,7 +371,7 @@ function titleGlyphOf(title) {
   return Array.from(String(title || '').trim())[0] || ''
 }
 
-function FolderSheet({ entry, slotClass, visible, glyph = '' }) {
+function FolderSheet({ entry, slotClass, visible, glyph = '', onFailure }) {
   const [failed, setFailed] = React.useState(false)
   React.useEffect(() => { setFailed(false) }, [entry?.src, entry?.kind])
   const showMedia = Boolean(entry?.src) && !failed
@@ -381,12 +380,12 @@ function FolderSheet({ entry, slotClass, visible, glyph = '' }) {
   return <span className={`md-folder-card ${slotClass}`}>
     {showMedia && entry.kind === 'image' ? (
       <>
-        <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
+        <img src={entry.src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => { setFailed(true); onFailure?.(entry.src) }} />
         {entry.isVideo ? <span className="md-folder-badge">VIDEO</span> : null}
       </>
     ) : showMedia && entry.kind === 'video' ? (
       visible ? <>
-        <video src={videoSrc} muted playsInline preload="metadata" onError={() => setFailed(true)} />
+        <video src={videoSrc} muted playsInline preload="metadata" onError={() => { setFailed(true); onFailure?.(entry.src) }} />
         <span className="md-folder-badge">VIDEO</span>
       </> : placeholder
     ) : placeholder}
@@ -400,8 +399,9 @@ function ProjectFolderCard({ item,now }) {
   const [renaming, setRenaming] = React.useState(false)
   const [titleDraft, setTitleDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
+  const [failedCovers, setFailedCovers] = React.useState(() => new Set())
   const cacheKey = `${item.id}:${item.updatedAt || ''}`
-  const [canvasMedia, setCanvasMedia] = React.useState(() => canvasCoverCache.get(cacheKey) || [])
+  const [canvasMedia, setCanvasMedia] = React.useState([])
   const baseCovers = React.useMemo(() => coverCandidatesOf(item), [item])
 
   const covers = React.useMemo(() => {
@@ -409,17 +409,20 @@ function ProjectFolderCard({ item,now }) {
     const rows = []
     const push = (kind, raw, isVideo = false) => {
       const src = normalizeCoverSrc(raw)
-      if (!src || !['image', 'video'].includes(kind) || seen.has(src)) return
+      if (!src || !['image', 'video'].includes(kind) || seen.has(src) || failedCovers.has(src)) return
       seen.add(src)
       rows.push({ kind, src, isVideo: isVideo || kind === 'video' })
     }
     for (const row of baseCovers) push(row.kind, row.src, row.kind === 'video')
     for (const row of canvasMedia) {
       if (row.preview) push('image', row.preview, row.kind === 'video')
-      else if (row.src) push(row.kind, row.src, row.kind === 'video')
+      if (row.src) push(row.kind, row.src, row.kind === 'video')
     }
     return rows.slice(0, 3)
-  }, [baseCovers, canvasMedia])
+  }, [baseCovers, canvasMedia, failedCovers])
+
+  React.useEffect(() => { setFailedCovers(new Set()) }, [cacheKey])
+  const failCover = src => setFailedCovers(previous => new Set([...previous, src]))
 
   React.useEffect(() => {
     if (visible) return
@@ -433,9 +436,9 @@ function ProjectFolderCard({ item,now }) {
   }, [visible])
 
   React.useEffect(() => {
-    if (!visible || baseCovers.length >= 3) return
-    if (canvasCoverCache.has(cacheKey)) { setCanvasMedia(canvasCoverCache.get(cacheKey)); return }
+    if (!visible) return
     let active = true
+    setCanvasMedia([])
     const id = encodeURIComponent(item.id)
     // 只取本项目自己的素材与显式引用的参考素材；素材库是全局共享的，不能作为项目封面。
     request('project/materials?id=' + id).then(payload => {
@@ -445,7 +448,6 @@ function ProjectFolderCard({ item,now }) {
       const materials = Array.isArray(payload?.materials) ? payload.materials : []
       const references = Array.isArray(payload?.references) ? payload.references : []
       const list = [...canvasFirst(materials.filter(row => visual(row) && own(row))), ...canvasFirst(references.filter(visual))]
-      canvasCoverCache.set(cacheKey, list)
       if (active) setCanvasMedia(list)
     }).catch(() => { /* 封面获取失败时保留基础封面与占位纸页 */ })
     return () => { active = false }
@@ -490,9 +492,9 @@ function ProjectFolderCard({ item,now }) {
       <span className="md-folder-rig" aria-hidden="true">
         <span className="md-folder-back" />
         <span className="md-folder-cards">
-          <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} />
-          <FolderSheet entry={covers[1]} slotClass="is-mid" visible={visible} />
-          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} glyph={glyph} />
+          <FolderSheet entry={covers[2]} slotClass="is-right" visible={visible} onFailure={failCover} />
+          <FolderSheet entry={covers[1]} slotClass="is-mid" visible={visible} onFailure={failCover} />
+          <FolderSheet entry={covers[0]} slotClass="is-left" visible={visible} glyph={glyph} onFailure={failCover} />
         </span>
         <span className="md-folder-flap">
           <span className="md-folder-flap-blur" />

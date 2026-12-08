@@ -36,7 +36,7 @@ const context = {
   updateState: require('../src/update-state.cjs'),
   releaseVerification: { async verifyReleaseArchive(bytes, options) { assert.deepEqual(bytes, archive); assert.equal(options.currentVersion, '0.1.1'); if (context.rejectSignature) throw new Error('发布签名验证失败'); context.verifiedVersion = options.expectedVersion } },
   Service, createHash, homedir: () => temporary, join: path.join,
-  mkdir: fsp.mkdir, rename: fsp.rename, writeFile: fsp.writeFile,
+  mkdir: fsp.mkdir, rename: fsp.rename, rm: fsp.rm, writeFile: fsp.writeFile,
   readFile: async file => file === 'manifest' ? JSON.stringify({ version: '0.1.1', deepImageEdition: edition }) : fsp.readFile(file),
   Buffer, URL, Set, Map, Number, Object, Array, String, JSON, Error, AbortSignal, AbortController, Math, setTimeout, clearTimeout,
   process: { env: { DSH_HOME: temporary }, pid: 123, kill: process.kill },
@@ -46,7 +46,7 @@ const context = {
     if (target.startsWith('https://deepoperation.aikna.cn/api/packages?')) {
       const p = new URL(target).searchParams.get('page')
       const item = (version, overrides = {}) => ({ title: 'deepOperation 整合版插件包', version, kind: 'plugin', edition: 'both', platform: 'all', published: true, filename: `deepoperation-integrated-${version}.tgz`, filesize: archive.length, sha256: incorrectDigest ? '0'.repeat(64) : digest, url: `/api/packages/file/deepoperation-integrated-${version}.tgz`, notes: '官网更新说明', ...overrides })
-      return new Response(JSON.stringify(p === '1' ? { docs: [item('0.1.2'), item('9.0.0', { title: '其他版本' })], hasNextPage: true } : { docs: [item('0.1.3'), ...(websiteConflict ? [item('0.1.3', { sha256: '1'.repeat(64) })] : []), item('5.0.0', { url: 'https://evil.example/file', title: '其他版本' })], hasNextPage: false }), { status: 200 })
+      return new Response(JSON.stringify(p === '1' ? { docs: [item('0.1.2', { sha256: null }), item('9.0.0', { title: '其他版本' })], hasNextPage: true } : { docs: [item('0.1.3'), ...(websiteConflict ? [item('0.1.3', { sha256: '1'.repeat(64) })] : []), item('5.0.0', { url: 'https://evil.example/file', title: '其他版本' })], hasNextPage: false }), { status: 200 })
     }
     if (target === 'https://download.deepoperation.aikna.cn/api/packages/file/deepoperation-integrated-0.1.3.tgz' && cdnFailure) throw new Error('CDN connection reset')
     if (/^https:\/\/(?:download\.)?deepoperation.aikna.cn\/api\/packages\/file\/deepoperation-integrated-0.1.3.tgz$/.test(target)) return badRedirect ? new Response(null, { status: 302, headers: { location: 'https://evil.example/file' } }) : new Response(archive, { status: 200 })

@@ -26,6 +26,30 @@ async function atomicJson(file, value) {
   await fs.rename(temporary, file)
 }
 
+async function harnessInstallFailure(plan, error) {
+  // execFile's message may contain only the launcher command. The pnpm error
+  // is often in stdout, and rollback also restores the plugin manager's log directory.
+  if (typeof error.stdout !== 'string' && typeof error.stderr !== 'string') return error
+  const output = [error.stdout, error.stderr].filter(Boolean).map(stream => stream.slice(-64 * 1024)).join('\n')
+  const code = output.match(/\bERR_PNPM_[A-Z0-9_]+\b/)?.[0]
+  let message = 'Harness 安装插件失败。'
+  if (code === 'ERR_PNPM_IGNORED_BUILDS') {
+    message = 'Harness 拦截了依赖构建脚本（' + code + '）。请使用官网下载的离线安装器覆盖安装。'
+  } else if (code) {
+    message = 'Harness 安装插件失败（' + code + '）。'
+  } else if (error.code === 'ENOSPC') {
+    message = '磁盘空间不足，无法安装插件。'
+  } else if (error.killed && error.signal === 'SIGTERM') {
+    message = 'Harness 安装插件超时。'
+  }
+  if (plan.logPath && output) {
+    const diagnostics = path.join(path.dirname(plan.logPath), 'pnpm-output.log')
+    const written = await fs.writeFile(diagnostics, output, { flag: 'wx', mode: 0o600 }).then(() => true, () => false)
+    if (written) message += '\n依赖安装日志：' + diagnostics
+  }
+  return new Error(message, { cause: error })
+}
+
 async function restore(profile, backup, saved) {
   for (const name of profileFolders) {
     await remove(path.join(profile, name))
@@ -117,7 +141,7 @@ async function installTransaction(plan, options) {
       const result = await (options.run || run)(process.execPath, [...plan.cliArgs, 'plugin', '--profile', plan.name, 'add', '--ignore-scripts', ...addArgs], {
         cwd: profile, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home },
         windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024,
-      })
+      }).catch(async error => { throw await harnessInstallFailure(plan, error) })
       if (result?.stdout) process.stdout.write(result.stdout)
       await verifyInstalled(profile, verified.version)
       if (plan.enabled === false) {
@@ -138,7 +162,7 @@ async function installTransaction(plan, options) {
         throw error
       }
       await atomicJson(journal, { state: 'restored', files: saved })
-      throw new Error('更新未完成，已恢复更新前的插件安装。' + (error.message || ''), { cause: error })
+      throw new Error('更新未完成，已恢复更新前的插件安装。\n' + (error.message || ''), { cause: error })
     } finally {
       const state = JSON.parse(await fs.readFile(journal, 'utf8'))
       if (state.state !== 'installing') await remove(backup).catch(() => {})
@@ -193,14 +217,24 @@ async function updateAfterExit(plan, options) {
     else result = await install(plan, options)
   } catch (error) {
     if (plan.restart && !error.recoveryFailed) {
-      await (options.relaunch || desktopRestart.relaunch)(plan, options)
-      error.reopened = true
+      try {
+        await (options.relaunch || desktopRestart.relaunch)(plan, options)
+        error.reopened = true
+      } catch (failure) {
+        console.error('重新打开 Harness 失败：' + failure.message)
+        error.message += '\n请手动重新打开 Harness。'
+      }
     }
     throw error
   }
   if (plan.restart) {
     await writeUpdateState(plan, 'relaunching', '更新已校验，正在自动重新打开 Harness。')
-    await (options.relaunch || desktopRestart.relaunch)(plan, options)
+    try { await (options.relaunch || desktopRestart.relaunch)(plan, options) }
+    catch (error) {
+      console.error('重新打开 Harness 失败：' + error.message)
+      await writeUpdateState(plan, 'succeeded', '已更新到 ' + result.version + '。自动打开失败，请手动打开 Harness。')
+      return result
+    }
     await writeUpdateState(plan, 'succeeded', '已更新到 ' + result.version + ' 并自动重新打开 Harness。')
     return { ...result, restarted: true }
   }

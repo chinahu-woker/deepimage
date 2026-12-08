@@ -146,6 +146,19 @@ test('an already installed update only verifies and restarts without reinstallin
   assert.equal(reopened, 1)
 })
 
+test('a verified installation remains successful when the desktop cannot relaunch', async t => {
+  const f = await fixture(t), plan = restarting(f.plan)
+  const result = await f.afterExit(plan, {
+    delay: async () => {}, isAlive: () => false, requestQuit: async () => {},
+    run: f.installFiles,
+    relaunch: async () => { throw new Error('simulated restart failure') },
+  })
+  assert.equal(result.version, plan.version)
+  const state = await readUpdateState(plan)
+  assert.equal(state.stage, 'succeeded')
+  assert.match(state.message, /请手动打开/)
+})
+
 test('a signed update installs, preserves the disabled state and persists success', async t => {
   const f = await fixture(t)
   await f.install(f.plan, { run: async (command, args) => {
@@ -158,18 +171,29 @@ test('a signed update installs, preserves the disabled state and persists succes
   assert.deepEqual((await fs.readdir(path.dirname(path.join(f.plan.home, 'deepoperation-updates/desktop/state.json')))).filter(name => name.startsWith('backup-')), [])
 })
 
-test('a failed install restores the old plugin and config and persists the failure', async t => {
+test('a failed install restores the old plugin and retains the pnpm error outside the profile', async t => {
   const f = await fixture(t)
+  f.plan.logPath = path.join(f.plan.home, 'update.log')
+  const message = '[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: canvas@3.2.3, esbuild@0.28.2'
+  const pnpmLog = path.join(f.profile, '.plugin-manager', 'logs', 'operation-test', 'pnpm.log')
   await assert.rejects(f.install(f.plan, { run: async () => {
     await fs.rm(f.root, { recursive: true, force: true })
     await fs.writeFile(path.join(f.profile, 'cordis.patch.yml'), 'broken')
-    throw new Error('simulated CLI failure')
-  } }), /已恢复.*simulated CLI failure/)
+    await fs.mkdir(path.dirname(pnpmLog), { recursive: true })
+    await fs.writeFile(pnpmLog, 'Command failed with exit code 1')
+    throw Object.assign(new Error('Command failed: executable and arguments'), {
+      code: 1, stdout: message, stderr: 'dsh: plugin command failed; diagnostics: ' + pnpmLog,
+    })
+  } }), /已恢复.*ERR_PNPM_IGNORED_BUILDS/s)
   assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), f.old)
   assert.equal(await fs.readFile(path.join(f.profile, 'cordis.patch.yml'), 'utf8'), 'keep: original\n')
+  await assert.rejects(fs.access(pnpmLog), { code: 'ENOENT' })
+  const savedLog = path.join(f.plan.home, 'pnpm-output.log')
+  assert.ok((await fs.readFile(savedLog, 'utf8')).includes(message))
   const state = await readUpdateState(f.plan)
   assert.equal(state.stage, 'failed')
-  assert.match(state.message, /已恢复/)
+  assert.ok(state.message.includes(savedLog))
+  assert.doesNotMatch(state.message, /executable and arguments/)
 })
 
 test('an interrupted transaction is recovered before the next update', async t => {

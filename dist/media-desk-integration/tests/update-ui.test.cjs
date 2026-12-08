@@ -15,6 +15,7 @@ function createHarness(storage = new Map()) {
     useState(initial) { const index = cursor++; if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial; return [state[index], value => { state[index] = typeof value === 'function' ? value(state[index]) : value }] },
     useRef(initial) { const index = cursor++; if (!(index in state)) state[index] = { current: initial }; return state[index] },
     useEffect(fn) { effects.push(fn) },
+    useCallback(fn) { return fn },
     useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
   }
   const h = (type, props, ...children) => ({ type, props: props || {}, children })

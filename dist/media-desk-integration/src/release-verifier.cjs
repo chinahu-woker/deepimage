@@ -24,7 +24,8 @@ function compareVersions(a, b) {
   return 0
 }
 function validPath(name) {
-  return typeof name === 'string' && name.length <= 240 && !/[\\\x00-\x1f\x7f:]/.test(name) && !name.startsWith('/') && name.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part))
+  return typeof name === 'string' && name.length <= 240 && !/[\\\x00-\x1f\x7f:<>"|?*]/.test(name) &&
+    name.split('/').every(part => part && !/[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)/i.test(part))
 }
 function verifyEnvelope(envelope, keys = trustedKeys) {
   if (!envelope || envelope.schema !== 1 || envelope.algorithm !== 'Ed25519' || !Object.hasOwn(keys, envelope.keyId) || typeof envelope.payload !== 'string' || envelope.payload.length > MAX_METADATA * 2 || typeof envelope.signature !== 'string') throw new Error('发布签名缺失或签名密钥不受信任。')

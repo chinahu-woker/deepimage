@@ -291,19 +291,25 @@ export class DeepImageUpdater extends Service {
         if (!item || item.published !== true || item.kind !== 'plugin' || item.edition !== 'both' || item.platform !== 'all' || item.title !== 'deepOperation 整合版插件包' || !stableVersion(item.version)) continue
         const expected = `deepoperation-integrated-${item.version}.tgz`
         if (item.filename !== expected && item.filename !== 'deepOperation-plugin.tgz') continue
-        if (!Number.isSafeInteger(item.filesize) || item.filesize <= 0 || item.filesize > maxArchiveBytes || !/^[a-f0-9]{64}$/.test(item.sha256 || '')) throw new Error('官网更新包缺少有效的大小或 SHA-256。')
-        let archive
-        try { archive = new URL(item.url, api.origin) } catch { throw new Error('官网更新包地址无效。') }
-        if (archive.protocol !== 'https:' || archive.origin !== api.origin || archive.username || archive.password || archive.hash || archive.search || archive.pathname !== `/api/packages/file/${item.filename}`) throw new Error('官网更新包地址不受信任。')
-        candidates.push({ version: item.version, size: item.filesize, digest: item.sha256, notes: typeof item.notes === 'string' ? item.notes.slice(0, maxNotesLength) : '', releaseUrl: `${api.origin}/downloads`, downloadUrl: new URL(archive.pathname, integratedDownloadOrigin).href, origin: integratedDownloadOrigin, fallbackUrl: archive.href, fallbackOrigin: api.origin })
+        candidates.push(item)
       }
       if (!result.hasNextPage) break
       if (page === 20) throw new Error('官网版本过多，请联系维护人员。')
     }
     candidates.sort((a, b) => compareVersions(b.version, a.version))
     const latest = candidates[0]
-    if (latest && candidates.some(item => item !== latest && item.version === latest.version && (item.digest !== latest.digest || item.size !== latest.size))) throw new Error('官网存在相同版本但内容不同的更新包，请联系维护人员。')
-    return latest || null
+    if (!latest) return null
+    if (candidates.some(item => item !== latest && item.version === latest.version && (item.sha256 !== latest.sha256 || item.filesize !== latest.filesize))) throw new Error('官网存在相同版本但内容不同的更新包，请联系维护人员。')
+    if (!Number.isSafeInteger(latest.filesize) || latest.filesize <= 0 || latest.filesize > maxArchiveBytes || !/^[a-f0-9]{64}$/.test(latest.sha256 || '')) throw new Error('官网更新包缺少有效的大小或 SHA-256。')
+    let archive
+    try { archive = new URL(latest.url, integratedWebsiteOrigin) } catch { throw new Error('官网更新包地址无效。') }
+    if (archive.protocol !== 'https:' || archive.origin !== integratedWebsiteOrigin || archive.username || archive.password || archive.hash || archive.search || archive.pathname !== `/api/packages/file/${latest.filename}`) throw new Error('官网更新包地址不受信任。')
+    return {
+      version: latest.version, size: latest.filesize, digest: latest.sha256,
+      notes: typeof latest.notes === 'string' ? latest.notes.slice(0, maxNotesLength) : '',
+      releaseUrl: `${archive.origin}/downloads`, downloadUrl: new URL(archive.pathname, integratedDownloadOrigin).href,
+      origin: integratedDownloadOrigin, fallbackUrl: archive.href, fallbackOrigin: archive.origin,
+    }
   }
   async latestFromPages(info) {
     const base = 'https://github.com/chinahu-woker/deepimage/releases'
@@ -523,7 +529,7 @@ export class DeepImageUpdater extends Service {
       if ((latest.size !== null && bytes.length !== latest.size) || createHash('sha256').update(bytes).digest('hex') !== latest.digest) throw new Error('更新包校验失败，请稍后重试。')
       return bytes
     }
-    const directory = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')
+    const directory = join(this.ctx.get('profileContext')?.home || process.env.DSH_HOME || join(homedir(), '.dsh'), 'deepimage-updates')
     const path = join(directory, `deepimage-${latest.digest}.tgz`)
     let bytes
     if (input.action === 'download') {
@@ -532,6 +538,7 @@ export class DeepImageUpdater extends Service {
         if (createHash('sha256').update(cached).digest('hex') === latest.digest) bytes = cached
       } catch (error) { if (error.code !== 'ENOENT') throw error }
     }
+    const reusedCache = Boolean(bytes)
     try { bytes ||= await download(url, latest.origin) }
     catch (error) {
       if (!latest.fallbackUrl) throw error
@@ -541,10 +548,12 @@ export class DeepImageUpdater extends Service {
     this.progress = { version: latest.version, stage: 'verifying' }
     if (info.edition === 'integrated') await releaseVerification.verifyReleaseArchive(bytes, { expectedVersion: latest.version, currentVersion: info.version, minimumSequence: info.releaseSequence })
     this.progress = { version: latest.version, stage: 'preparing' }
-    await mkdir(directory, { recursive: true, mode: 0o700 })
-    const temporary = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
-    try { await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' }); await rename(temporary, path) }
-    catch (error) { try { const { unlink } = await import('node:fs/promises'); await unlink(temporary) } catch {} throw error }
+    if (!reusedCache) {
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      const temporary = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
+      try { await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' }); await rename(temporary, path) }
+      finally { await rm(temporary, { force: true }).catch(() => {}) }
+    }
     const prepared = { path, version: latest.version, enabled: info.enabled }
     if (input.action === 'download') return { ...prepared, edition: info.edition, digest: latest.digest }
     if (process.platform === 'win32' && process.versions?.electron && info.edition === 'integrated') {

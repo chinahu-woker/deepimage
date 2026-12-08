@@ -41,6 +41,8 @@ test('rejects extra, duplicate, traversing and linked archive entries', async ()
     { name: 'package/../outside', data: Buffer.from('escape'), type: 'file' },
     { name: 'package/link', type: 'symlink', linkname: '/etc/passwd' },
     { name: '/package/absolute', data: Buffer.from('escape'), type: 'file' },
+    { name: 'package/assets/CON.txt', data: Buffer.from('invalid on Windows'), type: 'file' },
+    { name: 'package/assets/invalid?.png', data: Buffer.from('invalid on Windows'), type: 'file' },
   ]) await assert.rejects(verifyReleaseArchive(await fixture({ extra }), options), /未签名|重复|路径|不允许/)
 })
 test('rejects truncation, invalid gzip and oversized input', async () => {
