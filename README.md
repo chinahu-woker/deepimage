@@ -13,7 +13,7 @@
   <a href="#功能一览">功能一览</a> ·
   <a href="#配置与使用">配置与使用</a> ·
   <a href="README.zh.md">详细文档</a> ·
-  <a href="LICENSE">MIT 许可证</a>
+  <a href="LICENSE">MITNC-1.0 许可证</a>
 </p>
 
 ## 选择版本
@@ -105,4 +105,4 @@ npm run pack:plugin
 
 ## 许可证
 
-[MIT](LICENSE)
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。
