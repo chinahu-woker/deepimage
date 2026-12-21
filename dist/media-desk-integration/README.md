@@ -92,4 +92,4 @@ cd xiaohongshu-plugin && npm test
 
 ## 许可证与致谢
 
-项目采用 [MIT 许可证](LICENSE)。创作工作台使用和参考的开源项目及其许可证见 [`xiaohongshu-plugin/third_party/`](xiaohongshu-plugin/third_party/)。
+项目原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。创作工作台使用和参考的开源项目及其许可证见 [`xiaohongshu-plugin/third_party/`](xiaohongshu-plugin/third_party/)。
