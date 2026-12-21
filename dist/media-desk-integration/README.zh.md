@@ -124,3 +124,7 @@ DeepSeek Harness 处于 developer preview，发布前应在目标 DSH 版本上�
 在项目画布打开「短剧工作台」。确认剧本与人物、场景设定后，预检分镜并为当前账号授权额度。成片可在 FreeCut 中剪辑，对白和配乐沿用当前时间线的编辑与撤销。镜头菜单的 3D 导演台可导出构图及深度图，框选导出图后即可绑定回该镜头。
 
 在 FreeCut 导出 MP4 后，可在「成片包装」选择片头、口播花字或 UI 动效。本地路径使用桌面浏览器和 FFmpeg。使用已获授权的可选 Remotion 路径时，在部署环境中设置 `DEEP_OPERATION_REMOTION_ENABLED=1`，通过 `DEEP_OPERATION_REMOTION_ROOT` 指向已安装 `remotion`、`@remotion/bundler`、`@remotion/renderer` 和 React 的本机运行时。按许可证配置 `DEEP_OPERATION_REMOTION_LICENSE_KEY`。口型功能从现有 ComfyUI 目录选择支持一个视频及一个对白音频输入且返回单个视频的工作流。
+
+## 许可证
+
+本整合包原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。其中使用的第三方及上游项目继续适用其各自的许可证。
