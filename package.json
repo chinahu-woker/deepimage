@@ -1,6 +1,7 @@
 {
   "name": "deepoperation-dev-workspace",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
     "build:client": "npm --prefix dist/media-desk-integration run build:client",
