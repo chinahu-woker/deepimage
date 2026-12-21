@@ -21,7 +21,7 @@
     "docs/poster/deepimage-banner-1280.png",
     "installer/README.md"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "pack:plugin": "npm pack --pack-destination dist"
   },
