@@ -30,7 +30,7 @@
     "shared",
     "media-desk"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "pack:plugin": "node scripts/build-integrated-client.mjs && node scripts/build-protected-release.mjs",
     "test:security": "node --test tests/release-security.test.cjs tests/release-integrity.test.cjs tests/release-protection.test.mjs tests/secret-box.test.js",
